@@ -71,6 +71,7 @@ import { buildPageShell, isPreviewDataMode } from "./render/page-shell";
 import { landscapeFromSnapshot, landscapeFormulaInputs } from "./landscape-metrics";
 import { NOSTR_KIND_CRAWL_RECORD } from "./nostr-kinds";
 import { handleDnsClaim, claimStatus } from "./dns-claim";
+import { handlePageClaim } from "./page-claim";
 import { setQueueStatus } from "./submissions";
 import { computeTrustTiers, exportQueue, getSubmission, meetsMinTrust, parseSuggestionEvent, queuedStatus, submitStore, tierBadgeHtml, tierFields, TIERS, TRUST_RULES, type SubmitInput, type TrustInfo } from "./submissions";
 import {
@@ -581,7 +582,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   const handleSubmit = async (body: Record<string, unknown>, via: "post" | "mcp", dryRun: boolean) => {
     const evIn = body.event ?? (typeof body.kind === "number" ? body : null);
     if (evIn) {
-      if (Array.isArray((evIn as { tags?: unknown }).tags) && ((evIn as { tags: unknown[][] }).tags).some((t) => Array.isArray(t) && t[0] === "claim")) return { status: 400, body: { ok: false, status: "rejected", reason: "claim events go to POST /claim/dns", error: { code: "use_claim_endpoint", message: "claim events go to POST /claim/dns" } } };
+      if (Array.isArray((evIn as { tags?: unknown }).tags) && ((evIn as { tags: unknown[][] }).tags).some((t) => Array.isArray(t) && t[0] === "claim")) return { status: 400, body: { ok: false, status: "rejected", reason: "claim events go to POST /claim/dns or /claim/page", error: { code: "use_claim_endpoint", message: "claim events go to POST /claim/dns or /claim/page" } } }; // GO-KM-CLAIM-EASY: page claims have their own route
       const p = parseSuggestionEvent(evIn);
       if (!p.ok) return { status: 400, body: { ok: false, status: "rejected", reason: p.message, error: { code: p.code, message: p.message } } };
       return submitStore(body as SubmitInput, { ...submitCtx(via, dryRun), via: "nostr", signed: p.value });
@@ -619,6 +620,20 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   if (path === "/claim/dns" && request.method === "GET") {
     const d = (url.searchParams.get("domain") ?? "").toLowerCase().replace(/^www\./, "");
     if (!d) return Response.json({ how: "1) Add a TXT record at _klickymart.<domain> containing your npub (bare, or klickymart-claim=npub1...). 2) POST /claim/dns {event} with a kind 1423 you signed: tags [[\"r\", <domain>], [\"claim\", \"dns\"]]. Revoke with [\"claim\", \"revoke\"] signed by the same key. POST {domain} re-checks the TXT; if it is gone the claim becomes dns-removed. ?dry_run=1 validates without storing." }, { headers: { "Access-Control-Allow-Origin": "*" } });
+    return Response.json({ domain: d, claims: await claimStatus(env.DB, d) }, { headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+  }
+  if (path === "/claim/page" && request.method === "POST") {
+    let b: unknown;
+    const raw = await request.text();
+    if (raw.length > 8192) return Response.json({ ok: false, error: { code: "too_large", message: "body too large" } }, { status: 413 });
+    try { b = JSON.parse(raw); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: "body must be JSON: {event} (signed kind 1423 with [\"claim\",\"page\"|\"revoke\"]) or {domain} to re-check" } }, { status: 400 }); }
+    if (!b || typeof b !== "object") return Response.json({ ok: false, error: { code: "bad_json", message: "body must be a JSON object" } }, { status: 400 });
+    const r = await handlePageClaim(env.DB, b as Record<string, unknown>, { dryRun: url.searchParams.get("dry_run") === "1" });
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+  }
+  if (path === "/claim/page" && request.method === "GET") {
+    const d = (url.searchParams.get("domain") ?? "").toLowerCase().replace(/^www\./, "");
+    if (!d) return Response.json({ how: "1) Publish the npub (bare, or klickymart-claim=npub1...) in https://<domain>/.well-known/klickymart.txt or as <meta name=\"klickymart-claim\" content=\"<npub>\"> on the homepage. 2) POST /claim/page {event} with a kind 1423 you signed: tags [[\"r\", <domain>], [\"claim\", \"page\"]]. Revoke with [\"claim\", \"revoke\"] signed by the same key. POST {domain} re-checks the page; if the line is gone the claim becomes page-removed. ?dry_run=1 validates without storing. robots.txt is read first and a disallow means no proof." }, { headers: { "Access-Control-Allow-Origin": "*" } });
     return Response.json({ domain: d, claims: await claimStatus(env.DB, d) }, { headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   }
   if ((path === "/submit/queue.ndjson" || path === "/submit/queue.json") && request.method === "GET") {
