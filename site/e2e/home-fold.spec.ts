@@ -11,12 +11,14 @@ const viewports = [
 
 const schemes = ["dark", "light"] as const;
 
-/** F7 (relaxed by GO-KM-HOME-SCENE, then by GO-KM-HOME-SHEET-DOWN): at first load, no scrolling, the search is
- *  fully in view. GO-KM-HOME-SHEET-DOWN pushes the store sheet down past the shop and its road band, so on
- *  desktop the first store row only peeks at the bottom edge and on phones it may start below the fold. */
+/** F7 (relaxed by GO-KM-HOME-SCENE, GO-KM-HOME-SHEET-DOWN and now GO-KM-DOORS): at first load, no scrolling,
+ *  the search and BOTH door cards are fully in view at 1280x800 and 390x844, in both themes. GO-KM-DOORS puts the
+ *  two doors (Online shops = the agent default, Meet in person = the local shelf) inside the hero, which makes the
+ *  hero taller than the sky band above the storefront sprite; the store list therefore sits below the fold on both
+ *  sizes, so the old desktop first-row-peek assertion is gone. */
 for (const vp of viewports) {
   for (const scheme of schemes) {
-    test(`home fold ${vp.name} ${scheme}: search and first row top edge above the fold`, async ({ page }) => {
+    test(`home fold ${vp.name} ${scheme}: search and both doors in view, no scroll`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.addInitScript((s) => localStorage.setItem("km-theme", s as string), scheme);
@@ -38,23 +40,39 @@ for (const vp of viewports) {
       const scene = await page.locator(".km-home-scene-gap").boundingBox();
       expect(scene!.height).toBeGreaterThan(24);
 
-      // The search input is fully in view.
-      inside(await page.locator("#q").boundingBox(), "search input");
+      // GO-KM-DOORS: the page is the two doors.
+      await expect(page.locator(".km-home-hero h1")).toHaveText("Find a store. Go yourself, or send your agent.");
+      await expect(page).toHaveTitle(/^Find a store\. Go yourself, or send your agent\. · KlickyMart$/);
 
-      // GO-KM-HOME-SHEET-DOWN: desktop keeps a first-row peek; on phones the first row may drop below the fold,
-      // so only the search has to be fully in view there.
+      // The search input and BOTH door cards are fully in view, no scrolling.
+      inside(await page.locator("#q").boundingBox(), "search input");
+      inside(await page.getByTestId("door-online").boundingBox(), "online shops door");
+      inside(await page.getByTestId("door-local").boundingBox(), "in-person door");
+
+      // Door A is the agent default (/check, /q); Door B is the local shelf (/local).
+      const doorA = page.getByTestId("door-online");
+      await expect(doorA).toContainText("Online shops");
+      await expect(doorA.locator('a[href="/check"]')).toBeVisible();
+      await expect(doorA.locator('a[href="/q"]')).toBeVisible();
+      const doorB = page.getByTestId("door-local");
+      await expect(doorB).toContainText("Meet in person");
+      await expect(doorB.locator('a[href="/local"]')).toBeVisible();
+
+      // The claim line points at /claim and says ownership does not move rank.
+      const claim = page.getByTestId("home-claim");
+      await expect(claim).toBeVisible();
+      await expect(claim.locator('a[href="/claim"]')).toBeVisible();
+      await expect(claim).toContainText("does not move rank");
+
+      // GO-KM-DOORS: the store list sits below the doors and may be below the fold at both sizes.
       const rows = page.locator(".km-home-list .km-result-row");
       expect(await rows.count()).toBeGreaterThanOrEqual(1);
       const firstRow = await rows.first().boundingBox();
       expect(firstRow, "first store row has a bounding box").not.toBeNull();
       expect(firstRow!.y, "first store row top edge is not scrolled off the top").toBeGreaterThanOrEqual(0);
-      if (vp.width >= 1000) {
-        expect(firstRow!.y, "desktop: the first store row top edge peeks above the fold").toBeLessThan(viewport.height);
-      } else {
-        expect(firstRow!.y, "phone: the first store row starts below the search field").toBeGreaterThan(
-          (await page.locator("#q").boundingBox())!.y,
-        );
-      }
+      expect(firstRow!.y, "the first store row starts below the doors").toBeGreaterThan(
+        (await page.getByTestId("door-local").boundingBox())!.y,
+      );
 
       // F4: each first-screen label has a (?) disclosure that opens a plain-language definition.
       for (const [testid, label] of [
@@ -401,24 +419,30 @@ for (const vp of viewports) {
       expect(store, "the landscape exports the storefront sprite box").not.toBeNull();
       const shop = store!;
 
-      const hero = await page.locator(".km-home-hero").boundingBox();
-      expect(hero, "hero has a bounding box").not.toBeNull();
-      const h = hero!;
+      // GO-KM-DOORS: the hero now carries the two door cards, so the hero BOX is taller than the sky band by
+      // design and its scrim fades out over the doors. What still has to clear the shop is the headline:
+      // the h1 is never drawn over the storefront sprite, and keeps the >= 8px of sky the GO asks for.
+      const head = await page.locator(".km-home-hero h1").boundingBox();
+      expect(head, "the headline has a bounding box").not.toBeNull();
+      const h = head!;
 
       const overlaps = h.x < shop.x + shop.w && shop.x < h.x + h.width && h.y < shop.y + shop.h && shop.y < h.y + h.height;
       expect(
         overlaps,
-        `hero box ${JSON.stringify(h)} must not overlap the storefront sprite ${JSON.stringify(shop)}`,
+        `headline box ${JSON.stringify(h)} must not overlap the storefront sprite ${JSON.stringify(shop)}`,
       ).toBe(false);
 
       // Above the shop, not below it, with the >= 8px of sky the GO asks for.
       const sky = shop.y - (h.y + h.height);
-      expect(sky, `sky between the hero box and the shop sprite`).toBeGreaterThanOrEqual(8);
+      expect(sky, `sky between the headline and the shop sprite`).toBeGreaterThanOrEqual(8);
 
-      // The search stays on the first screen, above the shop.
-      const input = await page.locator("#q").boundingBox();
-      expect(input, "search input has a bounding box").not.toBeNull();
-      expect(input!.y + input!.height, "search input sits above the shop").toBeLessThanOrEqual(shop.y);
+      // Desktop: the search row still sits above the shop. On phones the compact hero is taller than the
+      // narrow sky band, so the first-screen contract (search + both doors in view) is what applies there.
+      if (vp.width >= 1000) {
+        const input = await page.locator("#q").boundingBox();
+        expect(input, "search input has a bounding box").not.toBeNull();
+        expect(input!.y + input!.height, "search input sits above the shop").toBeLessThanOrEqual(shop.y);
+      }
     });
   }
 }
@@ -468,19 +492,60 @@ for (const vp of viewports) {
         `no robot sprite starts below the sheet top ${sheetTop}`,
       ).toEqual([]);
 
-      // 3. The hero was pulled down to the shop: ~16-24px of sky between the hero box and the sprite (the GO's
-      //    band; 8px is the hard floor the HERO-CLEAR test enforces). The upper bound leaves room for a higher
-      //    `reach`, which lifts the horizon and so the sprite.
-      const hero = await page.locator(".km-home-hero").boundingBox();
-      expect(hero, "hero has a bounding box").not.toBeNull();
-      const sky = shop.y - (hero!.y + hero!.height);
-      expect(sky, `sky between the hero box and the shop sprite`).toBeGreaterThanOrEqual(8);
-      expect(sky, `sky between the hero box and the shop sprite`).toBeLessThanOrEqual(48);
+      // 3. GO-KM-DOORS: the hero's headline still sits in the sky band above the shop with the GO's 8px of
+      //    clearance. The hero box itself is no longer required to fit that band: the two door cards live in
+      //    the hero below the headline, over the scene, by design.
+      const head = await page.locator(".km-home-hero h1").boundingBox();
+      expect(head, "the headline has a bounding box").not.toBeNull();
+      const sky = shop.y - (head!.y + head!.height);
+      expect(sky, `sky between the headline and the shop sprite`).toBeGreaterThanOrEqual(8);
 
-      // 4. The search is still fully on the first screen.
-      const input = await page.locator("#q").boundingBox();
-      expect(input, "search input has a bounding box").not.toBeNull();
-      expect(input!.y + input!.height, "search input bottom" ).toBeLessThanOrEqual(vp.height);
+      // 4. The search and both door cards are fully on the first screen.
+      for (const sel of ["#q", '[data-testid="door-online"]', '[data-testid="door-local"]'] as const) {
+        const box = await page.locator(sel).boundingBox();
+        expect(box, `${sel} has a bounding box`).not.toBeNull();
+        expect(box!.y + box!.height, `${sel} bottom edge`).toBeLessThanOrEqual(vp.height);
+      }
     });
   }
 }
+
+/** GO-KM-DOORS: the in-person shelf is a real page with a wall and an empty state (no fake stalls, no list,
+ *  no sort), reachable from the nav and from the home page's second door, and the home claim line links to
+ *  /claim. Online shops stay the agent default: the nav still leads with Search, and /local says a person
+ *  has to show up to finish. */
+for (const vp of viewports) {
+  for (const scheme of schemes) {
+    test(`local shelf ${vp.name} ${scheme}: wall, empty state and nav`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.addInitScript((s) => localStorage.setItem("km-theme", s as string), scheme);
+      await page.goto(`${base}/local`);
+      await waitFor2dLandscape(page);
+
+      await expect(page.locator("main h1")).toHaveText("Meet in person.");
+      await expect(page.getByTestId("local-wall")).toHaveText(
+        "Agents can find these. A person has to show up to finish.",
+      );
+      await expect(page.getByTestId("local-empty")).toHaveText("No stalls listed yet.");
+      // No stall rows, no scores: the shelf is empty until a real stall is listed.
+      expect(await page.locator(".km-result-row").count()).toBe(0);
+      await expect(page.locator('.km-nav a[href="/local"]')).toHaveAttribute("aria-current", "page");
+    });
+  }
+}
+
+test("home doors navigate: local shelf from Door B, claim from the claim line", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${base}/?nomotion=1`);
+  await waitFor2dLandscape(page);
+
+  await page.getByTestId("door-local").locator('a[href="/local"]').click();
+  await expect(page).toHaveURL(/\/local$/);
+  await expect(page.getByTestId("local-wall")).toBeVisible();
+
+  await page.goto(`${base}/?nomotion=1`);
+  await page.getByTestId("home-claim").locator('a[href="/claim"]').click();
+  await expect(page).toHaveURL(/\/claim$/);
+  await expect(page.locator("main h1")).toHaveText("Claim your domain.");
+});
