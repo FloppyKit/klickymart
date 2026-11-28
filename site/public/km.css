@@ -368,16 +368,55 @@ h1{font-size:var(--km-fs-3xl);line-height:var(--km-lh-tight);letter-spacing:var(
   color:var(--km-text-muted);background:var(--km-paper);border:1px dashed var(--km-paper-edge);border-radius:var(--km-radius-pill);
 }
 .km-home-claim a{color:var(--km-home-link,var(--km-link))}
-@media(min-width:641px){
+/* ---- GO-KM-DOORS-CLEAR: nothing on the hero sits on the storefront sprite ----------------------
+   The sprite is a viewport-fixed drawing on #km-landscape, so the hero has to be laid out around a box it
+   cannot measure in CSS. km-landscape.js storeGeom gives the two numbers that matter at every size: the
+   sprite is 90*p x 50*p with p = 2 under 520px and 3 under 1500px (4 above), it is horizontally centred,
+   and its bottom edge is horizon + p = h*(0.52 + 0.04*reach) + p, i.e. between 0.52h + p and 0.56h + p.
+   So the sprite never reaches the right edge of the window (50vw + 135px at p=3) and never ends below
+   56vh + 4.
+
+   Laptops (>= 1025px): keep the two columns, but park the doors + claim in a narrow right column that
+   starts under 50vw + 135 + 8px, so the door cards and the claim line are BESIDE the shop, never over it,
+   whatever their height. The headline block keeps the sky band: the hero is padded 1.75rem under a 58px
+   header, the head is trimmed (smaller h1, tighter story, slimmer field) so the search bottom lands at
+   ~279px at 1280x800, which is 8px+ above the sprite top (287px). The hero is capped at 74rem and always
+   leaves 48px per side, so the scene stays visible left and right of it (the home-scene e2e samples 40px
+   outside the hero box).
+
+   Mid widths (641-1024px): the sprite is centred and 270px wide, so no two-column arrangement can put the
+   doors beside it without covering the shop. The doors drop below the sprite the way they do on phones, and
+   their top is pinned to the viewport instead of to the copy above them: .km-hero-head keeps a min-height
+   and the doors carry `margin-top: calc(56vh - 267px)`, so the doors start at 56vh + 11px - i.e. at least
+   8px under the lowest possible sprite bottom - and only move further down if the copy gets taller. */
+@media(min-width:1025px){
   .km-page-home .km-home-hero.km-hero-panel{
-    display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,0.85fr);
-    grid-template-areas:"head doors" "head claim";gap:var(--km-s-2) var(--km-s-4);
-    max-width:min(56rem,94vw);align-items:center;
+    display:grid;grid-template-columns:minmax(0,1fr) min(20rem,26vw);
+    grid-template-areas:"head doors" "head claim";gap:var(--km-s-1) var(--km-s-4);
+    max-width:min(74rem,calc(100vw - 96px));width:100%;align-items:start;
   }
   .km-home-hero .km-hero-head{grid-area:head}
   .km-home-hero .km-doors{grid-area:doors}
   .km-home-hero .km-home-claim{grid-area:claim}
-  .km-page-home .km-home-hero h1{font-size:2rem}
+  .km-page-home .km-home-hero h1{font-size:1.75rem;line-height:1.1;max-width:27rem;margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero .km-hero-head{padding:var(--km-s-1) var(--km-s-3)}
+  .km-page-home .km-home-hero .km-eyebrow{margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero .km-story{font-size:var(--km-fs-xs);line-height:1.35;max-width:30rem;margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero .km-search input{padding-block:2px}
+  .km-page-home .km-home-hero .km-search button{padding-block:2px}
+}
+@media(min-width:641px) and (max-width:1024px){
+  .km-page-home .km-home-hero{max-width:min(46rem,94vw);width:100%;padding:var(--km-s-2) var(--km-s-4)}
+  .km-page-home .km-home-hero.km-hero-panel{display:block}
+  .km-page-home .km-home-hero h1{font-size:1.75rem;line-height:1.1;max-width:27rem;margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero .km-eyebrow{margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero .km-story{font-size:var(--km-fs-xs);line-height:1.35;margin-bottom:var(--km-s-1)}
+  .km-page-home .km-hero-head{min-height:186px;padding:var(--km-s-1) var(--km-s-3)}
+  .km-page-home .km-home-hero .km-search input{padding-block:2px}
+  .km-page-home .km-home-hero .km-search button{padding-block:2px}
+  /* 84px of header + hero margin + 8px hero padding + the head's 186px min-height == 278px, so this
+     margin starts the doors at 56vh + 11px and never higher. */
+  .km-page-home .km-doors{margin-top:max(var(--km-s-4),calc(56vh - 267px))}
 }
 /* Phones: one column, compact type, and a tighter header so the sky band lasts under the extra nav
    item ("Local") and both doors stay fully on the first screen. */
