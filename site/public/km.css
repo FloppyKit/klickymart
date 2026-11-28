@@ -320,3 +320,98 @@ h1{font-size:var(--km-fs-3xl);line-height:var(--km-lh-tight);letter-spacing:var(
 .km-bar-cell{width:40%}
 .km-hbar{display:block;height:12px;min-width:2px;background:var(--km-btc);border:1px solid var(--km-border-strong)}
 .km-proof-verified{color:var(--km-text)}
+
+/* ---- GO-KM-DOORS: two doors in the home hero ------------------------------------------------
+   Door A (Online shops) is the agent default: /check and /q. Door B (Meet in person) is the local
+   shelf at /local: agents may read it, and a person has to show up to finish. Copy and routes only:
+   no stall data, no scores, no ranking. Listing stays free; a claim proves ownership only.
+
+   The hero is a two-column panel on laptops and up: the headline block (eyebrow, h1, story, (?) defs
+   and the search field) stays in the sky band above the storefront sprite, and the two doors sit in
+   the right column beside it. That keeps the shop, the road and both doors on the first screen at
+   1280x800 and 390x844 without burying the pixel scene. On phones the columns stack (the doors are
+   too wide to sit side by side) and the hero stays compact enough that the search and both doors are
+   still in view without scrolling. */
+.km-page-home .km-home-hero.km-hero-panel{background:none}
+.km-hero-head{
+  padding:var(--km-s-2) var(--km-s-3);
+  border-radius:var(--km-radius-lg);
+  background:radial-gradient(ellipse 100% 92% at 50% 50%,
+    color-mix(in srgb,var(--km-ink-950) 42%,transparent) 0,
+    color-mix(in srgb,var(--km-ink-950) 24%,transparent) 62%,
+    transparent 100%);
+}
+[data-theme="light"] .km-hero-head{
+  background:radial-gradient(ellipse 100% 92% at 50% 50%,
+    color-mix(in srgb,#e8c9a8 50%,transparent) 0,
+    color-mix(in srgb,#e8c9a8 28%,transparent) 62%,
+    transparent 100%);
+}
+.km-doors{display:grid;grid-template-columns:1fr;gap:var(--km-s-2);align-self:center;text-align:left}
+.km-door{
+  display:flex;flex-direction:column;gap:var(--km-s-1);
+  padding:var(--km-s-2) var(--km-s-3);
+  border:1px dashed var(--km-accent);
+  border-left:4px solid var(--km-accent);
+  border-radius:var(--km-radius-sm);
+  background:var(--km-paper);color:var(--km-tag-ink);
+}
+.km-door-title{
+  margin:0;font-family:var(--km-font-mono);font-size:var(--km-fs-sm);line-height:1.25;
+  letter-spacing:.06em;text-transform:uppercase;color:var(--km-tag-ink);
+}
+.km-door-line{margin:0;font-size:var(--km-fs-xs);line-height:1.4;color:var(--km-text-muted)}
+.km-door-links{margin:0;font-family:var(--km-font-mono);font-size:var(--km-fs-xs);line-height:1.4}
+.km-door-links a{color:var(--km-home-link,var(--km-link))}
+.km-home-claim{
+  margin:0;padding:2px var(--km-s-2);text-align:center;font-family:var(--km-font-mono);font-size:var(--km-fs-xs);line-height:1.4;
+  color:var(--km-text-muted);background:var(--km-paper);border:1px dashed var(--km-paper-edge);border-radius:var(--km-radius-pill);
+}
+.km-home-claim a{color:var(--km-home-link,var(--km-link))}
+@media(min-width:641px){
+  .km-page-home .km-home-hero.km-hero-panel{
+    display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,0.85fr);
+    grid-template-areas:"head doors" "head claim";gap:var(--km-s-2) var(--km-s-4);
+    max-width:min(56rem,94vw);align-items:center;
+  }
+  .km-home-hero .km-hero-head{grid-area:head}
+  .km-home-hero .km-doors{grid-area:doors}
+  .km-home-hero .km-home-claim{grid-area:claim}
+  .km-page-home .km-home-hero h1{font-size:2rem}
+}
+/* Phones: one column, compact type, and a tighter header so the sky band lasts under the extra nav
+   item ("Local") and both doors stay fully on the first screen. */
+@media(max-width:640px){
+  .km-header{padding:var(--km-s-2) var(--km-s-4)}
+  .km-nav{gap:var(--km-s-2)}
+  .km-page-home .km-home-hero{max-width:min(26rem,96vw);padding:0 var(--km-s-2) var(--km-s-1)}
+  .km-page-home .km-home-hero h1{font-size:1.375rem;margin-bottom:var(--km-s-1)}
+  .km-hero-head{padding:var(--km-s-1) var(--km-s-2)}
+  /* On a phone the sky band is too short for the headline AND two doors, so the doors sit below the
+     storefront sprite instead of on top of it. The gap is viewport-relative because the sprite's bottom
+     edge is at 0.52h + ~2px (km-landscape.js storeGeom) while the headline block above it is a fixed
+     height: at 390x844 the doors land at ~483px, just under the shop (bottom ~441px), so the shop, the
+     walking robots, the search and both doors are all on the first screen. */
+  .km-page-home .km-doors{margin-top:17vh}
+  .km-doors{gap:var(--km-s-1)}
+  .km-door{padding:var(--km-s-1) var(--km-s-2)}
+  .km-page-home .km-home-claim{margin-top:var(--km-s-1)}
+}
+/* OS-light first visit: :root has no data-theme, so the warm scrim needs the same treatment. */
+@media (prefers-color-scheme:light){
+  :root:not([data-theme]) .km-hero-head{
+    background:radial-gradient(ellipse 100% 92% at 50% 50%,
+      color-mix(in srgb,#e8c9a8 50%,transparent) 0,
+      color-mix(in srgb,#e8c9a8 28%,transparent) 62%,
+      transparent 100%);
+  }
+}
+.km-local{text-align:center}
+.km-local .km-lead{margin-bottom:0}
+.km-local-empty{
+  display:inline-block;margin:var(--km-s-5) auto 0;padding:var(--km-s-3) var(--km-s-5);
+  border:1px dashed var(--km-paper-edge);border-radius:var(--km-radius-sm);
+  background:var(--km-paper);color:var(--km-text-muted);
+  font-family:var(--km-font-mono);font-size:var(--km-fs-sm);
+}
+/* ---- end GO-KM-DOORS ---- */

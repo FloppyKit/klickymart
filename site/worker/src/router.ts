@@ -79,6 +79,7 @@ import {
   renderMerchant,
   render404,
   renderAbout, renderTakedown,
+  renderLocal, LOCAL_WALL,
   renderClaim,
   renderContribute,
   renderDocsApi,
@@ -1338,7 +1339,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/sitemap.xml") {
-    const urls = snap.rows.map((r) => `<url><loc>${origin}/merchant/${escXml(r.d)}</loc></url>`).join("");
+    const urls = `<url><loc>${origin}/local</loc></url>` + snap.rows.map((r) => `<url><loc>${origin}/merchant/${escXml(r.d)}</loc></url>`).join("");
     return new Response(`<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`, { headers: { "Content-Type": "application/xml" } });
   }
 
@@ -1516,6 +1517,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     }
     if (path === "/about") return new Response(renderAbout(origin, snap, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/contribute") return new Response(renderContribute(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    // GO-KM-DOORS: the in-person shelf. Empty by design; agents may read it, a person finishes.
+    if (path === "/local") return new Response(renderLocal(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" } });
+    if (path === "/local.json") return Response.json({ ok: true, shelf: "local", items: [], wall: LOCAL_WALL }, { headers: apiHeaders(snap.version, 0) });
     if (path === "/docs/api") return new Response(renderDocsApi(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/nostr-tags") return new Response(renderDocsNostrTags(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/relay-filters") return new Response(renderDocsRelayFilters(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });

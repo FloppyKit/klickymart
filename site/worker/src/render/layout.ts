@@ -60,6 +60,7 @@ const PATH_DESC: Record<string, string> = {
   "/wallet": "Non-custodial wallet setup for agents that pay with Lightning: KlickyMart never holds keys or funds.",
   "/claim": "Store owners: prove you run a domain and publish your own signed KlickyMart record.",
   "/q": "KlickyMart query results: stores matching your payment, checkout and agent-access filters.",
+  "/local": "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls listed yet.",
 };
 export function siteJsonLd(origin: string): unknown[] {
   return [
@@ -136,6 +137,7 @@ ${ldHtml}
   ${previewBadge}
   <nav class="km-nav" aria-label="Primary">
     <a href="/"${o.path === "/" ? ' aria-current="page"' : ""}>Search</a>
+    <a href="/local"${o.path.startsWith("/local") ? ' aria-current="page"' : ""}>Local</a>
     <a href="/dashboard"${o.path.startsWith("/dashboard") ? ' aria-current="page"' : ""}>Dashboard</a>
     <a href="/docs/api"${o.path.startsWith("/docs") ? ' aria-current="page"' : ""}>API</a>
     <a href="/app"${o.path === "/app" ? ' aria-current="page"' : ""}>Feeds</a>

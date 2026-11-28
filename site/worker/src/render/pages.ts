@@ -54,6 +54,10 @@ function pageLayout(
   });
 }
 
+/** GO-KM-DOORS: the one wall line of the in-person shelf. Shared by the /local page and /local.json so the
+ *  two shelves never drift: online shops stay the agent default, the local shelf is findable and finished by a person. */
+export const LOCAL_WALL = "Agents can find these. A person has to show up to finish.";
+
 export function renderHome(snap: Snapshot, origin: string, q: string | null, items: IndexRow[], shell: PageShell): string {
   const quick = [
     { href: "/dashboard?pay_group=lightning&scope=any", label: "Takes Lightning" },
@@ -76,18 +80,33 @@ export function renderHome(snap: Snapshot, origin: string, q: string | null, ite
 
   const body = `
 <section class="km-hero km-hero-panel km-home-hero">
-  <div class="km-eyebrow">OPEN DATA · SIGNED RECORDS <details class="km-def" data-testid="def-signed-records"><summary aria-label="What signed records means">(?)</summary><p>Each store record is a signed Nostr event (<a href="/docs/nostr-tags">kind ${NOSTR_KIND_CRAWL_RECORD}</a>), and anyone can <a href="/export.ndjson">check every record in /export.ndjson</a>.</p></details> · NO LOGIN</div>
-  <h1>Where agents shop.</h1>
-  <p class="km-story" data-testid="story-line">${esc(storyLine(story))}</p>
-  <div class="km-story-defs">
-    <details class="km-def" data-testid="def-let-agents-in"><summary>(?) let agents in</summary><p>A store counts when our crawler reached it (<code>status</code> is <code>crawled</code>) and its agent-access score <code>ag</code> is 1 or more: ag 1 is browse only, 2 product and cart pages, 3 the payment screen.</p></details>
-    <details class="km-def" data-testid="def-btc-private"><summary>(?) take Bitcoin privately</summary><p>BTC privacy grade ${PRIVATE_BTC_MIN_GRADE} or more out of 4 (<code>PRIVATE_BTC_MIN_GRADE</code>): paying without an account or KYC.</p></details>
+  <div class="km-hero-head">
+    <div class="km-eyebrow">OPEN DATA · SIGNED RECORDS <details class="km-def" data-testid="def-signed-records"><summary aria-label="What signed records means">(?)</summary><p>Each store record is a signed Nostr event (<a href="/docs/nostr-tags">kind ${NOSTR_KIND_CRAWL_RECORD}</a>), and anyone can <a href="/export.ndjson">check every record in /export.ndjson</a>.</p></details> · NO LOGIN</div>
+    <h1>Find a store. Go yourself, or send your agent.</h1>
+    <p class="km-story" data-testid="story-line">${esc(storyLine(story))}</p>
+    <div class="km-story-defs">
+      <details class="km-def" data-testid="def-let-agents-in"><summary>(?) let agents in</summary><p>A store counts when our crawler reached it (<code>status</code> is <code>crawled</code>) and its agent-access score <code>ag</code> is 1 or more: ag 1 is browse only, 2 product and cart pages, 3 the payment screen.</p></details>
+      <details class="km-def" data-testid="def-btc-private"><summary>(?) take Bitcoin privately</summary><p>BTC privacy grade ${PRIVATE_BTC_MIN_GRADE} or more out of 4 (<code>PRIVATE_BTC_MIN_GRADE</code>): paying without an account or KYC.</p></details>
+    </div>
+    <form class="km-search" method="get" action="/">
+      <label class="km-sr-only" for="q">Search</label>
+      <input id="q" name="q" value="${esc(q ?? "")}" placeholder="Search merchants or domains">
+      <button type="submit">Search</button>
+    </form>
   </div>
-  <form class="km-search" method="get" action="/">
-    <label class="km-sr-only" for="q">Search</label>
-    <input id="q" name="q" value="${esc(q ?? "")}" placeholder="Search merchants or domains">
-    <button type="submit">Search</button>
-  </form>
+  <div class="km-doors">
+    <div class="km-door" data-testid="door-online">
+      <h2 class="km-door-title">Online shops</h2>
+      <p class="km-door-line">Look it up yourself, or send your agent. This is the default map.</p>
+      <p class="km-door-links"><a href="/check">Check a domain</a> · <a href="/q">Agent query</a></p>
+    </div>
+    <div class="km-door" data-testid="door-local">
+      <h2 class="km-door-title">Meet in person</h2>
+      <p class="km-door-line">${esc(LOCAL_WALL)}</p>
+      <p class="km-door-links"><a href="/local">Local shelf</a></p>
+    </div>
+  </div>
+  <p class="km-home-claim" data-testid="home-claim">Run a shop? <a href="/claim">Claim your domain</a>. Ownership only; it does not move rank.</p>
 </section>
 <div class="km-home-scene-gap" aria-hidden="true"></div>
 <div class="km-store">
@@ -101,14 +120,14 @@ export function renderHome(snap: Snapshot, origin: string, q: string | null, ite
 </section>
 <section class="km-section km-home-forms">
   <form class="km-search km-check" method="get" action="/check" data-testid="check-form">
-    <label for="check-domain">Can my agent shop here?</label>
+    <label for="check-domain">Check a store</label>
     <input id="check-domain" name="domain" placeholder="example.com" autocomplete="off" required>
     <input type="hidden" name="format" value="html">
     <button type="submit">Check</button>
   </form>
   <output id="check-result" class="km-check-result" data-testid="check-result" aria-live="polite"></output>
   <form class="km-search km-check" method="get" action="/alternatives" data-testid="alt-form">
-    <label for="alt-q">Where else can my agent buy this?</label>
+    <label for="alt-q">Find another store</label>
     <input id="alt-q" name="category" placeholder="headphones, gift card, groceries…" autocomplete="off" required>
     <select name="pay" aria-label="Pays with"><option value="">any payment</option><option value="lightning">Lightning</option><option value="btc">Bitcoin</option><option value="cashu">Cashu</option></select>
     <label class="km-inline"><input type="checkbox" name="guest" value="1"> no account</label>
@@ -118,7 +137,7 @@ export function renderHome(snap: Snapshot, origin: string, q: string | null, ite
 </section>
 ${awning("On the shelves", "Which stores a software agent can reach, how checkout works, and every way they let you pay. Bitcoin graded 0–4 for privacy; every record links to the page it came from.")}
 <section class="km-section km-agents km-staff">
-  <p class="km-staff-label">STAFF ONLY · FOR AGENTS</p>
+  <p class="km-staff-label">FOR AGENTS</p>
   <h2 class="km-h2">For agents</h2>
   <p>Query the map over HTTP, MCP, or a plain NDJSON file. No key needed.</p>
   <div class="km-codeblock"><span class="km-code-label">HTTP</span><pre><code>curl '${origin}/q?reachable=1&amp;limit=5'</code></pre></div>
@@ -129,7 +148,7 @@ ${awning("On the shelves", "Which stores a software agent can reach, how checkou
 </div>`;
 
   return pageLayout({
-    title: "Where agents shop",
+    title: "Find a store. Go yourself, or send your agent.",
     origin,
     version: snap.version,
     tsMin: snap.meta.ts_min,
@@ -816,6 +835,17 @@ export function renderApp(origin: string, shell: PageShell, o: { mints: string[]
 const APP_RELAYS_HTML = APP_RELAYS.map((r) => `<code>${esc(r)}</code>`).join(", ");
 
 /** M4 S7: takedown page (only routed when KM_TAKEDOWN is on). */
+/** GO-KM-DOORS: the in-person shelf. Copy and routes only: no stalls, no list, no reviews, no tips, no sort.
+ *  Agents may read it; the last step is always a person showing up. Listing stays free and claim does not move rank. */
+export function renderLocal(origin: string, shell: PageShell): string {
+  const body = `<h1>Meet in person.</h1>
+<section class="km-section km-local" data-testid="local-shelf">
+  <p class="km-lead" data-testid="local-wall">${esc(LOCAL_WALL)}</p>
+  <p class="km-local-empty" data-testid="local-empty">No stalls listed yet.</p>
+</section>`;
+  return pageLayout({ title: "Meet in person", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local" }, shell);
+}
+
 export function renderTakedown(origin: string, shell: PageShell): string {
   const i = takedownInfo();
   const body = `<h1>Takedown requests</h1>
