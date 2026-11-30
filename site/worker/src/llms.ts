@@ -154,14 +154,18 @@ Tools:
 - search_merchants {same filters as GET /q: q?, status?, reachable?, category?, cat?, sub?, pay?, pay_all?, pay_group?, scope?, btc?, btc_min?, btc_any?, ag_min?, co_min?, ease_min?, guest? (true|1 = same as /q guest=1: account-required dropped, unknown kept; "confirmed" = strict), tos?, ship_pre?, ships_us?, free_ship_max?, limit?<=100}
 - get_record {domain}
 - check_domain {domain, zip?} : same verdict as GET /check
-- find_alternatives {domain?, category?, sub?, pay?, guest?, zip?, taxpre?, limit?} : same as GET /alternatives
-- find_offers {gtin?, mpn?, q?, domain?, zip?, in_stock?, max_price?, pay?, live?, limit?} : same as GET /offers; pay= keeps only offers from stores whose observed payment methods include that code (store.pay, same codes as /q pay=; unobserved pay is left out, not assumed). pay=link with nothing left returns the same one_time_link_card note as /q
+- find_offers {gtin?, mpn?, q?, domain?, zip?, in_stock?, max_price?, pay?, live?, limit?} : same as GET /offers; pay= keeps only offers from stores whose observed payment methods include that code (store.pay, same codes as /q pay=; unobserved pay is left out, not assumed). pay=link with nothing left returns the same one_time_link_card note as /q. Without live=true these are offers KlickyMart observed, and checked_at can be 2026-10-30: that is the day we saw the price, not a sale.
+- get_landed_price {zip, q?, gtin?, mpn?, url?, domain?, max_price?, max_landed?, in_stock?, live?, condition?, type?, brand_strict?, limit?} : one call for a product's landed price at a US ZIP, same as GET /landed; max_price filters the item price only, max_landed the delivered total. Omit live and you get KlickyMart-observed offers whose checked_at can be 2026-10-30 (when we looked, not a sale). live=true = uncached Shopify Catalog search, never stored.
+- build_experience_note {domain, preset?, depth?, basis?, product?, region?, price_seen?, shipping?, tax?, ...} : returns an UNSIGNED kind 422 shopping-experience template for you to sign with your own key; KlickyMart never signs or publishes for you. preset=checkout records subtotal, shipping and tax at the payment screen (ZIP3 only).
 - get_checkout_map {domain} : checkout steps reached, first blocker, landed-cost signals
 - recheck_domain {domain} : same as GET /recheck (rate-limited)
-- watch_item {gtin?, domain?, max_price?, in_stock?} : DRAFT, returns an unsigned kind 420 watch template only
+- watch_item {gtin?, domain?, max_price?, in_stock?} : DRAFT, returns an unsigned kind 420 watch template only; watches are not served yet, and KlickyMart never signs for you
+- find_alternatives {domain?, category?, sub?, pay?, guest?, zip?, taxpre?, limit?} : same as GET /alternatives
+- find_agent_native {category?, rail_status?, reachable_only?, limit?} : agent-native stores an agent can pay without a browser checkout (L402/x402 paid APIs, VPN, eSIM, VPS, gift cards); each rail is verified-402 or claimed, and stores that refuse agents are findings, never options. Same as GET /q?agent_native=1
 - get_reviews {domain} : kind 422 reviews for a merchant
-- submit_store {domain, category?, note?, evidence_url?, agent_name?, event?, dry_run?} : same as POST /submit (status queued|duplicate|rejected, trust_tier)
 - submit_review {event, dry_run?} : submit a kind 422 shopping-experience note or review you signed locally (tags as in the template: basis, depth, rating, pay_used, amounts...); the reply says whether it counts toward the chart
+- submit_store {domain, category?, note?, evidence_url?, agent_name?, event?, dry_run?} : same as POST /submit (status queued|duplicate|rejected, trust_tier)
+- wallet_setup_guide {} : non-custodial setup for a Nostr key, agent-friendly Lightning (NWC, Alby Hub, phoenixd, LNbits), a lud16 for tips and Cashu; KlickyMart never generates, holds or sees seeds, funds or NWC secrets. Same as ${origin}/wallet
 Install snippets: ${origin}/about#mcp
 
 ## Shopping-experience notes (kind 422, the store chart)
