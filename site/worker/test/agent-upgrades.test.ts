@@ -22,6 +22,32 @@ describe("llms.txt", () => {
     expect(about).toContain("mcp-remote");
     expect(about).toContain("partly simulated");
   });
+  it("## MCP Tools: block names all 15 live tools as bullets, with no paused tool", async () => {
+    const t = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const i = t.indexOf("## MCP");
+    expect(i).toBeGreaterThanOrEqual(0);
+    // Stop at the next "## " heading: a tool named later in the file does not count.
+    const lines: string[] = [];
+    for (const line of t.slice(i + "## MCP".length).split("\n")) {
+      if (line.startsWith("## ")) break;
+      lines.push(line);
+    }
+    const block = lines.join("\n");
+    const bullets = lines.filter((l) => l.startsWith("- ")).map((l) => l.slice(2).split(/[\s{]/, 1)[0]);
+    const names = (mcpToolsList() as { tools: { name: string }[] }).tools.map((x) => x.name);
+    expect(names).toHaveLength(15);
+    for (const n of names) expect(bullets, `Tools: bullet for ${n}`).toContain(n);
+    // KM-002: facilitation is paused, so it must not be advertised as a tool.
+    expect(bullets).not.toContain("facilitate_purchase");
+    // Observed prices stay observed; only live=true is the uncached Shopify Catalog.
+    const landed = lines.find((l) => l.startsWith("- get_landed_price"));
+    const offers = lines.find((l) => l.startsWith("- find_offers"));
+    expect(`${landed}\n${offers}`).toContain("live=true");
+    expect(block).toContain("not a sale");
+    // Transport facts stay in this same paragraph.
+    expect(block).toContain("no SSE");
+    expect(block).toContain("GET /mcp returns 405");
+  });
   it("/about names all 15 MCP tools, not just the first three", async () => {
     const about = await (await SELF.fetch("https://example.com/about", { headers: { Accept: "text/html" } })).text();
     const names = (mcpToolsList() as { tools: { name: string }[] }).tools.map((t) => t.name);
