@@ -35,7 +35,7 @@ import { clearAgentNative, mergeAgentNative } from "./agent-native";
 import { querySnapshot, validateQueryParams } from "./query";
 import { rowToCompact, computeStats, parseRaw, suggestDomains } from "./records-api";
 import { buildOpenApi, createMcpHandler, parseMcpRequest } from "./mcp";
-import { fetchNostrJson, validateClaimDomain, hexToNpub } from "./claim";
+import { validateClaimDomain, hexToNpub } from "./claim";
 import { licenseMetaBlock, licenseResponseHeaders } from "./license-meta";
 import { buildKlickymartWellKnown, buildNostrWellKnown } from "./agent-capabilities";
 import { buildSummaryJson } from "./summary-json";
@@ -1436,22 +1436,25 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return Response.json(resp, { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
   }
 
-  // KM-011: GET /claim is read-only (form + stored claim status, no outbound fetch, no writes). The nostr.json check and
-  // the claim write happen only on POST /claim from our own form (same-origin), rate-limited per domain and globally.
+  // KM-011 + GO-KM-CLAIM-COPY: GET and POST /claim are a read-only lookup of stored claim rows. No outbound fetch, no
+  // nostr.json, no write. Ownership is proven on POST /claim/dns or POST /claim/page with the one-line proof
+  // (klickymart-claim=<npub>;float=sha256:...) published as a TXT, a well-known file or a meta tag.
+  const storedClaimHtml = async (raw: string): Promise<{ domain: string; html: string }> => {
+    if (!raw.trim()) return { domain: raw, html: "" };
+    const v = validateClaimDomain(raw);
+    if (!v.ok) return { domain: raw, html: `<p class="km-err">${escHtml(v.message)}</p>` };
+    if (!env.DB) return { domain: v.domain, html: "" };
+    try {
+      const rows = (await env.DB.prepare("SELECT pubkey, checked_at FROM claims WHERE d = ?").bind(v.domain).all<{ pubkey: string; checked_at: number }>()).results ?? [];
+      const html = rows.length
+        ? `<p>Stored claim for ${escHtml(v.domain)}:</p><ul>${rows.map((r) => `<li><code>${escHtml(hexToNpub(r.pubkey))}</code> (checked ${escHtml(new Date(r.checked_at * 1000).toISOString().slice(0, 10))})</li>`).join("")}</ul><p>Claim status and re-checks live at <a href="/claim/dns?domain=${escHtml(encodeURIComponent(v.domain))}">/claim/dns</a> and <a href="/claim/page?domain=${escHtml(encodeURIComponent(v.domain))}">/claim/page</a>.</p>`
+        : `<p>No stored claim for ${escHtml(v.domain)} yet. This lookup only reads claims already stored: publish the line above and send a signed kind 1423 to <code>POST /claim/dns</code> or <code>POST /claim/page</code>.</p>`;
+      return { domain: v.domain, html };
+    } catch { return { domain: v.domain, html: "" }; }
+  };
   if (path === "/claim" && request.method === "GET") {
-    const domain = url.searchParams.get("domain") ?? "";
-    let resultHtml = "";
-    if (domain) {
-      const v = validateClaimDomain(domain);
-      if (!v.ok) resultHtml = `<p class="km-err">${escHtml(v.message)}</p>`;
-      else if (env.DB) {
-        try {
-          const rows = (await env.DB.prepare("SELECT pubkey, checked_at FROM claims WHERE d = ?").bind(v.domain).all<{ pubkey: string; checked_at: number }>()).results ?? [];
-          resultHtml = rows.length ? `<p>Claimed by NIP-05 <code>_@${escHtml(v.domain)}</code>:</p><ul>${rows.map((r) => `<li>${escHtml(hexToNpub(r.pubkey))} (checked ${escHtml(new Date(r.checked_at * 1000).toISOString().slice(0, 10))})</li>`).join("")}</ul>` : `<p>No NIP-05 claim stored for ${escHtml(v.domain)} yet.</p>`;
-        } catch { resultHtml = ""; }
-      }
-    }
-    return new Response(renderClaim(origin, domain, resultHtml, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    const r = await storedClaimHtml(url.searchParams.get("domain") ?? "");
+    return new Response(renderClaim(origin, r.domain, r.html, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
   if (path === "/claim" && request.method === "POST") {
     const o = request.headers.get("Origin");
@@ -1459,28 +1462,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const text = (await request.text()).slice(0, 2048);
     let domain = "";
     try { domain = (request.headers.get("content-type") ?? "").includes("json") ? String((JSON.parse(text) as { domain?: unknown }).domain ?? "") : new URLSearchParams(text).get("domain") ?? ""; } catch { domain = ""; }
-    const v = validateClaimDomain(domain);
-    let resultHtml: string;
-    if (!v.ok) resultHtml = `<p class="km-err">${escHtml(v.message)}</p>`;
-    else if (env.DB && await takeAll(env.DB, [{ k: `claim:d:${v.domain}:${Math.floor(Date.now() / 600_000)}`, limit: 2, ttlS: 1200 }, { k: `claim:g:${Math.floor(Date.now() / 3_600_000)}`, limit: 120, ttlS: 7200 }]).catch(() => null))
-      resultHtml = `<p class="km-err">Too many checks for this domain right now; try again in 10 minutes.</p>`;
-    else {
-      const res = await fetchNostrJson(v.domain);
-      if (!res.ok) resultHtml = `<p>Not found: ${escHtml(res.error ?? "unknown")}</p>`;
-      else {
-        const entries = Object.entries(res.names).map(([n, pk]) => `<li><code>${escHtml(n)}</code>: ${escHtml(pk)} (${escHtml(hexToNpub(pk))})${n === "_" ? " ← domain key" : ""}</li>`).join("");
-        resultHtml = `<p>Found nostr.json (HTTP ${res.status}). CORS: ${res.cors ? "yes" : "no"}</p><ul>${entries}</ul>`;
-        if (res.underscore && /^[0-9a-f]{64}$/.test(res.underscore) && env.DB) {
-          try { // KM-017: idempotent upsert; never surface raw DB errors
-            await env.DB.prepare("INSERT INTO claims (d, pubkey, nip05, checked_at) VALUES (?,?,?,?) ON CONFLICT(d, pubkey) DO UPDATE SET checked_at = excluded.checked_at").bind(v.domain, res.underscore, `_@${v.domain}`, Math.floor(Date.now() / 1000)).run();
-            await markFacilitatedHistory(env.DB, v.domain);
-            await refreshFlagCache(env.DB, await buildFlagStatic(snap));
-            resultHtml += `<p>Claim stored for ${escHtml(v.domain)}.</p>`;
-          } catch { resultHtml += `<p class="km-err">Could not store the claim right now; please try again.</p>`; }
-        }
-      }
-    }
-    return new Response(renderClaim(origin, v.ok ? v.domain : domain, resultHtml, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+    const r = await storedClaimHtml(domain);
+    return new Response(renderClaim(origin, r.domain, r.html, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
   }
 
   // Admin: revoke facilitated 421s (default: every 421 our facilitator key signed) and demote notes that cite them.
