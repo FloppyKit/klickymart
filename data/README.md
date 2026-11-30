@@ -20,4 +20,6 @@ Crawl of 250 commerce sites on 2026-10-29 (16:27–18:49 UTC), with a re-crawl o
 
 **Re-crawl freshness overlay (2026-11-28):** the original 250 records/events were freshness-stamped from the 2026-11-28 re-crawl (`fetch`, `ts`, `ua`, `vantage`, `ar`; same crawler key, re-signed) and swapped in by `d` tag. Every v0.5-draft enrichment was kept (name, status, pay, btc grade, `checkout_map`, `category`, `trust`); no live status changed, and the six ToS walls the re-crawl saw (eventbrite.com, doordash.com, nordvpn.com, bitwarden.com, bitrefill.com, foundation.xyz) were not applied.
 
+**Checkout-probe refresh (2026-11-30):** checkout/guest/pay fields (`checkout_map`, `checkout_probe`, `pay_checkout`) on the 66 probed domains were re-probed and swapped in by `d` tag (same crawler key, re-signed); names, status, `btc` and `btc_src` are unchanged.
+
 **Path 2 batch 1 (2026-10-30):** `events.path2-batch1.ndjson`, 50 traditional stores (crawl + ToS + guest checkout probe up to the payment step; no orders, no accounts). Probe results merged; new field `checkout_probe.phone_required` with tag `["l","phonereq:yes|no","nip-xx"]` (5 stores required a phone number before payment). Embedded into the main map at build time; published to relay.primal.net, nos.lol and relay.damus.io.
