@@ -312,22 +312,48 @@ describe("min_trust", () => {
   });
 });
 
+/** GO-KM-CLAIM-FLOAT: SHA-256 of FloppyKit/btc-float-public methodology/EQUATIONS.md (locked 2026-11-13). */
+const FLOAT = "float=sha256:0d696d010b1ef15bd10b1bfa2e49318b1e9e0935e1efac05e69b91c2bdb4b18f";
+const proofLine = (key: string) => `klickymart-claim=${key};${FLOAT}`;
 describe("DNS TXT store claims", () => {
   const signClaim = (d: string, action: string, sk = secp.utils.randomSecretKey()) => sign1423([["r", d], ["claim", action]], "", sk);
-  it("KM-004: txtNames matches the full npub or hex (bare or prefixed), never a truncated stub", () => {
+  it("KM-004 + GO-KM-CLAIM-FLOAT: txtNames needs the full key AND the float token on one line, never a truncated stub", () => {
     const hex = "3ac44bd91d4a0544403a0dfe4edc468c0f4e1ec8a26f2b2f58e979abe34d3242"; const npub = hexToNpub(hex);
     expect(npub).toBe("npub18tzyhkgafgz5gsp6phlyahzx3s85u8kg5fhjkt6ca9u6hc6dxfpqe6z979");
-    expect(txtNames(npub, [npub], hex)).toBe(true);
-    expect(txtNames(npub, [`klickymart-claim=${npub}`], hex)).toBe(true);
-    expect(txtNames(npub, [hex], hex)).toBe(true);
+    expect(txtNames(npub, [proofLine(npub)], hex)).toBe(true);
+    expect(txtNames(npub, [`${npub};${FLOAT}`], hex)).toBe(true);
+    expect(txtNames(npub, [proofLine(hex.toUpperCase())], hex)).toBe(true); // hex compared case-insensitively
+    expect(txtNames(npub, [`klickymart-claim=${npub} ${FLOAT}`], hex)).toBe(true); // whitespace split is fine
+    expect(txtNames(npub, [npub], hex)).toBe(false); // npub-only is not a proof
+    expect(txtNames(npub, [`klickymart-claim=${npub}`], hex)).toBe(false);
+    expect(txtNames(npub, [hex], hex)).toBe(false); // bare hex alone is not a proof
+    expect(txtNames(npub, [FLOAT], hex)).toBe(false); // float-only is not a proof
+    expect(txtNames(npub, [`klickymart-claim=${npub};float=sha256:${"0".repeat(64)}`], hex)).toBe(false); // wrong hash
     expect(txtNames(npub, [`npub1${hex.slice(0, 8)}…${hex.slice(-4)}`, "v=spf1"], hex)).toBe(false); // old stub no longer matches
     const other = hex.slice(0, 8) + "0".repeat(52) + hex.slice(-4); // same first-8/last-4 (old collision)
-    expect(txtNames(hexToNpub(other), [npub], other)).toBe(false);
+    expect(txtNames(hexToNpub(other), [proofLine(npub)], other)).toBe(false);
+  });
+  it("npub-only, float-only and wrong-hash TXT lines are 422; the combined line is 201", async () => {
+    const d = uniq("dnsf"); const ev = signClaim(d, "dns"); const npub = hexToNpub(ev.pubkey);
+    for (const bad of [[npub], [`klickymart-claim=${npub}`], [FLOAT], [proofLine(npub).replace(FLOAT, `float=sha256:${"f".repeat(64)}`)], ["v=spf1 -all"]]) {
+      const r = await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => bad });
+      expect(r.status).toBe(422);
+      expect(r.body).toMatchObject({ ok: false, error: { code: "txt_missing" } });
+      expect(String((r.body.error as { message: string }).message)).toContain(`klickymart-claim=${npub};${FLOAT}`); // names the canonical form
+    }
+    expect(await env.DB.prepare("SELECT status FROM store_claims WHERE domain = ?").bind(d).first("status")).toBeNull();
+    expect((await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => [proofLine(npub)] })).status).toBe(201);
+  });
+  it("re-check with the npub still published but the float token dropped: dns-removed", async () => {
+    const d = uniq("dnsr"); const ev = signClaim(d, "dns"); const npub = hexToNpub(ev.pubkey);
+    expect((await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => [proofLine(npub)] })).status).toBe(201);
+    const r = await handleDnsClaim(env.DB, { domain: d }, { lookup: async () => [`klickymart-claim=${npub}`] });
+    expect(r.body).toMatchObject({ rechecked: [{ status: "dns-removed" }] });
   });
   it("claim -> verified (store claim: DNS TXT); other key cannot revoke; same key revokes; TXT removal -> dns-removed", async () => {
     const d = uniq("dns"); const sk = secp.utils.randomSecretKey(); const ev = signClaim(d, "dns", sk); const npub = hexToNpub(ev.pubkey);
     const lookups: string[] = [];
-    const has = async (n: string) => { lookups.push(n); return [`klickymart-claim=${npub}`]; };
+    const has = async (n: string) => { lookups.push(n); return [proofLine(npub)]; };
     expect((await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => ["something-else"] })).status).toBe(422);
     expect((await handleDnsClaim(env.DB, { event: ev }, { lookup: has, dryRun: true })).body).toMatchObject({ ok: true, stored: false });
     expect((await tier(d)).trust_tier).toBe("unverified");
@@ -407,7 +433,7 @@ describe("K11-001: a store claim never overrides an abuse flag", () => {
     const r = await submitStore({ domain: "bestbuj.com" }, ctx({ ip: "198.51.100.77" }));
     expect(r.body.trust_tier).toBe("flagged");
     const sk = secp.utils.randomSecretKey(); const ev = sign1423([["r", "bestbuj.com"], ["claim", "dns"]], "", sk); const npub = hexToNpub(ev.pubkey);
-    expect((await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => [`klickymart-claim=${npub}`] })).status).toBe(201);
+    expect((await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => [proofLine(npub)] })).status).toBe(201);
     const t = await tier("bestbuj.com");
     expect(t.trust_tier).toBe("flagged"); // tier (used by /q, MCP search_merchants, /check, /records, badges)
     expect(t.trust_label).toMatch(/Flagged: lookalike\?/);
@@ -428,7 +454,7 @@ describe("K11-002: protocol-only Verified badge shows its scope", () => {
     expect(b).toContain('data-trust-scope="protocol-only"'); expect(b).toContain("Verified: protocol endpoint only (UCP)");
     expect(b).toMatch(/not a legitimacy or fulfillment check/); expect(b).not.toContain("#15803d");
     const d = uniq("dns2"); const sk = secp.utils.randomSecretKey(); const ev = sign1423([["r", d], ["claim", "dns"]], "", sk);
-    await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => [`klickymart-claim=${hexToNpub(ev.pubkey)}`] });
+    await handleDnsClaim(env.DB, { event: ev }, { lookup: async () => [proofLine(hexToNpub(ev.pubkey))] });
     const c = tierBadgeHtml(await tier(d)); expect(c).toContain("#15803d"); expect(c).not.toContain("protocol-only");
   });
 });
