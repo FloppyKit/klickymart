@@ -33,6 +33,15 @@ describe("site audit 10-31", () => {
     expect(l.find((x) => x["@type"] === "WebPage").about["@type"]).toBe("OnlineStore");
     expect(JSON.stringify(l)).not.toMatch(/aggregateRating|ratingValue/);
   });
+  it("Glama claim JSON is public on domain and MCP endpoint well-known paths", async () => {
+    for (const p of ["/.well-known/glama.json", "/mcp/.well-known/glama.json"]) {
+      const r = await SELF.fetch(O + p);
+      expect(r.status, p).toBe(200);
+      const j = await r.json<any>();
+      expect(j.$schema).toBe("https://glama.ai/mcp/schemas/connector.json");
+      expect(j.claim).toBe("glama_claim_bY2Bz2DOlrM5Te5txJVwYTbcn_5OHQea");
+    }
+  });
   it("MCP server card lists exactly the MCP tools", async () => {
     const c = await (await SELF.fetch(O + "/.well-known/mcp/server-card.json")).json<any>();
     const m = await (await SELF.fetch(O + "/.well-known/mcp.json")).json<any>();

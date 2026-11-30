@@ -1322,6 +1322,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return Response.json({ name: "KlickyMart", url: "/mcp", transport: "streamable-http (stateless, JSON responses only)", tools: (mcpToolsList({ facilitate: facilitationEnabled(env) }) as { tools: { name: string }[] }).tools.map((t) => t.name), llms_txt: "/llms.txt" }, { headers: apiHeaders(snap.version, 0) });
   }
 
+  // Glama connector claim (public token bound to FloppyKit Glama account). Domain file covers com.klickymart; endpoint file is the hosted-URL check.
+  if (path === "/.well-known/glama.json" || path === "/mcp/.well-known/glama.json") {
+    return Response.json(
+      { $schema: "https://glama.ai/mcp/schemas/connector.json", claim: "glama_claim_bY2Bz2DOlrM5Te5txJVwYTbcn_5OHQea" },
+      { headers: { ...apiHeaders(snap.version, 0), "Access-Control-Allow-Origin": "*" } },
+    );
+  }
+
   if (path === "/.well-known/nostr.json") {
     const body = buildNostrWellKnown(snap, env.CRAWLER_PUBKEY_HEX);
     return Response.json(body, { headers: apiHeaders(snap.version, 0) });

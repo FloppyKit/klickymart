@@ -153,6 +153,8 @@ export function buildOpenApi(origin: string): Record<string, unknown> {
       "/.well-known/security.txt": { get: { summary: "Security contact (RFC 9116)", responses: { "200": { description: "text" } } } },
       "/index.md": { get: { summary: "Agent guide as markdown (also: Accept: text/markdown on / and /about)", responses: { "200": { description: "text/markdown" } } } },
       "/.well-known/mcp.json": { get: { summary: "MCP discovery", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
+      "/.well-known/glama.json": { get: { summary: "Glama domain claim file", responses: { "200": { description: "JSON" } } } },
+      "/mcp/.well-known/glama.json": { get: { summary: "Glama endpoint claim file", responses: { "200": { description: "JSON" } } } },
       "/.well-known/nostr.json": { get: { summary: "NIP-05", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
       "/": { get: { summary: "Home (HTML)", responses: { "200": { description: "HTML or text" } } } },
       "/takedown": { get: { summary: "M4 S7 takedown request page (HTML); 404 unless KM_TAKEDOWN is on", responses: { "200": { description: "HTML" }, "404": { description: "disabled" } } } },
