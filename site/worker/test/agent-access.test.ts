@@ -150,6 +150,19 @@ describe("wrangler production config", () => {
     expect(toml).not.toMatch(/^RELAY_URLS\s*=.*relay\.klickymart\.com/m);
     expect(toml).toContain('RELAY_URLS = "wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net"');
   });
+
+  // GO-KM-CRAWL-QUEUE: pending-crawl queue + live-result domain queue are on in production only.
+  it("turns the pending-crawl queue and the live-domain queue on in production only", () => {
+    const blocks = wranglerToml.split(/^\[/m);
+    const block = (header: string) => blocks.find((b) => b.startsWith(header)) ?? "";
+    const defaults = block("vars]");
+    const production = block("env.production.vars]");
+    expect(defaults).toContain('KM_CRAWL_QUEUE = "off"');
+    expect(defaults).not.toContain('KM_CRAWL_QUEUE = "on"');
+    expect(defaults).not.toContain('PENDING_QUEUE_ENABLED = "true"');
+    expect(production).toContain('KM_CRAWL_QUEUE = "on"');
+    expect(production).toContain('PENDING_QUEUE_ENABLED = "true"');
+  });
 });
 
 describe("relay url parsing", () => {
