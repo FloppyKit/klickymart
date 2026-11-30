@@ -15,7 +15,16 @@ Status: draft. No crawl data is published in this repository yet.
 
 ## Use it from an agent (MCP)
 
-Agents should start at https://klickymart.com/llms.txt. MCP endpoint: `https://klickymart.com/mcp`. It uses a minimal, stateless Streamable HTTP transport: one JSON-RPC message per POST, answered with a single `application/json` body. It negotiates protocol versions 2024-11-05, 2025-03-26 or 2025-06-18 (tools only). There is no SSE stream and no session ID, and `GET /mcp` returns 405. Tools: `search_merchants`, `get_record`, `check_domain`. No key needed.
+Agents should start at https://klickymart.com/llms.txt, the agent start file (endpoints, record schema, tool parameters). MCP endpoint: `https://klickymart.com/mcp`. It uses a minimal, stateless Streamable HTTP transport: one JSON-RPC message per POST, answered with a single `application/json` body. It negotiates protocol versions 2024-11-05, 2025-03-26 or 2025-06-18 (tools only). There is no SSE stream and no session ID, and `GET /mcp` returns 405. No key needed. `tools/list` returns these 15 tools:
+
+- `search_merchants`, `get_record`, `check_domain`
+- `find_offers`, `get_landed_price`: prices carry `checked_at` and are what KlickyBot observed on store pages (JSON-LD / Shopify JSON); that observation can be old (some records say 2026-10-30), and an old `checked_at` is not a sale. Pass `live=true` to query today's Shopify Catalog instead: those results are uncached (not stored) and are today's listing, not a KlickyMart-observed quote.
+- `find_alternatives`, `find_agent_native`
+- `get_checkout_map`, `recheck_domain`
+- `get_reviews`, `submit_review`, `build_experience_note`
+- `submit_store`
+- `watch_item` (draft: returns an unsigned kind 420 watch template; watches are not served yet)
+- `wallet_setup_guide`
 
 Claude Desktop (`claude_desktop_config.json` launches stdio servers, so this goes through the `mcp-remote` bridge, which needs Node.js):
 
