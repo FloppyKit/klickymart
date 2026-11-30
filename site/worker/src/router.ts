@@ -70,7 +70,7 @@ import { agentStats, recordAgentVisit, visitsToday, utcDay } from "./agent-visit
 import { buildPageShell, isPreviewDataMode } from "./render/page-shell";
 import { landscapeFromSnapshot, landscapeFormulaInputs } from "./landscape-metrics";
 import { NOSTR_KIND_CRAWL_RECORD } from "./nostr-kinds";
-import { handleDnsClaim, claimStatus } from "./dns-claim";
+import { handleDnsClaim, claimStatus, claimLine, CLAIM_FLOAT_TOKEN } from "./dns-claim";
 import { handlePageClaim } from "./page-claim";
 import { setQueueStatus } from "./submissions";
 import { computeTrustTiers, exportQueue, getSubmission, meetsMinTrust, parseSuggestionEvent, queuedStatus, submitStore, tierBadgeHtml, tierFields, TIERS, TRUST_RULES, type SubmitInput, type TrustInfo } from "./submissions";
@@ -619,7 +619,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/claim/dns" && request.method === "GET") {
     const d = (url.searchParams.get("domain") ?? "").toLowerCase().replace(/^www\./, "");
-    if (!d) return Response.json({ how: "1) Add a TXT record at _klickymart.<domain> containing your npub (bare, or klickymart-claim=npub1...). 2) POST /claim/dns {event} with a kind 1423 you signed: tags [[\"r\", <domain>], [\"claim\", \"dns\"]]. Revoke with [\"claim\", \"revoke\"] signed by the same key. POST {domain} re-checks the TXT; if it is gone the claim becomes dns-removed. ?dry_run=1 validates without storing." }, { headers: { "Access-Control-Allow-Origin": "*" } });
+    if (!d) return Response.json({ how: `1) Add a TXT record at _klickymart.<domain> with one proof line: ${claimLine("<npub>")} (the bare npub or the 64-hex key also counts, but the ${CLAIM_FLOAT_TOKEN} token must be on the same line; a key alone, a float alone or a wrong hash is no proof). 2) POST /claim/dns {event} with a kind 1423 you signed: tags [["r", <domain>], ["claim", "dns"]]. Revoke with ["claim", "revoke"] signed by the same key. POST {domain} re-checks the TXT; if the line is gone the claim becomes dns-removed. ?dry_run=1 validates without storing.` }, { headers: { "Access-Control-Allow-Origin": "*" } });
     return Response.json({ domain: d, claims: await claimStatus(env.DB, d) }, { headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   }
   if (path === "/claim/page" && request.method === "POST") {
@@ -633,7 +633,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/claim/page" && request.method === "GET") {
     const d = (url.searchParams.get("domain") ?? "").toLowerCase().replace(/^www\./, "");
-    if (!d) return Response.json({ how: "1) Publish the npub (bare, or klickymart-claim=npub1...) in https://<domain>/.well-known/klickymart.txt or as <meta name=\"klickymart-claim\" content=\"<npub>\"> on the homepage. 2) POST /claim/page {event} with a kind 1423 you signed: tags [[\"r\", <domain>], [\"claim\", \"page\"]]. Revoke with [\"claim\", \"revoke\"] signed by the same key. POST {domain} re-checks the page; if the line is gone the claim becomes page-removed. ?dry_run=1 validates without storing. robots.txt is read first and a disallow means no proof." }, { headers: { "Access-Control-Allow-Origin": "*" } });
+    if (!d) return Response.json({ how: `1) Publish one proof line: ${claimLine("<npub>")} in https://<domain>/.well-known/klickymart.txt or as <meta name="klickymart-claim" content="${claimLine("<npub>")}"> on the homepage (the bare npub or the 64-hex key also counts, but the ${CLAIM_FLOAT_TOKEN} token must be on the same line; a key alone, a float alone or a wrong hash is no proof). 2) POST /claim/page {event} with a kind 1423 you signed: tags [["r", <domain>], ["claim", "page"]]. Revoke with ["claim", "revoke"] signed by the same key. POST {domain} re-checks the page; if the line is gone the claim becomes page-removed. ?dry_run=1 validates without storing. robots.txt is read first and a disallow means no proof.` }, { headers: { "Access-Control-Allow-Origin": "*" } });
     return Response.json({ domain: d, claims: await claimStatus(env.DB, d) }, { headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   }
   if ((path === "/submit/queue.ndjson" || path === "/submit/queue.json") && request.method === "GET") {

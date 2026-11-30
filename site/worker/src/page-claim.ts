@@ -1,9 +1,11 @@
 import { takeAll } from "./ratelimit";
 import { markFacilitatedHistory } from "./facilitate";
 /** GO-KM-CLAIM-EASY: page proofs for store claims (beside dns-claim.ts).
- * Owner: put the npub (bare or "klickymart-claim=npub1...") in EITHER
+ * GO-KM-CLAIM-FLOAT: the proof is ONE line, key and float hash together (same line as the DNS TXT):
+ *   klickymart-claim=<npub>;float=sha256:<CLAIM_FLOAT_SHA256>
+ * Owner: put that line in EITHER
  *   - https://<domain>/.well-known/klickymart.txt (same line as the DNS TXT), or
- *   - <meta name="klickymart-claim" content="<npub>"> on the homepage https://<domain>/
+ *   - <meta name="klickymart-claim" content="<full canonical line>"> on the homepage https://<domain>/
  * then POST a kind 1423 signed by that key with tags [["r", domain], ["claim", "page"]].
  * Revoke with [["claim", "revoke"]] signed by the same key. The claim is a signed event from the same key, so a
  * stranger cannot attach their key to a line they did not publish. robots.txt is read first with our honest UA and a
@@ -13,7 +15,7 @@ import { verifyNostrEvent } from "./nostr-verify";
 import { NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
 import { hexToNpub } from "./claim";
 import { normalizeSubmitDomain, clearTierCache } from "./submissions";
-import { txtNames } from "./dns-claim";
+import { txtNames, claimLine } from "./dns-claim";
 import { robotsAllows } from "./recheck";
 import { readCapped } from "./capped-read";
 
@@ -30,7 +32,8 @@ export type PageProof =
   | { ok: true; where: "well-known" | "meta"; url: string; line: string }
   | { ok: false; code: "robots_disallowed" | "page_error" | "not_found"; message: string; robots_status?: number | null; well_known_status?: number | null; home_status?: number | null };
 
-/** `<meta name="klickymart-claim" content="<npub>">` on the homepage; attribute order and quoting are free. */
+/** `<meta name="klickymart-claim" content="klickymart-claim=<npub>;float=sha256:...">` on the homepage; the content is
+ * the full canonical proof line (key + float hash), and attribute order and quoting are free. */
 export function metaClaim(html: string, npub: string, hex?: string): string | null {
   for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
     const attrs: Record<string, string> = {};
@@ -82,7 +85,7 @@ export async function pageProof(domain: string, npub: string, hex: string, opts:
       if (hit) return { ok: true, where: "meta", url: `${base}/`, line: hit };
     }
   } catch { /* no homepage proof */ }
-  return { ok: false, code: "not_found", message: `no page proof at ${base}${WELL_KNOWN_PATH} or in the homepage meta`, robots_status: robotsStatus, well_known_status: wellKnownStatus, home_status: homeStatus };
+  return { ok: false, code: "not_found", message: `no page proof at ${base}${WELL_KNOWN_PATH} or in the homepage meta; publish one line: ${claimLine(npub)}`, robots_status: robotsStatus, well_known_status: wellKnownStatus, home_status: homeStatus };
 }
 
 type Res = { status: number; body: Record<string, unknown> };

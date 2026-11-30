@@ -1,7 +1,9 @@
 import { takeAll } from "./ratelimit";
 import { markFacilitatedHistory } from "./facilitate";
 /** DNS TXT store claims (Path 3, trust_tier verified via "store claim: DNS TXT").
- * Owner: publish TXT at _klickymart.<domain> containing their npub (bare or "klickymart-claim=npub1..."), then POST a kind 1423
+ * GO-KM-CLAIM-FLOAT: one proof line, key and float hash together:
+ *   klickymart-claim=<npub>;float=sha256:<CLAIM_FLOAT_SHA256>
+ * Owner: publish TXT at _klickymart.<domain> with that line, then POST a kind 1423
  * signed by that key with tags [["r", domain], ["claim", "dns"]]. Revoke with [["claim", "revoke"]] signed by the same key. */
 import { verifyNostrEvent } from "./nostr-verify";
 import { NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
@@ -19,10 +21,25 @@ export const dohTxt: TxtLookup = async (name) => {
     return (j.Answer ?? []).filter((a) => a.type === 16).map((a) => (a.data.match(/"((?:[^"\\]|\\.)*)"/g) ?? [a.data]).map((x) => x.replace(/^"|"$/g, "")).join(""));
   } catch { return null; }
 };
-/** KM-004: the TXT must carry the FULL key: the bech32 npub or the 64-hex pubkey, bare or as klickymart-claim=<value>. */
+/** GO-KM-CLAIM-FLOAT: SHA-256 of FloppyKit/btc-float-public methodology/EQUATIONS.md (locked 2026-11-13). */
+export const CLAIM_FLOAT_SHA256 = "0d696d010b1ef15bd10b1bfa2e49318b1e9e0935e1efac05e69b91c2bdb4b18f";
+/** The float half of the proof line, e.g. float=sha256:0d69...b18f. */
+export const CLAIM_FLOAT_TOKEN = `float=sha256:${CLAIM_FLOAT_SHA256}`;
+/** The canonical one-line proof, used for DNS TXT, /.well-known/klickymart.txt and the meta content. */
+export const claimLine = (key: string) => `klickymart-claim=${key};${CLAIM_FLOAT_TOKEN}`;
+const CLAIM_PREFIX_RE = /^klickymart-claim=/i;
+const FLOAT_RE = /^float=sha256:([0-9a-f]{64})$/i;
+/** KM-004 + GO-KM-CLAIM-FLOAT: one TXT string must carry both the FULL key (the bech32 npub or the 64-hex
+ * pubkey, bare or as klickymart-claim=<value>) and the token float=sha256:<CLAIM_FLOAT_SHA256> (hex compared
+ * case-insensitively). Key only, float only, or a wrong hash is no proof. Whitespace / ";" / "," still split tokens. */
 export function txtNames(npub: string, txts: string[], hex?: string): boolean {
   const ok = new Set([npub, ...(hex ? [hex.toLowerCase()] : [])].filter((x) => x.length >= 63));
-  return txts.some((t) => t.trim().replace(/^"|"$/g, "").split(/[\s;,]+/).some((w) => { const v = w.replace(/^klickymart-claim=/, ""); return ok.has(v) || ok.has(v.toLowerCase()); }));
+  const hasKey = (w: string) => { const v = w.replace(CLAIM_PREFIX_RE, ""); return ok.has(v) || ok.has(v.toLowerCase()); };
+  const hasFloat = (w: string) => { const m = w.match(FLOAT_RE); return !!m && m[1]!.toLowerCase() === CLAIM_FLOAT_SHA256; };
+  return txts.some((t) => {
+    const ws = t.trim().replace(/^"|"$/g, "").split(/[\s;,]+/).filter((w) => w.length > 0);
+    return ws.some(hasKey) && ws.some(hasFloat);
+  });
 }
 
 type Res = { status: number; body: Record<string, unknown> };
@@ -73,7 +90,7 @@ export async function handleDnsClaim(db: D1Database | undefined, body: Record<st
   }
   const txts = await lookup(name);
   if (txts === null) return bad("dns_error", `TXT lookup for ${name} failed; try again`, 502);
-  if (!txtNames(npub, txts, pk)) return { status: 422, body: { ok: false, domain: n.domain, npub, error: { code: "txt_missing", message: `no TXT record at ${name} contains ${npub} (bare or klickymart-claim=${npub})` }, found: txts.slice(0, 5) } };
+  if (!txtNames(npub, txts, pk)) return { status: 422, body: { ok: false, domain: n.domain, npub, error: { code: "txt_missing", message: `no TXT record at ${name} carries one proof line with the key and the float hash: ${claimLine(npub)}` }, found: txts.slice(0, 5) } };
   if (!opts.dryRun) {
     await db.prepare(`INSERT INTO store_claims (domain,pubkey,method,status,txt,event_id,claimed_at,checked_at) VALUES (?,?,'dns','active',?,?,?,?)
       ON CONFLICT(domain,pubkey) DO UPDATE SET status='active', txt=excluded.txt, event_id=excluded.event_id, checked_at=excluded.checked_at, revoked_at=NULL, revoke_event_id=NULL`).bind(n.domain, pk, txts.join(" | ").slice(0, 500), ev.id, nowS, nowS).run();
