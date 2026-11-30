@@ -39,7 +39,14 @@ describe("QA 2026-10-30 fixes", () => {
     const ms = body(checkDomain(s, "microsoft.com", O));
     expect(ms.reason.tos_q).toMatch(/web scraping/);
     expect(ms.reason.tos_url).toMatch(/^https:\/\//);
-    for (const r of s.rows.filter((x) => x.status !== "crawled")) expect(parseRaw(r.raw_json).why, r.d).toBeTruthy();
+    for (const r of s.rows.filter((x) => x.status !== "crawled")) {
+      const raw = parseRaw(r.raw_json) as { why?: unknown; ar?: { n?: unknown }[]; fetch?: Record<string, unknown> };
+      // v0.4+ records carry a curated `why`; the 2026-11-30 BTC Map first-50 records (v0.3-draft,
+      // signed as-is) carry the same evidence in `ar` (`n` = rule line / HTTP cause) or `fetch`.
+      const arWhy = Array.isArray(raw.ar) && raw.ar.some((a) => typeof a?.n === "string" && a.n.length > 0);
+      const fetchWhy = !!raw.fetch && typeof raw.fetch === "object" && Object.keys(raw.fetch).length > 0;
+      expect(raw.why || arWhy || fetchWhy, r.d).toBeTruthy();
+    }
   });
   it("bestbuy.com is re-crawled and no longer 'error'", async () => {
     const b = body(checkDomain(await snap(), "bestbuy.com", O));
