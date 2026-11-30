@@ -22,4 +22,6 @@ Crawl of 250 commerce sites on 2026-10-29 (16:27–18:49 UTC), with a re-crawl o
 
 **Checkout-probe refresh (2026-11-30):** checkout/guest/pay fields (`checkout_map`, `checkout_probe`, `pay_checkout`) on the 66 probed domains were re-probed and swapped in by `d` tag (same crawler key, re-signed); names, status, `btc` and `btc_src` are unchanged.
 
+**BTC Map first 50 (2026-11-30):** 50 BTC Map `shop=*` hosts (robots, then ToS, then public pages) were appended with an assigned status: 32 `crawled`, 16 `error`, 2 `agents-not-welcome` (0 `blocked-tos`). Existing rows are untouched; the appends match by `d` and 4 of the crawled hosts are `tos: ok`.
+
 **Path 2 batch 1 (2026-10-30):** `events.path2-batch1.ndjson`, 50 traditional stores (crawl + ToS + guest checkout probe up to the payment step; no orders, no accounts). Probe results merged; new field `checkout_probe.phone_required` with tag `["l","phonereq:yes|no","nip-xx"]` (5 stores required a phone number before payment). Embedded into the main map at build time; published to relay.primal.net, nos.lol and relay.damus.io.
