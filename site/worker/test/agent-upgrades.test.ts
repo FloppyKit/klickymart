@@ -3,6 +3,7 @@ import { env, SELF } from "cloudflare:test";
 import { agentFamily, shopperSplit, SIMULATED_SHOPPER_FLOOR } from "../src/agent-visits";
 import { normalizeDomainInput } from "../src/check";
 import { MCP_SNIPPETS } from "../src/llms";
+import { mcpToolsList } from "../src/mcp";
 
 const mcp = (body: unknown, ua = "claude-desktop/1.0") =>
   SELF.fetch("https://example.com/mcp", { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": ua }, body: JSON.stringify(body) });
@@ -20,6 +21,12 @@ describe("llms.txt", () => {
     expect(about).toContain('href="/llms.txt"');
     expect(about).toContain("mcp-remote");
     expect(about).toContain("partly simulated");
+  });
+  it("/about names all 15 MCP tools, not just the first three", async () => {
+    const about = await (await SELF.fetch("https://example.com/about", { headers: { Accept: "text/html" } })).text();
+    const names = (mcpToolsList() as { tools: { name: string }[] }).tools.map((t) => t.name);
+    expect(names).toHaveLength(15);
+    for (const n of names) expect(about).toContain(`<code>${n}</code>`);
   });
 });
 

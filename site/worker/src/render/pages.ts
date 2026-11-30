@@ -413,7 +413,17 @@ export function renderAbout(origin: string, snap: Snapshot, shell: PageShell): s
 <section id="agents"><h2>For agents</h2>
 <p>Start with <a href="/llms.txt">/llms.txt</a>: a plain-text guide to the endpoints, record schema, relays and licenses. Check one site with <code>GET /check?domain=example.com</code>.</p>
 <h3 id="mcp">Install the MCP server</h3>
-<p>The Worker speaks MCP over a minimal, stateless <strong>Streamable HTTP</strong> transport: <code>POST ${esc(origin)}/mcp</code> with one JSON-RPC message, answered with a single <code>application/json</code> response (no SSE stream, no session IDs, protocol versions <code>2024-11-05</code>, <code>2025-03-26</code> or <code>2025-06-18</code>, tools only; <code>GET /mcp</code> returns 405). Tools: <code>search_merchants</code>, <code>get_record</code>, <code>check_domain</code>. No key needed.</p>
+<p>The Worker speaks MCP over a minimal, stateless <strong>Streamable HTTP</strong> transport: <code>POST ${esc(origin)}/mcp</code> with one JSON-RPC message, answered with a single <code>application/json</code> response (no SSE stream, no session IDs, protocol versions <code>2024-11-05</code>, <code>2025-03-26</code> or <code>2025-06-18</code>, tools only; <code>GET /mcp</code> returns 405). No key needed. <code>tools/list</code> returns these 15 tools:</p>
+<ul>
+<li><code>search_merchants</code>, <code>get_record</code>, <code>check_domain</code></li>
+<li><code>find_offers</code>, <code>get_landed_price</code>: prices carry <code>checked_at</code> and are what KlickyBot observed on the store page, which can be old (some records say <code>2026-10-30</code>) and is not a sale; <code>live=true</code> queries today's Shopify Catalog uncached (never stored).</li>
+<li><code>find_alternatives</code>, <code>find_agent_native</code></li>
+<li><code>get_checkout_map</code>, <code>recheck_domain</code></li>
+<li><code>get_reviews</code>, <code>submit_review</code>, <code>build_experience_note</code></li>
+<li><code>submit_store</code></li>
+<li><code>watch_item</code> (draft: unsigned kind 420 watch template; watches are not served yet)</li>
+<li><code>wallet_setup_guide</code></li>
+</ul>
 <div class="km-codeblock"><span class="km-code-label">Claude Desktop</span><pre><code>${esc(MCP_SNIPPETS.claude)}</code></pre></div>
 <p class="km-muted">Claude Desktop's config file launches local (stdio) servers, so this uses the <code>mcp-remote</code> bridge (needs Node.js). Custom connectors in Claude's settings can take the URL directly.</p>
 <div class="km-codeblock"><span class="km-code-label">Cursor (~/.cursor/mcp.json)</span><pre><code>${esc(MCP_SNIPPETS.cursor)}</code></pre></div>
