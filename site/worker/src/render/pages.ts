@@ -58,6 +58,7 @@ function pageLayout(
 
 /** GO-KM-DOORS: the one wall line of the in-person shelf. Shared by the /local page and /local.json so the
  *  two shelves never drift: online shops stay the agent default, the local shelf is findable and finished by a person. */
+export const STALL_JS_SRI = "sha384-6ClBLfVEbHnvyQCg3sGiHxjEx2mqQS5l7pVxgeMYJZvhwjEAUyMx2ltFE7+XlhmL";
 export const LOCAL_WALL = "Agents can find these. A person has to show up to finish.";
 
 export function renderHome(snap: Snapshot, origin: string, q: string | null, items: IndexRow[], shell: PageShell): string {
@@ -906,39 +907,7 @@ export function renderLocal(origin: string, shell: PageShell, cards: StallCard[]
   <p class="km-muted" data-testid="stall-no-signer" hidden>No signer in this browser. A signed kind 30420 can be POSTed to <code>/local</code>.</p>
   <p id="km-stall-status" role="status" aria-live="polite"></p>
 </section>
-<script>
-(function () {
-  var f = document.getElementById("km-stall-form");
-  if (!f) return;
-  var st = document.getElementById("km-stall-status");
-  var noSigner = document.getElementById("stall-no-signer");
-  var signer = (typeof window !== "undefined" && window.nostr && typeof window.nostr.signEvent === "function") ? window.nostr : null;
-  if (!signer) {
-    if (noSigner) noSigner.hidden = false;
-    var b = f.querySelector("button[type=submit]");
-    if (b) b.disabled = true;
-    return;
-  }
-  f.addEventListener("submit", function (e) {
-    e.preventDefault();
-    var val = function (n) { var el = f.querySelector("[name=\"" + n + "\"]"); return el ? String(el.value).trim() : ""; };
-    var content = { name: val("name"), offer: val("offer"), place: val("place"), when: val("when"), pay: val("pay") };
-    var link = val("link");
-    if (link) content.link = link;
-    var ev = { kind: 30420, created_at: Math.floor(Date.now() / 1000), tags: [["d", val("d")]], content: JSON.stringify(content) };
-    st.textContent = "Waiting for your signer…";
-    Promise.resolve(signer.signEvent(ev)).then(function (signed) {
-      return fetch("/local", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: signed }) });
-    }).then(function (r) {
-      return r.json().then(function (j) { return { r: r, j: j }; });
-    }).then(function (x) {
-      st.textContent = x.r.ok && x.j.ok ? "Posted." : "Not posted: " + ((x.j.error && x.j.error.message) || x.j.reason || x.r.status);
-    }).catch(function () {
-      st.textContent = "Not posted: the signer or the network refused.";
-    });
-  });
-})();
-</script>`;
+<script src="/km-stall.js" integrity="${STALL_JS_SRI}" crossorigin="anonymous" defer></script>`;
   // The empty sentence is copy for an empty shelf: with at least one card the meta description does not repeat it.
   const description = cards.length
     ? "KlickyMart's in-person shelf: thin stall cards agents can find. A person has to show up to finish."

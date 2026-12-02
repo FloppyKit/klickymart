@@ -53,6 +53,8 @@ describe("/local with an empty database", () => {
 
   it("the post form takes six fields and never asks for an nsec", async () => {
     const h = await page("/local");
+    expect(h).toContain('src="/km-stall.js"');
+    expect(h).not.toContain('signEvent');
     for (const f of ["name", "offer", "place", "when", "pay", "link"]) expect(h, f).toContain(`name="${f}"`);
     expect(h).toContain("30420");
     expect(h).not.toMatch(/name="nsec"/i);
