@@ -102,7 +102,8 @@ describe("POST /local: signed kind 30420 only", () => {
     const j = await json("/local.json");
     const items = j.items as Record<string, unknown>[];
     expect(items).toHaveLength(1);
-    expect(items[0]).toEqual({ id: ev.id, pubkey: ev.pubkey, d: "tuesdays", ...FIELDS, link: null, created_at: ev.created_at });
+    // GO-KM-OFFER: every item gains `offers`, [] when the card has none (this card has no offer on it).
+    expect(items[0]).toEqual({ id: ev.id, pubkey: ev.pubkey, d: "tuesdays", ...FIELDS, link: null, created_at: ev.created_at, offers: [] });
     expect("score" in items[0]!).toBe(false);
     expect("rank" in items[0]!).toBe(false);
   });
