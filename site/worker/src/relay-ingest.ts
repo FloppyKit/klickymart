@@ -7,7 +7,8 @@ import { NOSTR_KIND_ENDPOINT_BINDING } from "./nostr-kinds";
 /** Relay ingest core: filters, validation, storage, proof checks, catch-up. Transport-agnostic (socket injected). */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
+import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
+import { parseStallEvent, storeStallCard } from "./stall";
 import { parseSuggestionEvent, submitStore } from "./submissions";
 import type { NostrEventLine } from "./nostr-record-source";
 import { verifyNostrEvent } from "./nostr-verify";
@@ -110,7 +111,10 @@ export function validateRelayEvent(input: unknown, ctx: IngestCtx): Verdict {
     const v = verifyNostrEvent(ev, ev.kind);
     return v.ok ? { ok: true, d: null } : { ok: false, reason: v.reason }; // content rules + future skew: endpoint-binding.ts
   }
-  if (![NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, ZAP_RECEIPT_KIND, NUTZAP_KIND, NUTZAP_INFO_KIND, KIND_NOTE, DELETION_KIND, 1984, 0, NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM].includes(ev.kind)) return { ok: false, reason: "kind not followed" };
+  if (![NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, ZAP_RECEIPT_KIND, NUTZAP_KIND, NUTZAP_INFO_KIND, KIND_NOTE, DELETION_KIND, 1984, 0, NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_STALL].includes(ev.kind)) return { ok: false, reason: "kind not followed" };
+  // GO-KM-STALL: a relay-sourced stall card goes through the same validator as POST /local, and its nostr_events.d stays
+  // null (a stall slug is never a merchant domain). A failed stall is rejected, not stored.
+  if (ev.kind === NOSTR_KIND_STALL) { const p = parseStallEvent(ev); return p.ok ? { ok: true, d: null } : { ok: false, reason: `30420: ${p.message}` }; }
   if (ev.kind === KIND_NOTE) {
     const x = parseExperience(ev, (dd) => ctx.domains.has(dd), ctx.now ?? Date.now(), { maxAgeS: RELAY_NOTE_MAX_AGE_S });
     return x.ok ? { ok: true, d: x.value.d } : { ok: false, reason: `note: ${x.message}` };
@@ -289,6 +293,7 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
   const stmts: D1PreparedStatement[] = [];
   const reviews: Ev[] = [];
   const suggestions: Ev[] = [];
+  const stalls: Ev[] = [];
   for (const { ev, relay, d } of valid) {
     const prev = existing.get(ev.id);
     if (prev !== undefined) {
@@ -327,6 +332,7 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
     if (ev.kind === NOSTR_KIND_ACCEPTANCE && tagv(ev.tags, "rating") !== undefined) reviews.push(ev);
     if (ev.kind === NOSTR_KIND_ACCEPTANCE || ev.kind === KIND_NOTE) exps.push(ev);
     if (ev.kind === NOSTR_KIND_STORE_SUGGESTION) suggestions.push(ev);
+    if (ev.kind === NOSTR_KIND_STALL) stalls.push(ev);
     res.accepted++;
   }
   for (let k = 0; k < stmts.length; k += 200) await db.batch(stmts.slice(k, k + 200));
@@ -345,6 +351,11 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
     // KM-009: a global daily cap on relay-sourced crawl-queue suggestions (fresh keys are free to mint).
     if (p.ok) { try { if (!(await take(db, { k: `sug:g:${new Date(now).toISOString().slice(0, 10)}`, limit: INGEST_LIMITS.suggestionsPerDay, ttlS: 2 * 86400 }))) continue; } catch { /* migration pending */ } }
     if (p.ok) { try { await submitStore({}, { db, indexed: ctx.domains, salt: "", ip: null, via: "nostr", signed: p.value, now, origin: "https://klickymart.com" }); } catch { /* migration pending */ } }
+  }
+  for (const ev of stalls) {
+    const p = parseStallEvent(ev);
+    if (!p.ok) continue;
+    try { await storeStallCard(db, p.value); } catch { /* migration pending */ }
   }
   for (const ev of reviews) {
     const p = parseReviewEvent(ev, (x) => ctx.domains.has(x), now, { maxAgeS: RELAY_NOTE_MAX_AGE_S });
