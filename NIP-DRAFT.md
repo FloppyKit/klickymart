@@ -619,6 +619,28 @@ kind-list + open-PR collision check re-run** (plus live relay usage). Nothing is
   or known content re-signed with an earlier created_at) count. Only event ids are kept (capped), never content.
 - **Switches:** `KM_ENDPOINT_BINDINGS`, `KM_SIGNED_RESULTS` default OFF; only `1`/`true`/`on` enables them. Kind `30422` is provisional (Matt accepted it on 2026-12-02); nothing is published to Nostr under it.
 
+## Kind 30420: Stall card (person-posted)
+
+An addressable event a person publishes about a place they sell from (a table, a stall, a market stand). `d` is the author's own slug (1–64 chars of `[a-z0-9-]`, unique per author, so the primary key is pubkey + `d`); `content` is a JSON object with the card fields and nothing else. KlickyMart serves these on `/local` (HTML) and `/local.json`, and it holds no keys and no funds: the author signs, the site never sees an nsec. It is a separate object from the crawled site record (31420) and is not a trust tier.
+
+## Kind 30421: Stall offer (person-posted)
+
+An addressable event a person publishes to offer one item on their **own** kind 30420 stall card. It is free to post and free to read; KlickyMart holds no keys and no funds, and a person posts it from their own signer (KlickyMart: `POST /local/offer`).
+
+```json
+{ "kind": 30421, "pubkey": "<author>", "created_at": 1796000000,
+  "tags": [["d", "tamales-docena"], ["a", "30420:<author-pubkey>:tuesdays"], ["relay", "wss://relay.example"]],
+  "content": "{\"name\":\"A dozen tamales\",\"price\":\"$18 or 20k sats\",\"note\":\"Tuesdays only\",\"link\":\"https://example.org/rosa\"}",
+  "id": "<id>", "sig": "<sig>" }
+```
+
+- `d` (required, exactly one): the item slug, 1–64 chars of `[a-z0-9-]`, unique per author. Same key + same `d`: a higher `created_at` replaces (it may also move to another of the author's own cards), an equal `created_at` keeps the stored event, a lower one does not replace.
+- `a` (required, exactly one): `30420:<author-pubkey>:<stall-d>`. The pubkey in this tag MUST be the signer's own: an offer on someone else's stall is refused. The referenced `30420` must already be known to the indexer. A third value (relay hint) MAY be present and is ignored.
+- `content` is a JSON object and nothing else: `name` (required), `price` (required, **text**: it is stored and shown as written and is never parsed, converted or sorted by), optional `note` (one line) and optional `link` (http/https). No other keys, no files, no images, no uploads, no HTML.
+- An offer is **not** a ranking signal: it does not rank or move a card or a shop, and there is no score, tip weight or host badge on it. Indexers MAY cap how many item slugs one card stores.
+
+This number is not published: KlickyMart's constant `NOSTR_KIND_OFFER` is used only for the event above. The crawler's product-offer shape (`d` = `<domain>:<gtin|sku|url-hash>`, `r`/`a` tags, price amount and currency, stock and condition labels) is a **separate unsigned draft**, is not this event, and is not served.
+
 ## Numbering and kind checks (checked 2026-10-29)
 
 Checked against `https://raw.githubusercontent.com/nostr-protocol/nips/master/README.md` and open PRs (GitHub API, ~400 open PRs, titles; GitHub issue search for kind strings).

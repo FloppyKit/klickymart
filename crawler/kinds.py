@@ -6,8 +6,10 @@ KIND_FULFILL = 421
 KIND_ACCEPT = 422
 KIND_SUGGEST = 1420    # regular event: community store suggestion (one note per suggestion)
 KIND_CLAIM = 1423      # regular event: domain-claim signature (the key in the published proof line signs it)
-KIND_STALL = 30420     # addressable person-posted stall card: constant only, not published, no route in this GO
-KIND_OFFER = 30421     # addressable product offer, d = <domain>:<gtin|mpn|sku>:<id>; unassigned in nips (checked 2026-12-02)
+KIND_STALL = 30420     # addressable person-posted stall card (served on /local); not published, no route in this GO
+KIND_OFFER = 30421     # addressable, two uses: the person-posted stall offer (d = item slug, a points at the author's own
+                       # 30420; POST /local/offer) and the unsigned crawler draft (d = <domain>:<gtin|mpn|sku>:<id>, not
+                       # published, never served). Unassigned in nips (checked 2026-12-02).
 NS = "nip-xx"          # NIP-32 label namespace
 LICENSE = "CC0-1.0"
 TOP_CATEGORY = "shopping"

@@ -18,10 +18,13 @@ export const NOSTR_KIND_STORE_SUGGESTION = 1420;
  * tag. 1423 is unassigned in the NIP kind index (checked 2026-12-02). Matt accepted 1423 on 2026-12-02. */
 export const NOSTR_KIND_DOMAIN_CLAIM = 1423;
 
-/** Person-posted stall card. Constant only: no route, no subscriber, no event in this GO. Matt accepted 30420 on 2026-12-02. */
+/** Person-posted stall card: addressable, one per (pubkey, own slug). The route is `/local` (POST /local for a signed
+ *  30420, the HTML shelf at /local, the same shelf as JSON at /local.json). Matt accepted 30420 on 2026-12-02. */
 export const NOSTR_KIND_STALL = 30420;
 
-/** Signed offer (draft product offers, nothing published under it). Matt accepted 30421 on 2026-12-02. */
+/** Person-posted stall offer: one signed 30421 on the signer's own stored stall card (`POST /local/offer`), shown under
+ *  that card on /local. It is the only use of this number: nothing is published under it. Matt accepted 30421 on
+ *  2026-12-02. */
 export const NOSTR_KIND_OFFER = 30421;
 
 /** M2 endpoint binding (v9.2 §2): addressable, one per store key, fixed d tag. PROVISIONAL: v9.2 picks no number (not
