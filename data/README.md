@@ -26,6 +26,8 @@ Crawl of 250 commerce sites on 2026-10-29 (16:27–18:49 UTC), with a re-crawl o
 
 **BTC Map batch 2 (2026-12-01):** 50 BTC Map `shop=*` hosts (ODbL-1.0 seed, robots then ToS then public pages) were appended with an assigned status: 39 `crawled`, 2 `blocked-tos`, 1 `agents-not-welcome`, 8 `error`. Existing rows are untouched; the appends match by `d`.
 
+**BTC Map batch 3 (2026-12-01):** 50 BTC Map `shop=*` hosts (ODbL-1.0 seed, robots then ToS then public pages) were appended with an assigned status: 37 `crawled`, 3 `agents-not-welcome`, 10 `error`. Existing rows are untouched; the appends match by `d`.
+
 **Pending-queue drain (2026-11-30):** 143 pending-queue hosts (robots, then ToS, then public pages) were appended with an assigned status: 70 `crawled`, 70 `blocked-tos`, 3 `error`. Existing rows are untouched; the appends match by `d`.
 
 **Path 2 batch 1 (2026-10-30):** `events.path2-batch1.ndjson`, 50 traditional stores (crawl + ToS + guest checkout probe up to the payment step; no orders, no accounts). Probe results merged; new field `checkout_probe.phone_required` with tag `["l","phonereq:yes|no","nip-xx"]` (5 stores required a phone number before payment). Embedded into the main map at build time; published to relay.primal.net, nos.lol and relay.damus.io.
