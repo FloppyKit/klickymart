@@ -84,7 +84,7 @@ Who: **Matt**, **Plan** (planning bot), **Build** (build bot / cloud agent), **C
 | 1 | GO-KM-R6-TIDY (this GO: round-6 tidy items N2, N3, N4 + this queue) | done |
 | 2 | Confirm D1 migrations 0021–0026 are applied in production (check only) | done |
 | 3 | Rig lint scripts: add `lint-css` and `lint-openapi` so the verify gates stop failing on missing scripts | done |
-| 4 | Crawl data gaps from round 6 (Bose pay methods, per-ZIP shipping quotes, gift-card fees, Start9 product links, coincards probe) | queued |
+| 4 | Round-6 gaps checked 2026-12-02. Start9 terms ok, product page opened, cart and checkout 404, ships in the US, no ZIP price. Bose card and PayPal seen, ships in the US, free 2-day over $49 unchanged, no ZIP price. Bitrefill Amazon fee still unknown. Coincards terms page is a Cloudflare check, no priced product on pages the gate allows. | done |
 | 5 | Full M1 tips (trust-weighted `b(t)`, +20% cap), blocked on M2 buyer-trust | queued |
 
 ## Browser evaluation (GO 2.1 input)
