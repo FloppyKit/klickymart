@@ -7,8 +7,9 @@ import { NOSTR_KIND_ENDPOINT_BINDING } from "./nostr-kinds";
 /** Relay ingest core: filters, validation, storage, proof checks, catch-up. Transport-agnostic (socket injected). */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
+import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
 import { parseStallEvent, storeStallCard } from "./stall";
+import { parseOfferEvent, storeStallOffer, OFFER_LIMITS } from "./offer";
 import { parseSuggestionEvent, submitStore } from "./submissions";
 import type { NostrEventLine } from "./nostr-record-source";
 import { verifyNostrEvent } from "./nostr-verify";
@@ -111,10 +112,14 @@ export function validateRelayEvent(input: unknown, ctx: IngestCtx): Verdict {
     const v = verifyNostrEvent(ev, ev.kind);
     return v.ok ? { ok: true, d: null } : { ok: false, reason: v.reason }; // content rules + future skew: endpoint-binding.ts
   }
-  if (![NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, ZAP_RECEIPT_KIND, NUTZAP_KIND, NUTZAP_INFO_KIND, KIND_NOTE, DELETION_KIND, 1984, 0, NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_STALL].includes(ev.kind)) return { ok: false, reason: "kind not followed" };
+  if (![NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, ZAP_RECEIPT_KIND, NUTZAP_KIND, NUTZAP_INFO_KIND, KIND_NOTE, DELETION_KIND, 1984, 0, NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_STALL, NOSTR_KIND_OFFER].includes(ev.kind)) return { ok: false, reason: "kind not followed" };
   // GO-KM-STALL: a relay-sourced stall card goes through the same validator as POST /local, and its nostr_events.d stays
   // null (a stall slug is never a merchant domain). A failed stall is rejected, not stored.
   if (ev.kind === NOSTR_KIND_STALL) { const p = parseStallEvent(ev); return p.ok ? { ok: true, d: null } : { ok: false, reason: `30420: ${p.message}` }; }
+  // GO-KM-OFFER: a relay-sourced offer goes through the same validator as POST /local/offer. It must pass or the event is
+  // rejected; its nostr_events.d stays null (an item slug is never a merchant domain). Whether the stall exists and holds
+  // room for the slug is decided in the accept loop, where a batch may carry the stall card itself.
+  if (ev.kind === NOSTR_KIND_OFFER) { const p = parseOfferEvent(ev); return p.ok ? { ok: true, d: null } : { ok: false, reason: `30421: ${p.message}` }; }
   if (ev.kind === KIND_NOTE) {
     const x = parseExperience(ev, (dd) => ctx.domains.has(dd), ctx.now ?? Date.now(), { maxAgeS: RELAY_NOTE_MAX_AGE_S });
     return x.ok ? { ok: true, d: x.value.d } : { ok: false, reason: `note: ${x.message}` };
@@ -294,6 +299,39 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
   const reviews: Ev[] = [];
   const suggestions: Ev[] = [];
   const stalls: Ev[] = [];
+  const offers: Ev[] = [];
+  // GO-KM-OFFER: a relay 30421 is kept only when the stall card (pubkey, stall d) is already stored, or this same batch
+  // carries a valid 30420 for that exact card that this loop will store. The 20-slug cap counts rows already stored plus
+  // slugs accepted earlier in this batch. A refused offer is not inserted into nostr_events and never reaches stall_offers.
+  const batchStalls = new Set<string>();
+  for (const x of valid) {
+    if (x.ev.kind !== NOSTR_KIND_STALL) continue;
+    const sd = tagv(x.ev.tags, "d");
+    if (sd) batchStalls.add(`${x.ev.pubkey}|${sd}`);
+  }
+  const offerPairs = new Map<string, [string, string]>();
+  for (const x of valid) {
+    if (x.ev.kind !== NOSTR_KIND_OFFER) continue;
+    const p = parseOfferEvent(x.ev);
+    if (p.ok) offerPairs.set(`${p.value.offer.pubkey}|${p.value.offer.stall_d}`, [p.value.offer.pubkey, p.value.offer.stall_d]);
+  }
+  const storedStalls = new Set<string>();
+  const storedSlugs = new Map<string, Set<string>>();
+  const acceptedSlugs = new Map<string, Set<string>>();
+  const pairs = JSON.stringify([...offerPairs.values()]);
+  if (offerPairs.size) {
+    // One bound parameter (json_each), the same shape the shelf uses for a follow band: never IN (?,?,...).
+    try {
+      const { results } = await db.prepare(`SELECT c.pubkey AS pubkey, c.d AS d FROM json_each(?) j
+        JOIN stall_cards c ON c.pubkey = json_extract(j.value, '$[0]') AND c.d = json_extract(j.value, '$[1]')`).bind(pairs).all<{ pubkey: string; d: string }>();
+      for (const r of results ?? []) storedStalls.add(`${r.pubkey}|${r.d}`);
+    } catch { /* migration pending: no stall is known, so the offers below are refused */ }
+    try {
+      const { results } = await db.prepare(`SELECT o.pubkey AS pubkey, o.stall_d AS stall_d, o.d AS d FROM json_each(?) j
+        JOIN stall_offers o ON o.pubkey = json_extract(j.value, '$[0]') AND o.stall_d = json_extract(j.value, '$[1]')`).bind(pairs).all<{ pubkey: string; stall_d: string; d: string }>();
+      for (const r of results ?? []) { const k = `${r.pubkey}|${r.stall_d}`; const s = storedSlugs.get(k); if (s) s.add(r.d); else storedSlugs.set(k, new Set([r.d])); }
+    } catch { /* migration pending: nothing stored yet */ }
+  }
   for (const { ev, relay, d } of valid) {
     const prev = existing.get(ev.id);
     if (prev !== undefined) {
@@ -319,6 +357,18 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
       const cap = ev.kind === ZAP_RECEIPT_KIND ? INGEST_LIMITS.receiptsPerSignerPerDay : INGEST_LIMITS.perPubkeyPerDay;
       if (n >= cap) { reject("rate-limited pubkey"); continue; }
       pkCount.set(ev.pubkey, n + 1);
+    }
+    if (ev.kind === NOSTR_KIND_OFFER) {
+      const p = parseOfferEvent(ev);
+      if (!p.ok) { reject(`30421: ${p.code}`); continue; }
+      const o = p.value.offer; const k = `${o.pubkey}|${o.stall_d}`;
+      if (!batchStalls.has(k) && !storedStalls.has(k)) { reject("30421 without a stored stall card"); continue; }
+      const slugs = new Set(storedSlugs.get(k) ?? []);
+      for (const s of acceptedSlugs.get(k) ?? []) slugs.add(s);
+      slugs.delete(o.d); // replacing a slug already on this stall is allowed
+      if (slugs.size >= OFFER_LIMITS.perStall) { reject("30421 over the per-stall item cap"); continue; }
+      const acc = acceptedSlugs.get(k); if (acc) acc.add(o.d); else acceptedSlugs.set(k, new Set([o.d]));
+      offers.push(ev);
     }
     existing.set(ev.id, relay);
     stmts.push(db.prepare("INSERT OR IGNORE INTO nostr_events (id,kind,pubkey,created_at,d,raw_json,first_seen,relays) VALUES (?,?,?,?,?,?,?,?)")
@@ -356,6 +406,14 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
     const p = parseStallEvent(ev);
     if (!p.ok) continue;
     try { await storeStallCard(db, p.value); } catch { /* migration pending */ }
+  }
+  // Offers are stored after the batch's own stall cards, with the same function POST /local/offer uses, and with the same
+  // cap check (rows already stored plus the slugs this batch accepted a moment ago).
+  for (const ev of offers) {
+    const p = parseOfferEvent(ev);
+    if (!p.ok) continue;
+    const k = `${p.value.offer.pubkey}|${p.value.offer.stall_d}`;
+    try { await storeStallOffer(db, p.value, { batchSlugs: [...(acceptedSlugs.get(k) ?? [])] }); } catch { /* migration pending */ }
   }
   for (const ev of reviews) {
     const p = parseReviewEvent(ev, (x) => ctx.domains.has(x), now, { maxAgeS: RELAY_NOTE_MAX_AGE_S });

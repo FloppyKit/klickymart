@@ -54,12 +54,13 @@ export interface StallFollows {
 type Res<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 const fail = (code: string, message: string): Res<never> => ({ ok: false, code, message });
 
-const HEX64 = /^[0-9a-f]{64}$/;
-const SLUG = /^[a-z0-9-]{1,64}$/;
+export const HEX64 = /^[0-9a-f]{64}$/;
+export const SLUG = /^[a-z0-9-]{1,64}$/;
 /** A field is one line of plain text: no newlines, no HTML, no control characters. Escaping happens on the way out. */
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
-function fieldText(v: unknown, max: number): string | null {
+/** The one field check for both shelves: a stall card (GO-KM-STALL) and an offer (GO-KM-OFFER) reuse it. */
+export function fieldText(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
   if (v.length < 1 || v.length > max) return null;
   if (/[\r\n]/.test(v)) return null;
@@ -68,7 +69,7 @@ function fieldText(v: unknown, max: number): string | null {
   return v;
 }
 
-function fieldLink(v: unknown): { ok: true; value: string | null } | { ok: false } {
+export function fieldLink(v: unknown): { ok: true; value: string | null } | { ok: false } {
   if (v === undefined || v === null) return { ok: true, value: null };
   if (typeof v !== "string" || v.length < 1 || v.length > STALL_LIMITS.link) return { ok: false };
   if (/[\r\n<>]/.test(v) || CONTROL.test(v)) return { ok: false };
@@ -181,8 +182,10 @@ export function viewerKey(raw: string | null | undefined): string | null {
   return HEX64.test(v) ? v : null;
 }
 
-export function stallItem(c: StallCard): Record<string, unknown> {
-  return { id: c.id, pubkey: c.pubkey, d: c.d, name: c.name, offer: c.offer, place: c.place, when: c.when, pay: c.pay, link: c.link, created_at: c.created_at };
+/** The public card shape. GO-KM-OFFER adds `offers`: this card's stored offers (newest first), [] when it has none.
+ *  An offer is not a score, not a rank and not a sort key: the card order is unchanged. */
+export function stallItem(c: StallCard, offers: unknown[] = []): Record<string, unknown> {
+  return { id: c.id, pubkey: c.pubkey, d: c.d, name: c.name, offer: c.offer, place: c.place, when: c.when, pay: c.pay, link: c.link, created_at: c.created_at, offers };
 }
 
 interface Row { id: string; pubkey: string; d: string; created_at: number; raw_json: string }

@@ -73,6 +73,7 @@ import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-ki
 import { handleDnsClaim, claimStatus, claimLine, CLAIM_FLOAT_TOKEN } from "./dns-claim";
 import { handlePageClaim } from "./page-claim";
 import { listStallCards, stallItem, submitStall, submitStallFollows, STALL_LIMITS } from "./stall";
+import { cardKey, offersForCards, submitOffer, OFFER_LIMITS } from "./offer";
 import { setQueueStatus } from "./submissions";
 import { computeTrustTiers, exportQueue, getSubmission, meetsMinTrust, parseSuggestionEvent, queuedStatus, submitStore, tierBadgeHtml, tierFields, TIERS, TRUST_RULES, type SubmitInput, type TrustInfo } from "./submissions";
 import {
@@ -673,6 +674,17 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30420>}' } }, { status: 400 }); }
     if (!body || typeof body !== "object" || Array.isArray(body) || !("event" in body)) return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30420>}' } }, { status: 400 });
     const r = await submitStall(env.DB, (body as { event: unknown }).event);
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+  }
+  // GO-KM-OFFER: one signed kind 30421 on the signer's own stored stall, nothing else. `{event: <signed 30421>}`, and the
+  // four offer fields are never accepted as an unsigned form post.
+  if (path === "/local/offer" && request.method === "POST") {
+    const text = await request.text();
+    if (text.length > OFFER_LIMITS.maxBytes) return Response.json({ ok: false, error: { code: "too_large", message: "event too large" } }, { status: 413 });
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30421>}' } }, { status: 400 }); }
+    if (!body || typeof body !== "object" || Array.isArray(body) || !("event" in body)) return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30421>}' } }, { status: 400 });
+    const r = await submitOffer(env.DB, (body as { event: unknown }).event);
     return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   }
   if (path === "/local/follows" && request.method === "POST") {
@@ -1550,14 +1562,17 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/local") {
       const param = url.searchParams.get("viewer");
       const { items, followsLoaded, viewer } = await listStallCards(env.DB, param);
-      return new Response(renderLocal(origin, shell, items, { viewer, followsLoaded }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": param !== null ? "private, no-store" : "public, max-age=60" } });
+      // GO-KM-OFFER: one bound-parameter query for the offers of exactly these cards. An offer does not reorder a card.
+      const offers = await offersForCards(env.DB, items);
+      return new Response(renderLocal(origin, shell, items, { viewer, followsLoaded, offers }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": param !== null ? "private, no-store" : "public, max-age=60" } });
     }
     if (path === "/local.json") {
       const param = url.searchParams.get("viewer");
       const { items } = await listStallCards(env.DB, param);
+      const offers = await offersForCards(env.DB, items);
       const headers = apiHeaders(snap.version, 0);
       if (param !== null) headers["Cache-Control"] = "private, no-store";
-      return Response.json({ ok: true, shelf: "local", items: items.map(stallItem), wall: LOCAL_WALL }, { headers });
+      return Response.json({ ok: true, shelf: "local", items: items.map((c) => stallItem(c, offers.get(cardKey(c.pubkey, c.d)) ?? [])), wall: LOCAL_WALL }, { headers });
     }
     if (path === "/docs/api") return new Response(renderDocsApi(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/nostr-tags") return new Response(renderDocsNostrTags(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });

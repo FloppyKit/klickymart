@@ -16,6 +16,7 @@ import { computeStoryCounts, landscapeFormulaInputs, PRIVATE_BTC_MIN_GRADE, stor
 import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NIP_CRAWL_NAMESPACE } from "../nostr-kinds";
 import { claimLine, CLAIM_FLOAT_TOKEN } from "../dns-claim";
 import type { StallCard } from "../stall";
+import type { StallOffer } from "../offer";
 
 const ANW_LABELS: Record<string, string> = {
   "block-page": "Block page shown to the crawler",
@@ -59,6 +60,9 @@ function pageLayout(
 /** GO-KM-DOORS: the one wall line of the in-person shelf. Shared by the /local page and /local.json so the
  *  two shelves never drift: online shops stay the agent default, the local shelf is findable and finished by a person. */
 export const STALL_JS_SRI = "sha384-6ClBLfVEbHnvyQCg3sGiHxjEx2mqQS5l7pVxgeMYJZvhwjEAUyMx2ltFE7+XlhmL";
+/** GO-KM-OFFER: the offer signer script is served with the same sha384/`crossorigin` discipline as the stall script.
+ *  Recomputed from the file bytes whenever km-offer.js changes. */
+export const OFFER_JS_SRI = "sha384-qWb75EpzqgB3PNx4fFhASA0fQjyQMFYhFXMEMLnx8KCMkz5WoX3NwOfEMy1AUYiC";
 export const LOCAL_WALL = "Agents can find these. A person has to show up to finish.";
 
 export function renderHome(snap: Snapshot, origin: string, q: string | null, items: IndexRow[], shell: PageShell): string {
@@ -864,8 +868,18 @@ const APP_RELAYS_HTML = APP_RELAYS.map((r) => `<code>${esc(r)}</code>`).join(", 
  *  Free to post and read; KlickyMart holds no keys and no funds, and there is no nsec field anywhere on this page.
  *  One block per card: the six fields and the author pubkey. No badge, no score, no stars, no tip, no review count,
  *  no host label, no paid label. The only order is the viewer's own follows first, then newest first. */
-export function renderLocal(origin: string, shell: PageShell, cards: StallCard[] = [], opts: { viewer?: string | null; followsLoaded?: boolean } = {}): string {
+export function renderLocal(origin: string, shell: PageShell, cards: StallCard[] = [], opts: { viewer?: string | null; followsLoaded?: boolean; offers?: Map<string, StallOffer[]> } = {}): string {
   const blocks = cards.map((c) => {
+    const offers = opts.offers?.get(`${c.pubkey}|${c.d}`) ?? [];
+    // GO-KM-OFFER: a card's own offers, newest first (the order the store uses), escaped. No list when there are none,
+    // and no score, rank, tip, paid or host label on any offer.
+    const offerList = offers.length
+      ? `\n  <div class="km-stall-offers" data-testid="stall-offers">
+${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
+      <p class="km-offer-line"><span class="km-offer-name">${esc(o.name)}</span> <span class="km-offer-price">${esc(o.price)}</span></p>${o.note ? `\n      <p class="km-offer-note">${esc(o.note)}</p>` : ""}${o.link ? `\n      <p class="km-offer-link"><a href="${esc(o.link)}" rel="nofollow noopener noreferrer">${esc(o.link)}</a></p>` : ""}
+    </div>`).join("\n")}
+  </div>`
+      : "";
     return `<article class="km-stall-card" data-testid="stall-card">
   <h2 class="km-stall-name">${esc(c.name)}</h2>
   <p class="km-stall-offer">${esc(c.offer)}</p>
@@ -875,7 +889,7 @@ export function renderLocal(origin: string, shell: PageShell, cards: StallCard[]
     <dt>Pay</dt><dd>${esc(c.pay)}</dd>
     <dt>Link</dt><dd>${c.link ? `<a href="${esc(c.link)}" rel="nofollow noopener noreferrer">${esc(c.link)}</a>` : "\u2014"}</dd>
     <dt>Author</dt><dd><code class="km-stall-author">${esc(c.pubkey)}</code></dd>
-  </dl>
+  </dl>${offerList}
 </article>`;
   }).join("\n");
   const shelf = cards.length
@@ -907,7 +921,23 @@ export function renderLocal(origin: string, shell: PageShell, cards: StallCard[]
   <p class="km-muted" data-testid="stall-no-signer" hidden>No signer in this browser. A signed kind 30420 can be POSTed to <code>/local</code>.</p>
   <p id="km-stall-status" role="status" aria-live="polite"></p>
 </section>
-<script src="/km-stall.js" integrity="${STALL_JS_SRI}" crossorigin="anonymous" defer></script>`;
+<section class="km-section km-offer-post" data-testid="offer-post">
+  <h2 id="offer">Offer an item on your stall</h2>
+  <p class="km-muted">Anyone may post an offer for free, but only on a stall card they already posted, signed by the same key. Price is text: it is stored and shown exactly as written, and it does not rank anything. The page hosts no files. If this browser has no Nostr signer, sign a kind 30421 event elsewhere and POST it to <code>/local/offer</code> as <code>{"event": &lt;signed kind 30421&gt;}</code>.</p>
+  <form id="km-offer-form" data-testid="offer-form">
+    <p><label>Stall slug (d) <input name="stall" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
+    <p><label>Item slug (d) <input name="item" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
+    <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
+    <p><label>Price (text) <input name="price" required maxlength="32" autocomplete="off"></label></p>
+    <p><label>Note (optional) <input name="note" maxlength="140" autocomplete="off"></label></p>
+    <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
+    <p><button type="submit">Sign and post offer</button></p>
+  </form>
+  <p class="km-muted" data-testid="offer-no-signer" hidden>No signer in this browser. A signed kind 30421 can be POSTed to <code>/local/offer</code>.</p>
+  <p id="km-offer-status" role="status" aria-live="polite"></p>
+</section>
+<script src="/km-stall.js" integrity="${STALL_JS_SRI}" crossorigin="anonymous" defer></script>
+<script src="/km-offer.js" integrity="${OFFER_JS_SRI}" crossorigin="anonymous" defer></script>`;
   // The empty sentence is copy for an empty shelf: with at least one card the meta description does not repeat it.
   const description = cards.length
     ? "KlickyMart's in-person shelf: thin stall cards agents can find. A person has to show up to finish."
