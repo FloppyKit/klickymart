@@ -69,7 +69,7 @@ import { NOSTR_KIND_CRAWL_RECORD as K31420 } from "./nostr-kinds";
 import { agentStats, recordAgentVisit, visitsToday, utcDay } from "./agent-visits";
 import { buildPageShell, isPreviewDataMode } from "./render/page-shell";
 import { landscapeFromSnapshot, landscapeFormulaInputs } from "./landscape-metrics";
-import { NOSTR_KIND_CRAWL_RECORD } from "./nostr-kinds";
+import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
 import { handleDnsClaim, claimStatus, claimLine, CLAIM_FLOAT_TOKEN } from "./dns-claim";
 import { handlePageClaim } from "./page-claim";
 import { setQueueStatus } from "./submissions";
@@ -594,7 +594,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const text = await request.text();
     if (text.length > 16384) return Response.json({ ok: false, error: { code: "too_large", message: "body too large" } }, { status: 413 });
     let body: unknown;
-    try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: "body must be JSON: {domain, category?, note?, evidence_url?, submitter?: {agent_name?}} or a signed kind 1423 event" } }, { status: 400 }); }
+    try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: "body must be JSON: {domain, category?, note?, evidence_url?, submitter?: {agent_name?}} or a signed kind 1420 event" } }, { status: 400 }); }
     if (!body || typeof body !== "object" || Array.isArray(body)) return Response.json({ ok: false, error: { code: "bad_json", message: "body must be a JSON object" } }, { status: 400 });
     const r = await handleSubmit(body as Record<string, unknown>, "post", url.searchParams.get("dry_run") === "1" || (body as { dry_run?: unknown }).dry_run === true);
     return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
@@ -644,7 +644,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return Response.json({ ...licenseMetaBlock(), count: items.length, state: st, items, note: "Community-submitted domains waiting for the gated crawl (run on the KlickyMart box via crawler/gate.py, never from the Worker). Submitters only gave a domain, a category hint and a note." }, { headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
   }
   if (path === "/submit" && request.method === "GET") {
-    return Response.json({ ...licenseMetaBlock(), how: "POST /submit {domain, category?, note?, evidence_url?, submitter?: {agent_name?}} (add ?dry_run=1 to validate without storing), MCP submit_store, or publish a signed kind 1423 note with [\"r\", domain], [\"t\", category] and optional [\"proof\", url] tags.", kind: 1423, statuses: ["queued", "duplicate", "rejected"], tiers: TIERS, trust_rules: TRUST_RULES, queue: `${origin}/submit/queue.json` }, { headers: { "Access-Control-Allow-Origin": "*" } });
+    return Response.json({ ...licenseMetaBlock(), how: "POST /submit {domain, category?, note?, evidence_url?, submitter?: {agent_name?}} (add ?dry_run=1 to validate without storing), MCP submit_store, or publish a signed kind 1420 note with [\"r\", domain], [\"t\", category] and optional [\"proof\", url] tags.", kind: NOSTR_KIND_STORE_SUGGESTION, statuses: ["queued", "duplicate", "rejected"], tiers: TIERS, trust_rules: TRUST_RULES, queue: `${origin}/submit/queue.json` }, { headers: { "Access-Control-Allow-Origin": "*" } });
   }
   if (path.startsWith("/submit/") && request.method === "GET") {
     const id = decodeURIComponent(path.slice("/submit/".length));

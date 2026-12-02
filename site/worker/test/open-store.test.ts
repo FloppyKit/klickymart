@@ -473,10 +473,11 @@ describe("open-store routes + KM_SIGNED_RESULTS kill switch", () => {
 });
 
 describe("binding kind placeholder", () => {
-  it("does not collide with the draft product-offer kind 31421", async () => {
-    const { NOSTR_KIND_ENDPOINT_BINDING } = await import("../src/nostr-kinds");
-    expect(NOSTR_KIND_ENDPOINT_BINDING).toBe(31431);
-    expect(NOSTR_KIND_ENDPOINT_BINDING).not.toBe(31421);
+  it("uses the accepted 30422 and does not collide with the draft product-offer kind 30421", async () => {
+    const { NOSTR_KIND_ENDPOINT_BINDING, NOSTR_KIND_OFFER } = await import("../src/nostr-kinds");
+    expect(NOSTR_KIND_ENDPOINT_BINDING).toBe(30422);
+    expect(NOSTR_KIND_OFFER).toBe(30421);
+    expect(NOSTR_KIND_ENDPOINT_BINDING).not.toBe(NOSTR_KIND_OFFER);
   });
 });
 

@@ -1,9 +1,13 @@
-"""Single source of truth for NIP-XX kind numbers and tag vocabulary. Kinds are provisional."""
+"""Single source of truth for NIP-XX kind numbers and tag vocabulary. Kinds are provisional; Matt accepted these
+numbers on 2026-12-02. Matches site/worker/src/nostr-kinds.ts."""
 KIND_SITE = 31420      # addressable site record, d = canonical domain
 KIND_NEED = 420
 KIND_FULFILL = 421
 KIND_ACCEPT = 422
-KIND_OFFER = 31421     # addressable product offer, d = <domain>:<gtin|mpn|sku>:<id>; collision-checked 2026-10-30 (KIND-31421-CHECK.md)
+KIND_SUGGEST = 1420    # regular event: community store suggestion (one note per suggestion)
+KIND_CLAIM = 1423      # regular event: domain-claim signature (the key in the published proof line signs it)
+KIND_STALL = 30420     # addressable person-posted stall card: constant only, not published, no route in this GO
+KIND_OFFER = 30421     # addressable product offer, d = <domain>:<gtin|mpn|sku>:<id>; unassigned in nips (checked 2026-12-02)
 NS = "nip-xx"          # NIP-32 label namespace
 LICENSE = "CC0-1.0"
 TOP_CATEGORY = "shopping"

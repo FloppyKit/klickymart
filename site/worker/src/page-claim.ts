@@ -12,7 +12,7 @@ import { markFacilitatedHistory } from "./facilitate";
  * disallow means no proof (no retry past it); error or 403 on the proof URL also means no proof. Ownership only: the
  * claim does not move a store up the list (same as a DNS claim). */
 import { verifyNostrEvent } from "./nostr-verify";
-import { NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
+import { NOSTR_KIND_DOMAIN_CLAIM } from "./nostr-kinds";
 import { hexToNpub } from "./claim";
 import { normalizeSubmitDomain, clearTierCache } from "./submissions";
 import { txtNames, claimLine } from "./dns-claim";
@@ -117,8 +117,8 @@ export async function handlePageClaim(db: D1Database | undefined, body: Record<s
   const ev = body.event as { id: string; pubkey: string; kind: number; created_at: number; tags: string[][]; content: string; sig: string };
   if (JSON.stringify(ev).length > 4096) return bad("too_large", "event too large", 413);
   if (/nsec1/i.test(JSON.stringify(body))) return bad("secret_sent", "never send a secret key");
-  const v = verifyNostrEvent(ev as never, NOSTR_KIND_STORE_SUGGESTION);
-  if (!v.ok) return bad("bad_signature", `${v.reason} (expected a signed kind ${NOSTR_KIND_STORE_SUGGESTION})`);
+  const v = verifyNostrEvent(ev as never, NOSTR_KIND_DOMAIN_CLAIM);
+  if (!v.ok) return bad("bad_signature", `${v.reason} (expected a signed kind ${NOSTR_KIND_DOMAIN_CLAIM} claim)`);
   if (Math.abs(ev.created_at - nowS) > 86400) return bad("bad_time", "claim events must be created within the last 24 hours");
   const action = ev.tags.find((t) => t[0] === "claim")?.[1];
   if (action !== "page" && action !== "revoke") return bad("bad_claim", 'needs a ["claim", "page"] or ["claim", "revoke"] tag');

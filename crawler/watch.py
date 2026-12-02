@@ -1,7 +1,7 @@
 """GO D8 design (NOT wired to publish, NOT running anywhere): serve shopper watches expressed as kind 420 needs.
-A watch = kind 420 with ["t","watch"], a product key (["l","gtin:<gtin>","nip-xx"] or ["a","31421:<pk>:<d>"]), conditions
+A watch = kind 420 with ["t","watch"], a product key (["l","gtin:<gtin>","nip-xx"] or ["a","30421:<pk>:<d>"]), conditions
 (["cond","price<","199.00","USD"] / ["cond","stock","in"]) and NIP-40 ["expiration","<unix>"].
-On a matched change the server emits a fresh 31421 offer plus a 421 that tags the need and ["proof","event","<31421-id>"].
+On a matched change the server emits a fresh 30421 offer plus a 421 that tags the need and ["proof","event","<offer-id>"].
 Abuse limits: MAX_WATCHES_PER_KEY active watches per pubkey; at most 1 recheck per store per RECHECK_S no matter how many watchers
 (rechecks are coalesced across watchers). The signer is injected; tests use a throwaway key generated in-test, never the crawler key."""
 import json, time

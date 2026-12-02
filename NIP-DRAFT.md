@@ -506,12 +506,12 @@ A need that points at a directory record, and its acceptance:
 }
 ```
 
-## Kind 1423: Store suggestion (community submission)
+## Kind 1420: Store suggestion (community submission)
 
 A regular event anyone can publish to suggest a store for indexing. It carries no store facts: an indexer queues the domain for its own gated crawl (robots.txt and terms first) and never copies claims from the note.
 
 ```json
-{ "kind": 1423, "content": "Small coffee roaster, takes Lightning at checkout.",
+{ "kind": 1420, "content": "Small coffee roaster, takes Lightning at checkout.",
   "tags": [["r", "roaster.example"], ["t", "groceries"], ["proof", "https://roaster.example/checkout-help"], ["t", "klickymart"]] }
 ```
 
@@ -522,11 +522,11 @@ A regular event anyone can publish to suggest a store for indexing. It carries n
 
 The signature is the submitter identity. KlickyMart also accepts the same fields unsigned via `POST /submit` (anonymous or a salted agent id) and the MCP tool `submit_store`.
 
-**Number check (2026-10-30).** `1423` is not in the NIP README kinds table (nearest: `1337` code snippets, `1617`–`1633` git). GitHub search of nostr-protocol/nips for "kind 1423" and "1423" matched only PR #1423 (NIP-113, by PR number) and PR #1816 (workout events, kind 1301); neither defines kind 1423. No collision found; TO-CONFIRM at submission.
+**Number check (2026-12-02).** `1420` is not used by any spec document in nostr-protocol/nips. That is not a reservation: the kind stays provisional and is re-checked before any NIP submission. Matt accepted `1420` for store suggestions on 2026-12-02.
 
 ### Store claim by DNS TXT
 
-The store owner publishes a TXT record at `_klickymart.<domain>` containing their npub (bare, or `klickymart-claim=npub1...`) and sends a kind 1423 signed by that key with tags `["r", "<domain>"]` and `["claim", "dns"]` (KlickyMart: `POST /claim/dns`). The indexer checks the TXT itself. A kind 1423 with `["claim", "revoke"]` signed by the same key revokes the claim; removing the TXT revokes it at the next re-check. Claim events are not store suggestions and are not queued for crawling.
+The store owner publishes a TXT record at `_klickymart.<domain>` containing their npub (bare, or `klickymart-claim=npub1...`) and sends a kind `1423` (domain-claim signature, a different kind from the `1420` suggestion) signed by that key with tags `["r", "<domain>"]` and `["claim", "dns"]` (KlickyMart: `POST /claim/dns`). The indexer checks the TXT itself. A kind `1423` with `["claim", "revoke"]` signed by the same key revokes the claim; removing the TXT revokes it at the next re-check. Claim events are not store suggestions and are not queued for crawling; a `1420` that carries a claim tag is rejected, and a `1423` with no claim tag is not a suggestion.
 
 ### Trust tiers for listed stores (`trust_tier`)
 
@@ -541,13 +541,13 @@ Indexers SHOULD label, never hide. KlickyMart publishes `trust_tier`, `trust_why
 
 Submitter reputation = submissions whose store reached `seen` or `verified`, minus 2 x flagged submissions.
 
-## Endpoint binding (provisional kind 31431) and signed results (KlickyMart M2)
+## Endpoint binding (provisional kind 30422) and signed results (KlickyMart M2)
 
-**Status: draft, kind number provisional.** The design picks no number and rules out 30078. 31431 is an internal placeholder
-constant (`NOSTR_KIND_ENDPOINT_BINDING`). **Before anything public it needs the nips kind-list + open-PR collision check
-re-run** (plus live relay usage). It was moved off 31421 on 2026-11-01 because KlickyMart's draft product offers already use 31421. Read-only check 2026-11-01: `31431`
-absent from https://github.com/nostr-protocol/nips/blob/master/README.md (raw README fetched) and unused elsewhere in this repo;
-open PRs and relay usage not checked for 31431. Nothing is published under it. Implemented in `site/worker/src/endpoint-binding.ts` and `site/worker/src/signed-result.ts`.
+**Status: draft, kind number provisional.** The design picks no number and rules out 30078. `30422` is the constant
+(`NOSTR_KIND_ENDPOINT_BINDING`) KlickyMart uses; Matt accepted it on 2026-12-02 and a 2026-12-02 search of
+nostr-protocol/nips found no spec document using it. That is not a reservation: **before anything public it needs the nips
+kind-list + open-PR collision check re-run** (plus live relay usage). Nothing is published under it. Implemented in
+`site/worker/src/endpoint-binding.ts` and `site/worker/src/signed-result.ts`.
 
 - **Binding event.** Addressable, one per store key, `["d","klickymart-endpoints"]`. Content is canonical JSON (keys
   sorted, no whitespace) with ONLY the v9.2 §2 fields: `{"endpoints":{...},"expires_at":<unix>,"version":<int>}` with
@@ -617,7 +617,7 @@ open PRs and relay usage not checked for 31431. Nothing is published under it. I
   root,snapshot_digest}` (exact fields). Over 20,000 tree rows (free-tier write budget) → label-only head (not served).
 - **Ignored counter:** counts each distinct ignored event id once (re-receipts are duplicates); stale replays (lower version,
   or known content re-signed with an earlier created_at) count. Only event ids are kept (capped), never content.
-- **Switches:** `KM_ENDPOINT_BINDINGS`, `KM_SIGNED_RESULTS` default OFF; only `1`/`true`/`on` enables them. Kind 31431 is an internal placeholder pending the NIP kind-collision check; nothing is published to Nostr under it.
+- **Switches:** `KM_ENDPOINT_BINDINGS`, `KM_SIGNED_RESULTS` default OFF; only `1`/`true`/`on` enables them. Kind `30422` is provisional (Matt accepted it on 2026-12-02); nothing is published to Nostr under it.
 
 ## Numbering and kind checks (checked 2026-10-29)
 

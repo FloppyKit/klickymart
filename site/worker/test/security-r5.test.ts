@@ -13,7 +13,7 @@ const ctx = (signed: { id: string; pubkey: string }, ip: string, domain: string)
 beforeEach(async () => { await env.DB.prepare("DELETE FROM rate_limits").run(); });
 
 describe("R5 rate-limit fixes", () => {
-  it("R5-001: replaying a victim's stored signed 1423 from other networks does not burn the victim's quota", async () => {
+  it("R5-001: replaying a victim's stored signed 1420 from other networks does not burn the victim's quota", async () => {
     const victim = rnd(); const first = { id: rnd(), pubkey: victim };
     expect((await submitStore({}, ctx(first, "198.51.100.1", `r5-${rnd().slice(0, 8)}.com`))).status).toBeLessThan(300);
     for (let i = 0; i < 12; i++) expect((await submitStore({}, ctx(first, `203.0.113.${i + 10}`, "ignored.com"))).status).not.toBe(429);
@@ -21,7 +21,7 @@ describe("R5 rate-limit fixes", () => {
     expect(n?.n).toBe(1);
     expect((await submitStore({}, ctx({ id: rnd(), pubkey: victim }, "198.51.100.1", `r5-${rnd().slice(0, 8)}.com`))).status).toBeLessThan(300);
   });
-  it("R5-001: 8 concurrent copies of one unstored signed 1423 take the key quota once", async () => {
+  it("R5-001: 8 concurrent copies of one unstored signed 1420 take the key quota once", async () => {
     const victim = rnd(); const ev = { id: rnd(), pubkey: victim }; const d = `r5c-${rnd().slice(0, 8)}.com`;
     const rs = await Promise.all(Array.from({ length: 8 }, (_, i) => submitStore({}, ctx(ev, `203.0.113.${i + 50}`, d))));
     expect(rs.every((r) => r.status !== 429)).toBe(true);

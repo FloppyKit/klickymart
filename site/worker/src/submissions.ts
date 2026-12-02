@@ -178,7 +178,7 @@ export function agentId(name: string, salt: string): string {
   return "agent:" + bytesToHex(sha256(utf8ToBytes(`km-agent:${salt}:${name.trim().toLowerCase().slice(0, 64)}`))).slice(0, 16);
 }
 
-// ---------- signed kind 1423 ----------
+// ---------- signed kind 1420 (store suggestion) ----------
 export interface SignedSuggestion { id: string; pubkey: string; created_at: number; domain: unknown; category: string | null; note: string; evidence_url: string | null }
 export function parseSuggestionEvent(input: unknown, now = Date.now(), maxAgeS = 30 * 86400): { ok: true; value: SignedSuggestion } | { ok: false; code: string; message: string } {
   if (!input || typeof input !== "object") return { ok: false, code: "bad_event", message: "event must be an object" };
@@ -188,6 +188,8 @@ export function parseSuggestionEvent(input: unknown, now = Date.now(), maxAgeS =
   const v = verifyNostrEvent(ev as never, NOSTR_KIND_STORE_SUGGESTION);
   if (!v.ok) return { ok: false, code: v.reason.startsWith("wrong kind") ? "bad_kind" : "bad_signature", message: `${v.reason} (expected a signed kind ${NOSTR_KIND_STORE_SUGGESTION})` };
   if (!ev.tags.every((t) => Array.isArray(t) && t.every((x) => typeof x === "string"))) return { ok: false, code: "bad_tags", message: "tags must be string arrays" };
+  // A claim tag makes it a domain claim, never a store suggestion: claims go to POST /claim/dns or /claim/page.
+  if (ev.tags.some((t) => t[0] === "claim")) return { ok: false, code: "not_a_suggestion", message: "a claim tag is a domain claim, not a store suggestion (claims go to POST /claim/dns or /claim/page)" };
   const nowS = Math.floor(now / 1000);
   if (ev.created_at > nowS + 600 || ev.created_at < nowS - maxAgeS) return { ok: false, code: "bad_time", message: "created_at out of range" };
   const r = ev.tags.find((t) => t[0] === "r")?.[1];
@@ -219,12 +221,12 @@ export async function submitStore(input: SubmitInput, ctx: SubmitCtx): Promise<S
   const flags: SubmitFlag[] = [...n.flags, ...note.flags];
   const stripped = [...n.stripped, ...note.stripped, ...ev.stripped];
   const base = { domain: n.domain, ...(n.unicode ? { domain_unicode: n.unicode } : {}), via: ctx.via, submitted_by: submitter_kind === "npub" ? submitter : submitter_kind === "agent" ? submitter : "anon",
-    ...(claimed ? { npub_claim_ignored: "an unsigned npub proves nothing; sign a kind 1423 note to submit as that key" } : {}),
+    ...(claimed ? { npub_claim_ignored: "an unsigned npub proves nothing; sign a kind 1420 note to submit as that key" } : {}),
     ...(stripped.length ? { stripped } : {}), ...(ignored.length ? { ignored_fields: ignored, ignored_note: "submitters can only set domain, category (hint), note and evidence_url; store facts come from the gated crawl" } : {}),
     dry_run: !!ctx.dryRun };
 
   const db = ctx.db;
-  // R5-001: a replay of a signed 1423 we already hold is idempotent and must not spend anyone's quota.
+  // R5-001: a replay of a signed 1420 we already hold is idempotent and must not spend anyone's quota.
   let replay = false;
   if (db && ctx.signed) { try { replay = !!(await db.prepare("SELECT 1 FROM store_submissions WHERE event_id = ? OR id = ?").bind(ctx.signed.id, ctx.signed.id).first()); } catch { /* table missing */ } }
   // rate limits (per key and per salted IP hash; reputation cut)

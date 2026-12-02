@@ -1,4 +1,4 @@
-/** Nostr event kinds used by KlickyMart (single source of truth). */
+/** Nostr event kinds used by KlickyMart (single source of truth). Matt accepted these numbers on 2026-12-02. */
 export const NOSTR_KIND_CRAWL_RECORD = 31420;
 
 /** NIP-32 label namespace for crawl-record tags (unassigned NIP placeholder). */
@@ -10,10 +10,20 @@ export const NOSTR_KIND_NEED = 420;
 export const NOSTR_KIND_FULFILLMENT = 421;
 export const NOSTR_KIND_ACCEPTANCE = 422;
 
-/** Community "store suggestion" (Path 3). 1423 is unassigned in the NIP kind index (checked 2026-10-30); see NIP-DRAFT.md. */
-export const NOSTR_KIND_STORE_SUGGESTION = 1423;
+/** Community "store suggestion" (Path 3): a regular event, one note per suggestion. 1420 is unassigned in the NIP kind
+ * index (checked 2026-12-02); see NIP-DRAFT.md. Matt accepted 1420 on 2026-12-02. */
+export const NOSTR_KIND_STORE_SUGGESTION = 1420;
+
+/** Domain-claim signature (Path 3): the key named in the published proof line signs one of these, with a ["claim", ...]
+ * tag. 1423 is unassigned in the NIP kind index (checked 2026-12-02). Matt accepted 1423 on 2026-12-02. */
+export const NOSTR_KIND_DOMAIN_CLAIM = 1423;
+
+/** Person-posted stall card. Constant only: no route, no subscriber, no event in this GO. Matt accepted 30420 on 2026-12-02. */
+export const NOSTR_KIND_STALL = 30420;
+
+/** Signed offer (draft product offers, nothing published under it). Matt accepted 30421 on 2026-12-02. */
+export const NOSTR_KIND_OFFER = 30421;
 
 /** M2 endpoint binding (v9.2 §2): addressable, one per store key, fixed d tag. PROVISIONAL: v9.2 picks no number (not
- * 30078); 31431 is an INTERNAL PLACEHOLDER pending the NIP kind-collision check and Satoshi/Matt sign-off; nothing is published
- * under it. Moved off 31421 (2026-11-01), which the draft product offers use (llms.ts, crawler/kinds.py). Change here only. */
-export const NOSTR_KIND_ENDPOINT_BINDING = 31431;
+ * 30078); Matt accepted 30422 on 2026-12-02 and nothing is published under it. Change here only. */
+export const NOSTR_KIND_ENDPOINT_BINDING = 30422;

@@ -26,13 +26,13 @@ class T(unittest.TestCase):
     def test_vector_parse(self):
         w, why = parse_watch(self.need(), NOW); self.assertIsNotNone(w); self.assertEqual(w.price_lt, 199.0)
         self.assertEqual(parse_watch(self.need(exp=NOW - 1), NOW)[1], "missing or past expiration")
-    def test_price_drop_emits_31421_and_421(self):
+    def test_price_drop_emits_30421_and_421(self):
         self.assertTrue(self.srv.add(self.need(), NOW)[0])
-        out = self.srv.tick(NOW); self.assertEqual([e["kind"] for e in out], [31421])          # 249 >= 199: offer only
+        out = self.srv.tick(NOW); self.assertEqual([e["kind"] for e in out], [30421])          # 249 >= 199: offer only
         self.prices["price"] = 189.0
         self.assertEqual(self.srv.tick(NOW + 300), [])                                          # coalesced: < 10 min
         out = self.srv.tick(NOW + 601)
-        self.assertEqual([e["kind"] for e in out], [31421, 421])
+        self.assertEqual([e["kind"] for e in out], [30421, 421])
         f = out[1]; self.assertIn(["proof", "event", out[0]["id"]], f["tags"]); self.assertEqual(len(self.relay), 3)
     def test_coalesced_across_watchers_and_limits(self):
         for _ in range(3): self.srv.add(self.need(key=Keys.generate()), NOW)

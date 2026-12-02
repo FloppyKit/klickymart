@@ -124,9 +124,9 @@ describe("D8 watch draft + docs", () => {
     expect(w.status).toMatch(/not served yet/);
     expect((w.unsigned_event as Record<string, unknown>).sig).toBeUndefined();
   });
-  it("llms.txt documents ship, zip, offers, recheck, watch meaning, 31421 and ODbL credits", () => {
+  it("llms.txt documents ship, zip, offers, recheck, watch meaning, 30421 and ODbL credits", () => {
     const t = buildLlmsTxt(O, "bot@klickymart.com", ["wss://nos.lol"]);
-    for (const s of ["\"ship\" with keys pre_pay", "zip=<5-digit US ZIP>", "/offers?gtin=", "/recheck?domain=", "## Watching", "kind 31421", "ODbL", "network-error"]) expect(t).toContain(s);
+    for (const s of ["\"ship\" with keys pre_pay", "zip=<5-digit US ZIP>", "/offers?gtin=", "/recheck?domain=", "## Watching", "kind 30421", "ODbL", "network-error"]) expect(t).toContain(s);
   });
   it("MCP lists the new tools", () => {
     const names = (mcpToolsList() as { tools: { name: string }[] }).tools.map((t) => t.name);

@@ -7,7 +7,7 @@ import { NOSTR_KIND_ENDPOINT_BINDING } from "./nostr-kinds";
 /** Relay ingest core: filters, validation, storage, proof checks, catch-up. Transport-agnostic (socket injected). */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
+import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
 import { parseSuggestionEvent, submitStore } from "./submissions";
 import type { NostrEventLine } from "./nostr-record-source";
 import { verifyNostrEvent } from "./nostr-verify";
@@ -42,7 +42,7 @@ export interface IngestCtx {
   handshakeMarks?: boolean;
   /** Test hook: replaces checkThreads. */
   handshakeChecker?: typeof import("./handshake").checkThreads;
-  /** M2 KM_ENDPOINT_BINDINGS switch (default OFF). Only true subscribes, validates and stores the binding kind (31431, internal placeholder pending NIP check). */
+  /** M2 KM_ENDPOINT_BINDINGS switch (default OFF). Only true subscribes, validates and stores the binding kind (30422, provisional, nothing published). */
   endpointBindings?: boolean;
 }
 
@@ -73,8 +73,9 @@ export function buildFilters(ctx: IngestCtx, since: number, fulfillmentIds: stri
   if (noteAuthors.length) f.push({ kinds: [NUTZAP_INFO_KIND], authors: noteAuthors.slice(0, 200) });
   // Shopping experiences: structured 422s tagged #klickymart (any store) and unstructured kind-1 notes tagged #klickymart.
   f.push({ kinds: [NOSTR_KIND_ACCEPTANCE, KIND_NOTE], "#t": [NOTE_HASHTAG], since });
-  // Community store suggestions (Path 3): signed kind 1423 with an r tag; queued for the gated crawl, never trusted for facts.
-  f.push({ kinds: [NOSTR_KIND_STORE_SUGGESTION], since });
+  // Path 3: signed store suggestions (1420, queued for the gated crawl, never trusted for facts) and domain-claim
+  // signatures (1423, stored only; claims need a live DNS/page proof check, so they route to POST /claim/*).
+  f.push({ kinds: [NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM], since });
   // M2 endpoint bindings (observation only; never ranking).
   if (ctx.endpointBindings === true) f.push({ kinds: [NOSTR_KIND_ENDPOINT_BINDING], "#d": [BINDING_D], since });
   return f;
@@ -109,7 +110,7 @@ export function validateRelayEvent(input: unknown, ctx: IngestCtx): Verdict {
     const v = verifyNostrEvent(ev, ev.kind);
     return v.ok ? { ok: true, d: null } : { ok: false, reason: v.reason }; // content rules + future skew: endpoint-binding.ts
   }
-  if (![NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, ZAP_RECEIPT_KIND, NUTZAP_KIND, NUTZAP_INFO_KIND, KIND_NOTE, DELETION_KIND, 1984, 0, NOSTR_KIND_STORE_SUGGESTION].includes(ev.kind)) return { ok: false, reason: "kind not followed" };
+  if (![NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, ZAP_RECEIPT_KIND, NUTZAP_KIND, NUTZAP_INFO_KIND, KIND_NOTE, DELETION_KIND, 1984, 0, NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM].includes(ev.kind)) return { ok: false, reason: "kind not followed" };
   if (ev.kind === KIND_NOTE) {
     const x = parseExperience(ev, (dd) => ctx.domains.has(dd), ctx.now ?? Date.now(), { maxAgeS: RELAY_NOTE_MAX_AGE_S });
     return x.ok ? { ok: true, d: x.value.d } : { ok: false, reason: `note: ${x.message}` };
@@ -122,7 +123,10 @@ export function validateRelayEvent(input: unknown, ctx: IngestCtx): Verdict {
   if (ev.kind === 0) return { ok: true, d: null };
   if (ev.kind === NUTZAP_KIND) return ev.tags.some((t) => t[0] === "e" && /^[0-9a-f]{64}$/.test(t[1] ?? "")) && ev.tags.some((t) => t[0] === "proof") ? { ok: true, d: null } : { ok: false, reason: "nutzap without e or proof" };
   if (ev.kind === NUTZAP_INFO_KIND) return { ok: true, d: null };
-  if (ev.kind === NOSTR_KIND_STORE_SUGGESTION) { const p = parseSuggestionEvent(ev, ctx.now ?? Date.now(), 365 * 86400); return p.ok ? { ok: true, d: null } : { ok: false, reason: `1423: ${p.message}` }; }
+  if (ev.kind === NOSTR_KIND_STORE_SUGGESTION) { const p = parseSuggestionEvent(ev, ctx.now ?? Date.now(), 365 * 86400); return p.ok ? { ok: true, d: null } : { ok: false, reason: `1420: ${p.message}` }; }
+  // Domain-claim signatures are routed by kind in ingestEvents: the claim tag is checked there, AFTER the stored-id
+  // lookup, so a replay of an already-stored event stays an ordinary duplicate (R5-001).
+  if (ev.kind === NOSTR_KIND_DOMAIN_CLAIM) return { ok: true, d: null };
   if (ev.kind === 1984) return ev.tags.some((t) => t[0] === "e" && /^[0-9a-f]{64}$/.test(t[1] ?? "")) ? { ok: true, d: null } : { ok: false, reason: "report without e tag" };
   if (ev.kind === DELETION_KIND) return ev.tags.some((t) => t[0] === "e" && /^[0-9a-f]{64}$/.test(t[1] ?? "")) ? { ok: true, d: null } : { ok: false, reason: "deletion without e tags" };
   const d = eventDomain(ev, ctx);
@@ -297,6 +301,9 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
       }
       res.duplicate++; continue;
     }
+    // A 1423 with no claim tag is not a claim and not a suggestion: reject it. Placed after the stored-id lookup above,
+    // so a replay of an event we already hold is an ordinary duplicate (R5-001) instead of a fresh reject.
+    if (ev.kind === NOSTR_KIND_DOMAIN_CLAIM && !ev.tags.some((t) => t[0] === "claim")) { reject("1423 without a claim tag is not a suggestion"); continue; }
     if (ev.kind === ZAP_RECEIPT_KIND) { // KM-009: receipts only for notes/421s we hold, and capped per signer (LNURL servers sign for many payers)
       const target = tagv(ev.tags, "e");
       if (!target || !(heldTargets.has(target))) { reject("zap receipt for an event we do not hold"); continue; }
@@ -335,7 +342,6 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
   }
   for (const ev of suggestions) {
     const p = parseSuggestionEvent(ev, now, 365 * 86400);
-    if (ev.tags.some((t) => t[0] === "claim")) continue; // claims need a live DNS check: POST /claim/dns
     // KM-009: a global daily cap on relay-sourced crawl-queue suggestions (fresh keys are free to mint).
     if (p.ok) { try { if (!(await take(db, { k: `sug:g:${new Date(now).toISOString().slice(0, 10)}`, limit: INGEST_LIMITS.suggestionsPerDay, ttlS: 2 * 86400 }))) continue; } catch { /* migration pending */ } }
     if (p.ok) { try { await submitStore({}, { db, indexed: ctx.domains, salt: "", ip: null, via: "nostr", signed: p.value, now, origin: "https://klickymart.com" }); } catch { /* migration pending */ } }

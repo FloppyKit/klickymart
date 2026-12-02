@@ -13,7 +13,7 @@ import type { PageShell } from "./page-shell";
 import type { TrustInfo } from "../submissions";
 import { computeStats, merchantUrl, parseRaw, payLabel, rowToCompact, uniquePayLabels } from "../records-api";
 import { computeStoryCounts, landscapeFormulaInputs, PRIVATE_BTC_MIN_GRADE, storyLine } from "../landscape-metrics";
-import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION, NIP_CRAWL_NAMESPACE } from "../nostr-kinds";
+import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NIP_CRAWL_NAMESPACE } from "../nostr-kinds";
 import { claimLine, CLAIM_FLOAT_TOKEN } from "../dns-claim";
 
 const ANW_LABELS: Record<string, string> = {
@@ -476,7 +476,7 @@ export function renderClaim(origin: string, domain: string, resultHtml: string, 
 <li><code>https://${esc(d)}/.well-known/klickymart.txt</code> (the whole line as the file body)</li>
 <li><code>&lt;meta name="klickymart-claim" content="${esc(line)}"&gt;</code> in the homepage head</li>
 </ul>
-<ol><li>Publish the line at one of those places.</li><li>Sign a kind ${NOSTR_KIND_STORE_SUGGESTION} event with that key, created within 24 hours, and send it to <a href="/claim/dns">/claim/dns</a> (TXT) or <a href="/claim/page">/claim/page</a> (file or meta): tags <code>[["r", "&lt;domain&gt;"], ["claim", "dns"|"page"]]</code>. POSTing just the domain re-checks the proof; revoke with <code>["claim", "revoke"]</code> signed by the same key. <code>/claim/dns?domain=</code> shows claim status.</li><li>Publish a kind ${NOSTR_KIND_CRAWL_RECORD} record (or a dispute) signed by that key. Self-publishing is coming; for now, open an issue and we will handle it by hand.</li></ol>
+<ol><li>Publish the line at one of those places.</li><li>Sign a kind ${NOSTR_KIND_DOMAIN_CLAIM} claim event with that key, created within 24 hours, and send it to <a href="/claim/dns">/claim/dns</a> (TXT) or <a href="/claim/page">/claim/page</a> (file or meta): tags <code>[["r", "&lt;domain&gt;"], ["claim", "dns"|"page"]]</code>. POSTing just the domain re-checks the proof; revoke with <code>["claim", "revoke"]</code> signed by the same key. <code>/claim/dns?domain=</code> shows claim status.</li><li>Publish a kind ${NOSTR_KIND_CRAWL_RECORD} record (or a dispute) signed by that key. Self-publishing is coming; for now, open an issue and we will handle it by hand.</li></ol>
 <form method="post" action="/claim"><label>Domain <input name="domain" value="${esc(domain)}" required></label><button type="submit">Check stored claim</button></form>
 ${resultHtml}`;
   return pageLayout({ title: "Claim", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/claim" }, shell);

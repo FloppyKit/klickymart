@@ -9,7 +9,7 @@ import { env, SELF } from "cloudflare:test";
 import * as secp from "@noble/secp256k1";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { nostrEventId } from "../src/nostr-verify";
-import { NOSTR_KIND_STORE_SUGGESTION } from "../src/nostr-kinds";
+import { NOSTR_KIND_DOMAIN_CLAIM } from "../src/nostr-kinds";
 import { hexToNpub } from "../src/claim";
 import { handlePageClaim, metaClaim, pageProof, WELL_KNOWN_PATH } from "../src/page-claim";
 
@@ -18,7 +18,7 @@ let n = 0;
 /** A fresh registrable domain per test: the claim must be on the registrable domain itself (no sub-domain). */
 const uniq = () => `page${++n}${Math.random().toString(36).slice(2, 7)}.com`;
 function sign1423(tags: string[][], content = "small store", sk = secp.utils.randomSecretKey(), created_at = nowS()) {
-  const ev = { pubkey: bytesToHex(secp.schnorr.getPublicKey(sk)), created_at, kind: NOSTR_KIND_STORE_SUGGESTION, tags, content };
+  const ev = { pubkey: bytesToHex(secp.schnorr.getPublicKey(sk)), created_at, kind: NOSTR_KIND_DOMAIN_CLAIM, tags, content };
   const id = nostrEventId(ev);
   return { ...ev, id, sig: bytesToHex(secp.schnorr.sign(hexToBytes(id), sk)) };
 }

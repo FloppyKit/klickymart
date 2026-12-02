@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build unsigned v0.5 records (GO-DATA-V2 + 2026-10-30 re-review fixes) from records.v3.jsonl + new evidence. Never signs or publishes.
-Outputs: out/records.v4.jsonl, out/offers.jsonl, out/offers.events.draft.jsonl (unsigned kind 31421), out/v4-diff-2026-10-30.md"""
+Outputs: out/records.v4.jsonl, out/offers.jsonl, out/offers.events.draft.jsonl (unsigned kind 30421), out/v4-diff-2026-10-30.md"""
 import glob, json, os, re, sys, time, datetime, hashlib
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import ledger_commit; _LEDGER_PASS = ledger_commit.begin_pass()   # r5-4: hold the ledger lock for the whole build

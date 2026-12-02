@@ -3,9 +3,9 @@ import { env, SELF } from "cloudflare:test";
 import * as secp from "@noble/secp256k1";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { nostrEventId } from "../src/nostr-verify";
-import { NOSTR_KIND_STORE_SUGGESTION } from "../src/nostr-kinds";
+import { NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_STORE_SUGGESTION } from "../src/nostr-kinds";
 import { buildFilters, validateRelayEvent, ingestEvents } from "../src/relay-ingest";
-import { cleanNote, computeTrustTiers, ipHash, lookalikeOf, normalizeSubmitDomain, punyDecode, registrable, submitStore, type SubmitCtx } from "../src/submissions";
+import { cleanNote, computeTrustTiers, ipHash, lookalikeOf, normalizeSubmitDomain, parseSuggestionEvent, punyDecode, registrable, submitStore, type SubmitCtx } from "../src/submissions";
 
 const DAY = 86400;
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -14,11 +14,15 @@ const ctx = (o: Partial<SubmitCtx> = {}): SubmitCtx => ({ db: env.DB, indexed: I
 let n = 0;
 const uniq = (p = "shop") => `${p}${++n}${Math.random().toString(36).slice(2, 7)}.example.org`.replace(".example.org", ".com");
 const pk = () => bytesToHex(secp.schnorr.getPublicKey(secp.utils.randomSecretKey()));
-function sign1423(tags: string[][], content = "small store", sk = secp.utils.randomSecretKey(), created_at = nowS()) {
-  const ev = { pubkey: bytesToHex(secp.schnorr.getPublicKey(sk)), created_at, kind: NOSTR_KIND_STORE_SUGGESTION, tags, content };
+function signKind(kind: number, tags: string[][], content = "small store", sk = secp.utils.randomSecretKey(), created_at = nowS()) {
+  const ev = { pubkey: bytesToHex(secp.schnorr.getPublicKey(sk)), created_at, kind, tags, content };
   const id = nostrEventId(ev);
   return { ...ev, id, sig: bytesToHex(secp.schnorr.sign(hexToBytes(id), sk)) };
 }
+/** Store-suggestion fixture: kind 1420. */
+const sign1420 = (tags: string[][], content = "small store", sk = secp.utils.randomSecretKey(), created_at = nowS()) => signKind(NOSTR_KIND_STORE_SUGGESTION, tags, content, sk, created_at);
+/** Domain-claim fixture: kind 1423. */
+const sign1423 = (tags: string[][], content = "small store", sk = secp.utils.randomSecretKey(), created_at = nowS()) => signKind(NOSTR_KIND_DOMAIN_CLAIM, tags, content, sk, created_at);
 let seq = 0;
 async function visit(d: string, pubkey: string, o: { created_at?: number; proof_status?: string; flagged?: number; firstSeen?: number } = {}) {
   const id = (++seq).toString(16).padStart(8, "0") + "f".repeat(56);
@@ -122,17 +126,40 @@ describe("POST /submit and submit_store", () => {
     const call = await (await SELF.fetch("https://km.test/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "submit_store", arguments: { domain: d, dry_run: true } } }) })).json() as { result: { structuredContent: Record<string, unknown> } };
     expect(call.result.structuredContent).toMatchObject({ status: "queued", via: "mcp", stored: false });
   });
-  it("accepts a signed kind 1423 note (POST body and relay ingest); tampered = 400", async () => {
+  it("accepts a signed kind 1420 note (POST body and relay ingest); tampered = 400", async () => {
     const d = uniq();
-    const ev = sign1423([["r", d], ["t", "books"], ["t", "klickymart"]]);
+    const ev = sign1420([["r", d], ["t", "books"], ["t", "klickymart"]]);
     const r = await SELF.fetch("https://km.test/submit?dry_run=1", { method: "POST", body: JSON.stringify({ event: ev }) });
     expect(await r.json()).toMatchObject({ status: "queued", via: "nostr", submitted_by: ev.pubkey, category_hint: "books" });
     expect((await SELF.fetch("https://km.test/submit", { method: "POST", body: JSON.stringify({ event: { ...ev, content: "x" } }) })).status).toBe(400);
     const ictx = { domains: INDEXED, ourPubkey: null };
     expect(validateRelayEvent(ev, ictx)).toEqual({ ok: true, d: null });
-    expect(buildFilters(ictx, 0).some((f) => (f.kinds as number[]).includes(1423))).toBe(true);
+    const followed = buildFilters(ictx, 0).flatMap((f) => (f.kinds as number[] | undefined) ?? []);
+    expect(followed).toContain(1420); expect(followed).toContain(1423);
     await ingestEvents(env.DB, [{ ev, relay: "wss://r.test" }], ictx);
     expect(await env.DB.prepare("SELECT submitter FROM store_submissions WHERE event_id = ?").bind(ev.id).first("submitter")).toBe(ev.pubkey);
+  });
+  it("keeps the two jobs apart: a 1420 with a claim tag is not a suggestion, a claim-less 1423 is not a suggestion", async () => {
+    const d = uniq();
+    // suggestion kind + claim tag: refused on POST /submit (claims have their own endpoints)
+    const withClaim = sign1420([["r", d], ["claim", "dns"]]);
+    const r = await SELF.fetch("https://km.test/submit?dry_run=1", { method: "POST", body: JSON.stringify({ event: withClaim }) });
+    expect(r.status).toBe(400);
+    expect((await r.json() as { error: { code: string } }).error.code).toBe("use_claim_endpoint");
+    expect(parseSuggestionEvent(withClaim).ok).toBe(false);
+    // claim kind is not parsed as a suggestion, and a 1423 with a claim tag passes relay validation (stored, not queued)
+    const claim = sign1423([["r", d], ["claim", "dns"]]);
+    const p = parseSuggestionEvent(claim);
+    expect(p.ok).toBe(false);
+    if (!p.ok) expect(p.code).toBe("bad_kind");
+    const ictx = { domains: INDEXED, ourPubkey: null };
+    expect(validateRelayEvent(claim, ictx)).toEqual({ ok: true, d: null });
+    // a claim-less 1423 is rejected on ingest instead of being queued for the crawl
+    const bare = sign1423([["r", d]]);
+    const res = await ingestEvents(env.DB, [{ ev: bare, relay: "wss://r.test" }], ictx);
+    expect(res.rejected).toBe(1);
+    expect(res.reasons["1423 without a claim tag is not a suggestion"]).toBe(1);
+    expect(await env.DB.prepare("SELECT 1 FROM store_submissions WHERE event_id = ?").bind(bare.id).first()).toBeNull();
   });
 });
 
@@ -224,7 +251,7 @@ describe("trust ladder", () => {
     const d = uniq("sy");
     for (let i = 0; i < 3; i++) await visit(d, pk(), { firstSeen: old(), created_at: nowS() - 70 * DAY });
     expect((await tier(d)).trust_tier).toBe("unverified");
-    const s = uniq("sy"); const sk = secp.utils.randomSecretKey(); const ev = sign1423([["r", s]], "x", sk);
+    const s = uniq("sy"); const sk = secp.utils.randomSecretKey(); const ev = sign1420([["r", s]], "x", sk);
     const sres = await submitStore({}, ctx({ via: "nostr", signed: { id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, domain: s, category: null, note: "", evidence_url: null }, ip: null }));
     expect(sres.status, JSON.stringify(sres.body)).toBeLessThan(300);
     await visit(s, ev.pubkey, { firstSeen: old() });
@@ -269,7 +296,7 @@ describe("trust ladder", () => {
     const html = await (await SELF.fetch("https://km.test/merchant/amazon.com", { headers: { Accept: "text/html" } })).text();
     expect(html).toContain('data-trust-tier="unverified"');
     const llms = await (await SELF.fetch("https://km.test/llms.txt")).text();
-    expect(llms).toMatch(/Trust tiers \(trust_tier\)/); expect(llms).toMatch(/kind 1423/); expect(llms).toMatch(/submit_store/);
+    expect(llms).toMatch(/Trust tiers \(trust_tier\)/); expect(llms).toMatch(/kind 1420/); expect(llms).toMatch(/kind 1423/); expect(llms).toMatch(/submit_store/);
     const oa = await (await SELF.fetch("https://km.test/openapi.json")).json() as { paths: Record<string, unknown> };
     expect(oa.paths["/submit"]).toBeTruthy();
   });

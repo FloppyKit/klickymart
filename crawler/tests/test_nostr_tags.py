@@ -86,6 +86,9 @@ class Constants(unittest.TestCase):
     def test_kinds(self):
         self.assertEqual((kinds.KIND_SITE, kinds.KIND_NEED, kinds.KIND_FULFILL, kinds.KIND_ACCEPT), (31420, 420, 421, 422))
         self.assertTrue(30000 <= kinds.KIND_SITE < 40000)
+    def test_accepted_kind_numbers(self):
+        # Matt accepted these on 2026-12-02; they must match site/worker/src/nostr-kinds.ts.
+        self.assertEqual((kinds.KIND_SUGGEST, kinds.KIND_CLAIM, kinds.KIND_STALL, kinds.KIND_OFFER), (1420, 1423, 30420, 30421))
     def test_sign_events_uses_constant(self):
         src = open(os.path.join(os.path.dirname(HERE), "sign_events.py")).read()
         self.assertNotIn("31420", src)
