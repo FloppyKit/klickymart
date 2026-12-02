@@ -72,6 +72,7 @@ import { landscapeFromSnapshot, landscapeFormulaInputs } from "./landscape-metri
 import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
 import { handleDnsClaim, claimStatus, claimLine, CLAIM_FLOAT_TOKEN } from "./dns-claim";
 import { handlePageClaim } from "./page-claim";
+import { listStallCards, stallItem, submitStall, submitStallFollows, STALL_LIMITS } from "./stall";
 import { setQueueStatus } from "./submissions";
 import { computeTrustTiers, exportQueue, getSubmission, meetsMinTrust, parseSuggestionEvent, queuedStatus, submitStore, tierBadgeHtml, tierFields, TIERS, TRUST_RULES, type SubmitInput, type TrustInfo } from "./submissions";
 import {
@@ -661,6 +662,27 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const dry = url.searchParams.get("dry_run") === "1";
     const r = await submitReview(env, snap, ev, dry, request.headers.get("cf-connecting-ip"));
     return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*" } });
+  }
+
+  // GO-KM-STALL: the in-person shelf takes signed events only. `{event: <signed kind 30420>}` for a card and
+  // `{event: <signed kind 3>}` for a follow list. The six card fields are never accepted as an unsigned form post.
+  if (path === "/local" && request.method === "POST") {
+    const text = await request.text();
+    if (text.length > STALL_LIMITS.maxBytes) return Response.json({ ok: false, error: { code: "too_large", message: "event too large" } }, { status: 413 });
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30420>}' } }, { status: 400 }); }
+    if (!body || typeof body !== "object" || Array.isArray(body) || !("event" in body)) return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30420>}' } }, { status: 400 });
+    const r = await submitStall(env.DB, (body as { event: unknown }).event);
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+  }
+  if (path === "/local/follows" && request.method === "POST") {
+    const text = await request.text();
+    if (text.length > STALL_LIMITS.maxFollowsBytes) return Response.json({ ok: false, error: { code: "too_large", message: "event too large" } }, { status: 413 });
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 3>}' } }, { status: 400 }); }
+    if (!body || typeof body !== "object" || Array.isArray(body) || !("event" in body)) return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 3>}' } }, { status: 400 });
+    const r = await submitStallFollows(env.DB, (body as { event: unknown }).event);
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   }
 
   if (path === "/facilitate" && request.method === "POST" && !facilitationEnabled(env)) {
@@ -1523,9 +1545,20 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     }
     if (path === "/about") return new Response(renderAbout(origin, snap, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/contribute") return new Response(renderContribute(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    // GO-KM-DOORS: the in-person shelf. Empty by design; agents may read it, a person finishes.
-    if (path === "/local") return new Response(renderLocal(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" } });
-    if (path === "/local.json") return Response.json({ ok: true, shelf: "local", items: [], wall: LOCAL_WALL }, { headers: apiHeaders(snap.version, 0) });
+    // GO-KM-STALL: the in-person shelf. The only order is the viewer's own follows first (from their stored kind 3),
+    // then newest first with the event id as tie-break; the page cap is not a rank. A viewer= URL is private.
+    if (path === "/local") {
+      const param = url.searchParams.get("viewer");
+      const { items, followsLoaded, viewer } = await listStallCards(env.DB, param);
+      return new Response(renderLocal(origin, shell, items, { viewer, followsLoaded }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": param !== null ? "private, no-store" : "public, max-age=60" } });
+    }
+    if (path === "/local.json") {
+      const param = url.searchParams.get("viewer");
+      const { items } = await listStallCards(env.DB, param);
+      const headers = apiHeaders(snap.version, 0);
+      if (param !== null) headers["Cache-Control"] = "private, no-store";
+      return Response.json({ ok: true, shelf: "local", items: items.map(stallItem), wall: LOCAL_WALL }, { headers });
+    }
     if (path === "/docs/api") return new Response(renderDocsApi(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/nostr-tags") return new Response(renderDocsNostrTags(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/relay-filters") return new Response(renderDocsRelayFilters(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });

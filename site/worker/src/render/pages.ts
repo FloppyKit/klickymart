@@ -15,6 +15,7 @@ import { computeStats, merchantUrl, parseRaw, payLabel, rowToCompact, uniquePayL
 import { computeStoryCounts, landscapeFormulaInputs, PRIVATE_BTC_MIN_GRADE, storyLine } from "../landscape-metrics";
 import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NIP_CRAWL_NAMESPACE } from "../nostr-kinds";
 import { claimLine, CLAIM_FLOAT_TOKEN } from "../dns-claim";
+import type { StallCard } from "../stall";
 
 const ANW_LABELS: Record<string, string> = {
   "block-page": "Block page shown to the crawler",
@@ -858,15 +859,91 @@ export function renderApp(origin: string, shell: PageShell, o: { mints: string[]
 const APP_RELAYS_HTML = APP_RELAYS.map((r) => `<code>${esc(r)}</code>`).join(", ");
 
 /** M4 S7: takedown page (only routed when KM_TAKEDOWN is on). */
-/** GO-KM-DOORS: the in-person shelf. Copy and routes only: no stalls, no list, no reviews, no tips, no sort.
- *  Agents may read it; the last step is always a person showing up. Listing stays free and claim does not move rank. */
-export function renderLocal(origin: string, shell: PageShell): string {
+/** GO-KM-STALL: the in-person shelf: the thin stall cards (kind 30420) and the six-field post form.
+ *  Free to post and read; KlickyMart holds no keys and no funds, and there is no nsec field anywhere on this page.
+ *  One block per card: the six fields and the author pubkey. No badge, no score, no stars, no tip, no review count,
+ *  no host label, no paid label. The only order is the viewer's own follows first, then newest first. */
+export function renderLocal(origin: string, shell: PageShell, cards: StallCard[] = [], opts: { viewer?: string | null; followsLoaded?: boolean } = {}): string {
+  const blocks = cards.map((c) => {
+    return `<article class="km-stall-card" data-testid="stall-card">
+  <h2 class="km-stall-name">${esc(c.name)}</h2>
+  <p class="km-stall-offer">${esc(c.offer)}</p>
+  <dl class="km-stall-fields">
+    <dt>Place</dt><dd>${esc(c.place)}</dd>
+    <dt>When</dt><dd>${esc(c.when)}</dd>
+    <dt>Pay</dt><dd>${esc(c.pay)}</dd>
+    <dt>Link</dt><dd>${c.link ? `<a href="${esc(c.link)}" rel="nofollow noopener noreferrer">${esc(c.link)}</a>` : "\u2014"}</dd>
+    <dt>Author</dt><dd><code class="km-stall-author">${esc(c.pubkey)}</code></dd>
+  </dl>
+</article>`;
+  }).join("\n");
+  const shelf = cards.length
+    ? `<h2 id="stalls">Stalls</h2>\n<div class="km-stall-list" data-testid="stall-list">\n${blocks}\n</div>`
+    : `<p class="km-local-empty" data-testid="local-empty">No stalls listed yet.</p>`;
+  const followsNote = opts.viewer && !opts.followsLoaded
+    ? `<p class="km-muted" data-testid="local-follows-none">Follows are not loaded for this key.</p>`
+    : "";
   const body = `<h1>Meet in person.</h1>
 <section class="km-section km-local" data-testid="local-shelf">
   <p class="km-lead" data-testid="local-wall">${esc(LOCAL_WALL)}</p>
-  <p class="km-local-empty" data-testid="local-empty">No stalls listed yet.</p>
-</section>`;
-  return pageLayout({ title: "Meet in person", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local" }, shell);
+  <p class="km-muted">Anyone may post and read this for free. KlickyMart holds no keys and no funds, and this page never asks for an nsec.</p>
+  ${followsNote}
+  ${shelf}
+</section>
+<section class="km-section km-stall-post" data-testid="stall-post">
+  <h2 id="post">Post a stall</h2>
+  <p class="km-muted">Six fields, signed by your own key in your own signer. The card hosts no files. If this browser has no Nostr signer, sign a kind 30420 event elsewhere and POST it to <code>/local</code> as <code>{"event": &lt;signed kind 30420&gt;}</code>.</p>
+  <form id="km-stall-form" data-testid="stall-form">
+    <p><label>Slug (d) <input name="d" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
+    <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
+    <p><label>Offer <input name="offer" required maxlength="140" autocomplete="off"></label></p>
+    <p><label>Place <input name="place" required maxlength="120" autocomplete="off"></label></p>
+    <p><label>When <input name="when" required maxlength="80" autocomplete="off"></label></p>
+    <p><label>Pay <input name="pay" required maxlength="120" autocomplete="off"></label></p>
+    <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
+    <p><button type="submit">Sign and post</button></p>
+  </form>
+  <p class="km-muted" data-testid="stall-no-signer" hidden>No signer in this browser. A signed kind 30420 can be POSTed to <code>/local</code>.</p>
+  <p id="km-stall-status" role="status" aria-live="polite"></p>
+</section>
+<script>
+(function () {
+  var f = document.getElementById("km-stall-form");
+  if (!f) return;
+  var st = document.getElementById("km-stall-status");
+  var noSigner = document.getElementById("stall-no-signer");
+  var signer = (typeof window !== "undefined" && window.nostr && typeof window.nostr.signEvent === "function") ? window.nostr : null;
+  if (!signer) {
+    if (noSigner) noSigner.hidden = false;
+    var b = f.querySelector("button[type=submit]");
+    if (b) b.disabled = true;
+    return;
+  }
+  f.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var val = function (n) { var el = f.querySelector("[name=\"" + n + "\"]"); return el ? String(el.value).trim() : ""; };
+    var content = { name: val("name"), offer: val("offer"), place: val("place"), when: val("when"), pay: val("pay") };
+    var link = val("link");
+    if (link) content.link = link;
+    var ev = { kind: 30420, created_at: Math.floor(Date.now() / 1000), tags: [["d", val("d")]], content: JSON.stringify(content) };
+    st.textContent = "Waiting for your signer…";
+    Promise.resolve(signer.signEvent(ev)).then(function (signed) {
+      return fetch("/local", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: signed }) });
+    }).then(function (r) {
+      return r.json().then(function (j) { return { r: r, j: j }; });
+    }).then(function (x) {
+      st.textContent = x.r.ok && x.j.ok ? "Posted." : "Not posted: " + ((x.j.error && x.j.error.message) || x.j.reason || x.r.status);
+    }).catch(function () {
+      st.textContent = "Not posted: the signer or the network refused.";
+    });
+  });
+})();
+</script>`;
+  // The empty sentence is copy for an empty shelf: with at least one card the meta description does not repeat it.
+  const description = cards.length
+    ? "KlickyMart's in-person shelf: thin stall cards agents can find. A person has to show up to finish."
+    : "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls listed yet.";
+  return pageLayout({ title: "Meet in person", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local", description }, shell);
 }
 
 export function renderTakedown(origin: string, shell: PageShell): string {
