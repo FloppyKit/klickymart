@@ -625,7 +625,7 @@ Checked against `https://raw.githubusercontent.com/nostr-protocol/nips/master/RE
 
 - **NIP number.** Numbering is no longer sequential. Merged NIPs include `01…99` (with gaps) and hex-style IDs `5A, 7D, A0, A3, A4, B0, B7, C0, C7, CC, CD, F4`. Open PR titles already claim many others (e.g. `100, 101, 102, 113, 116, 122, …, 800`, `A1, A5, A7, AA–AE, B9, BB, BC, C1, C4, CF, D8, DA–DC, EE, F5–F7, FB, FC, FE`). Maintainers assign numbers at merge and new proposals are customarily submitted as "NIP-XX". There is therefore no well-defined "next" number. Recommendation: submit as **NIP-XX**; if a number must be suggested, `A6` appears unused in both the README and open PR titles (TO-CONFIRM at submission time). No decimal number after 99 is free of open PR claims at the low end (100–102 are claimed).
 - **Kinds 420/421/422.** Not in the README kinds table (nearest registered: `443–445` Marmot, `818`). GitHub issue/PR search for "kind 420/421/422" returned only unrelated items (issue/PR numbers 420, 421, 422). **No collision found.** Limitation: PR *diff* contents could not be code-searched without authentication; TO-CONFIRM by grepping open PR branches before submission.
-- **Kind 1423** (store suggestion, added 2026-10-30): no collision found; see the Kind 1423 section.
+- **Kind 1420** (store suggestion, added 2026-10-30, accepted 2026-12-02): no collision found; see the [Kind 1420 section](#kind-1420-store-suggestion-community-submission). Kind `1423` is the domain-claim signature only (see Store claim by DNS TXT), never a store suggestion.
 - **Kind 31420.** Not in the README; search returned 0 hits. No collision found (same limitation).
 
 ## Open questions
