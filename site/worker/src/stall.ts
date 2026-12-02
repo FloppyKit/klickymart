@@ -204,7 +204,8 @@ function cardFromRow(r: Row): StallCard | null {
 export interface StallList { items: StallCard[]; followsLoaded: boolean; viewer: string | null }
 
 /** Stored cards in the one order the GO allows: followed authors first (when the viewer has a stored kind 3), then
- *  newest created_at first with the event id ascending as the tie-break. Capped at pageCap. Never reads a relay. */
+ *  newest created_at first with the event id ascending as the tie-break. Capped at pageCap. Never reads a relay.
+ *  The follow list is one bound parameter (json_each), so a long list cannot blow the SQL variable cap and blank the wall. */
 export async function listStallCards(db: D1Database | undefined, viewerRaw: string | null | undefined): Promise<StallList> {
   const viewer = viewerKey(viewerRaw);
   if (!db) return { items: [], followsLoaded: false, viewer };
@@ -223,22 +224,28 @@ export async function listStallCards(db: D1Database | undefined, viewerRaw: stri
     } catch { /* migration pending */ }
   }
   const cap = STALL_LIMITS.pageCap;
-  const select = (where: string, params: string[]) =>
-    db.prepare(`SELECT id, pubkey, d, created_at, raw_json FROM stall_cards ${where} ORDER BY created_at DESC, id ASC LIMIT ${cap}`)
-      .bind(...params).all<Row>();
+  const sql = "SELECT id, pubkey, d, created_at, raw_json FROM stall_cards";
+  const order = "ORDER BY created_at DESC, id ASC";
+  const newest = () => db.prepare(`${sql} ${order} LIMIT ${cap}`).all<Row>();
   const rows: Row[] = [];
   try {
     if (followsLoaded && followed.length) {
-      const marks = followed.map(() => "?").join(",");
-      const band1 = await select(`WHERE pubkey IN (${marks})`, followed);
-      rows.push(...(band1.results ?? []));
-      const band2 = await select(`WHERE pubkey NOT IN (${marks})`, followed);
-      rows.push(...(band2.results ?? []));
+      const list = JSON.stringify(followed);
+      const band1 = await db.prepare(`${sql} WHERE pubkey IN (SELECT value FROM json_each(?)) ${order} LIMIT ${cap}`).bind(list).all<Row>();
+      const band2 = await db.prepare(`${sql} WHERE pubkey NOT IN (SELECT value FROM json_each(?)) ${order} LIMIT ${cap}`).bind(list).all<Row>();
+      rows.push(...(band1.results ?? []), ...(band2.results ?? []));
     } else {
-      const all = await select("", []);
+      const all = await newest();
       rows.push(...(all.results ?? []));
     }
-  } catch { /* migration pending: an empty shelf, not an error */ }
+  } catch {
+    // A failed band query must not hide the shelf. Newest-first is the same order as a viewer with no list.
+    followsLoaded = false;
+    try {
+      const all = await newest();
+      rows.push(...(all.results ?? []));
+    } catch { /* migration pending: an empty shelf, not an error */ }
+  }
   const items: StallCard[] = [];
   for (const r of rows) {
     const c = cardFromRow(r);

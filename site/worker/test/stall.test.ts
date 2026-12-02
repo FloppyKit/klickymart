@@ -198,6 +198,22 @@ describe("order: follows first, otherwise newest first", () => {
     expect(none.map((x) => x.pubkey)).toEqual([strangerPk, followedPk]);
   });
 
+  it("a follow list longer than the old SQL variable cap still puts the followed author first", async () => {
+    const t = Math.floor(Date.now() / 1000);
+    const followedSk = secp.utils.randomSecretKey();
+    const strangerSk = secp.utils.randomSecretKey();
+    const followedPk = bytesToHex(secp.schnorr.getPublicKey(followedSk));
+    const strangerPk = bytesToHex(secp.schnorr.getPublicKey(strangerSk));
+    expect((await post("/local", { event: card(followedSk, { name: "Followed" }, "followed-long", t - 300) })).status).toBe(200);
+    expect((await post("/local", { event: card(strangerSk, { name: "Stranger" }, "stranger-long", t) })).status).toBe(200);
+    const pads = Array.from({ length: 120 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    const viewer = secp.utils.randomSecretKey();
+    const viewerPk = bytesToHex(secp.schnorr.getPublicKey(viewer));
+    expect((await post("/local/follows", { event: follows(viewer, [followedPk, ...pads]) })).status).toBe(200);
+    const items = (await json(`/local.json?viewer=${viewerPk}`)).items as Record<string, unknown>[];
+    expect(items.map((x) => x.pubkey)).toEqual([followedPk, strangerPk]);
+  });
+
   it("orders inside a band by created_at desc, then event id ascending", async () => {
     const sk = secp.utils.randomSecretKey();
     const t = Math.floor(Date.now() / 1000);
