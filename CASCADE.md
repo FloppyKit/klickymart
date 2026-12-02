@@ -81,9 +81,9 @@ Who: **Matt**, **Plan** (planning bot), **Build** (build bot / cloud agent), **C
 ## Queue (live)
 | # | item | status |
 |---|---|---|
-| 1 | GO-KM-R6-TIDY (this GO: round-6 tidy items N2, N3, N4 + this queue) | queued |
-| 2 | Confirm D1 migrations 0021–0026 are applied in production (check only) | queued |
-| 3 | Rig lint scripts: add `lint-css` and `lint-openapi` so the verify gates stop failing on missing scripts | queued |
+| 1 | GO-KM-R6-TIDY (this GO: round-6 tidy items N2, N3, N4 + this queue) | done |
+| 2 | Confirm D1 migrations 0021–0026 are applied in production (check only) | done |
+| 3 | Rig lint scripts: add `lint-css` and `lint-openapi` so the verify gates stop failing on missing scripts | done |
 | 4 | Crawl data gaps from round 6 (Bose pay methods, per-ZIP shipping quotes, gift-card fees, Start9 product links, coincards probe) | queued |
 | 5 | Full M1 tips (trust-weighted `b(t)`, +20% cap), blocked on M2 buyer-trust | queued |
 
