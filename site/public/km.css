@@ -260,6 +260,17 @@ h1{font-size:var(--km-fs-3xl);line-height:var(--km-lh-tight);letter-spacing:var(
 .km-page-home .km-home-hero .km-story{margin-bottom:var(--km-s-1)}
 .km-page-home .km-home-hero .km-search input{padding-block:var(--km-s-1)}
 .km-page-home .km-story-defs{margin-bottom:0}
+/* Banner copy uses the column. The old 27rem headline cap and 30rem story cap
+   wrapped "your agent." and "the sun rise." onto short lines while the column
+   still had room. balance only applies when the column is actually narrower.
+   The home search matches that one-line measure and stays on one row. */
+.km-page-home .km-home-hero .km-eyebrow,
+.km-page-home .km-home-hero h1,
+.km-page-home .km-home-hero .km-story{text-wrap:balance}
+.km-page-home .km-home-hero h1,
+.km-page-home .km-home-hero .km-story{max-width:none}
+.km-page-home .km-home-hero .km-search{max-width:min(36rem,100%);flex-wrap:nowrap}
+.km-page-home .km-home-hero .km-search input{min-width:0}
 .km-page-home .km-store{margin-top:var(--km-s-3)}
 /* Phones: the sky band above the shop is ~200px tall under a 130px header, so the hero is set to the compact
    type the GO allows (smaller h1, story line kept, (?) pills may wrap) and the search stays fully in view. */
@@ -398,17 +409,17 @@ h1{font-size:var(--km-fs-3xl);line-height:var(--km-lh-tight);letter-spacing:var(
   .km-home-hero .km-hero-head{grid-area:head}
   .km-home-hero .km-doors{grid-area:doors}
   .km-home-hero .km-home-claim{grid-area:claim}
-  .km-page-home .km-home-hero h1{font-size:1.75rem;line-height:1.1;max-width:27rem;margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero h1{font-size:1.75rem;line-height:1.1;margin-bottom:var(--km-s-1)}
   .km-page-home .km-home-hero .km-hero-head{padding:var(--km-s-1) var(--km-s-3)}
   .km-page-home .km-home-hero .km-eyebrow{margin-bottom:var(--km-s-1)}
-  .km-page-home .km-home-hero .km-story{font-size:var(--km-fs-xs);line-height:1.35;max-width:30rem;margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero .km-story{font-size:var(--km-fs-xs);line-height:1.35;margin-bottom:var(--km-s-1)}
   .km-page-home .km-home-hero .km-search input{padding-block:2px}
   .km-page-home .km-home-hero .km-search button{padding-block:2px}
 }
 @media(min-width:641px) and (max-width:1024px){
   .km-page-home .km-home-hero{max-width:min(46rem,94vw);width:100%;padding:var(--km-s-2) var(--km-s-4)}
   .km-page-home .km-home-hero.km-hero-panel{display:block}
-  .km-page-home .km-home-hero h1{font-size:1.75rem;line-height:1.1;max-width:27rem;margin-bottom:var(--km-s-1)}
+  .km-page-home .km-home-hero h1{font-size:1.75rem;line-height:1.1;margin-bottom:var(--km-s-1)}
   .km-page-home .km-home-hero .km-eyebrow{margin-bottom:var(--km-s-1)}
   .km-page-home .km-home-hero .km-story{font-size:var(--km-fs-xs);line-height:1.35;margin-bottom:var(--km-s-1)}
   .km-page-home .km-hero-head{min-height:186px;padding:var(--km-s-1) var(--km-s-3)}
