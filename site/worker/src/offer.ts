@@ -3,18 +3,25 @@
  * author: exactly one `d` (the item slug) and exactly one `a` tag whose second value is `30420:<own pubkey>:<stall d>`.
  * Anyone may post an offer for free, only on a stall card they already stored. KlickyMart holds no keys and no funds and
  * the site never sees an nsec. `content` is a JSON object and nothing else: name, price (TEXT: it is never parsed,
- * converted or sorted by), optional note and optional link. There is no score, no rank, no tip weight and no host here,
- * and an offer does not move a card or a shop: the only order on the shelf stays "the viewer's own follows first, then
- * newest first", and inside one card the offers are newest `created_at` first (tie-break event id ascending).
+ * converted or sorted by), optional note and optional link, plus (GO-KM-TAGS) one required category slug from the closed
+ * shelf list and optional tags. There is no score, no rank, no tip weight and no host here, and an offer does not move a
+ * card or a shop: the only order on the shelf stays "the viewer's own follows first, then newest first", and inside one
+ * card the offers are newest `created_at` first (tie-break event id ascending). A category and a tag are cheap to claim,
+ * so they only hide rows on /local/items: they never reorder them.
  */
 import { NOSTR_KIND_OFFER, NOSTR_KIND_STALL } from "./nostr-kinds";
 import { verifyNostrEvent } from "./nostr-verify";
 import { fieldLink, fieldText, SLUG } from "./stall";
 import type { StallCard } from "./stall";
+import { normalizeCategory, parseOfferTags } from "./categories";
 
 /** The content keys an offer may carry, in display order. `note` and `link` are the optional ones. */
 export const OFFER_FIELDS = ["name", "price", "note", "link"] as const;
 export type OfferField = (typeof OFFER_FIELDS)[number];
+
+/** GO-KM-TAGS: the two shelf keys. `category` is required on a new offer and is one slug from the closed list;
+ *  `tags` is optional. Neither is run through `fieldText`: membership on the list and the tag split are the checks. */
+export const OFFER_SHELF_FIELDS = ["category", "tags"] as const;
 
 export const OFFER_LIMITS = {
   name: 80,
@@ -36,6 +43,10 @@ export interface StallOffer {
   price: string;
   note: string | null;
   link: string | null;
+  /** GO-KM-TAGS: the stored category column (one closed-list slug) or null on an offer stored before the migration. */
+  category: string | null;
+  /** GO-KM-TAGS: the kept tag words, in first-seen order; [] when there are none. */
+  tags: string[];
   created_at: number;
 }
 
@@ -78,9 +89,9 @@ export function parseOfferEvent(input: unknown): Res<ParsedOffer> {
   try { c = JSON.parse(ev.content as string); } catch { return fail("bad_content", "content must be a JSON object"); }
   if (!c || typeof c !== "object" || Array.isArray(c)) return fail("bad_content", "content must be a JSON object");
   const content = c as Record<string, unknown>;
-  const allowed = new Set<string>(OFFER_FIELDS);
+  const allowed = new Set<string>([...OFFER_FIELDS, ...OFFER_SHELF_FIELDS]);
   for (const k of Object.keys(content)) {
-    if (!allowed.has(k)) return fail("unknown_key", `unknown content key "${k}"; only ${OFFER_FIELDS.join(", ")}`);
+    if (!allowed.has(k)) return fail("unknown_key", `unknown content key "${k}"; only ${[...OFFER_FIELDS, ...OFFER_SHELF_FIELDS].join(", ")}`);
   }
   const name = fieldText(content.name, OFFER_LIMITS.name);
   if (name === null) return fail("bad_name", `name must be a string of 1-${OFFER_LIMITS.name} chars, one line, no HTML`);
@@ -94,6 +105,13 @@ export function parseOfferEvent(input: unknown): Res<ParsedOffer> {
   }
   const link = fieldLink(content.link);
   if (!link.ok) return fail("bad_link", `link must be an http or https URL of at most ${OFFER_LIMITS.link} chars`);
+  // GO-KM-TAGS: a new offer carries one category from the closed shelf list (`A-Z` or `a-z`, stored lowercase, not
+  // trimmed). Missing, null, empty and anything not on the list are bad_category: there is no default shelf.
+  const category = normalizeCategory(content.category);
+  if (category === null) return fail("bad_category", "category is required: one slug from the closed shelf list (antiques, ... other)");
+  // Tags are optional. Only a type error is bad_tags; a token that fails the split is dropped and the offer still posts.
+  const parsedTags = parseOfferTags(content.tags);
+  if (!parsedTags.ok) return fail("bad_tags", "tags must be a string of words, an array of strings, or omitted");
   return {
     ok: true,
     value: {
@@ -106,6 +124,8 @@ export function parseOfferEvent(input: unknown): Res<ParsedOffer> {
         price,
         note,
         link: link.value,
+        category,
+        tags: parsedTags.tags,
         created_at: ev.created_at as number,
       },
       raw: input,
@@ -142,24 +162,30 @@ export async function storeStallOffer(db: D1Database, parsed: ParsedOffer, opts:
     return { ok: false, code: "offer_cap", message: `at most ${OFFER_LIMITS.perStall} item slugs per stall card; this would be one more` };
   }
   const raw = JSON.stringify(parsed.raw);
+  // GO-KM-TAGS: both columns are written on insert and on replace, so a replace updates the category and the tags with
+  // the new signed content. `tags` is the JSON array of kept words, or null when there are none.
+  const tagsJson = o.tags.length ? JSON.stringify(o.tags) : null;
   if (!prev) {
-    await db.prepare("INSERT OR IGNORE INTO stall_offers (pubkey, d, stall_d, id, created_at, raw_json) VALUES (?,?,?,?,?,?)")
-      .bind(o.pubkey, o.d, o.stall_d, o.id, o.created_at, raw).run();
+    await db.prepare("INSERT OR IGNORE INTO stall_offers (pubkey, d, stall_d, id, created_at, raw_json, category, tags) VALUES (?,?,?,?,?,?,?,?)")
+      .bind(o.pubkey, o.d, o.stall_d, o.id, o.created_at, raw, o.category, tagsJson).run();
     return { ok: true, outcome: "stored" };
   }
-  await db.prepare("UPDATE stall_offers SET stall_d = ?, id = ?, created_at = ?, raw_json = ? WHERE pubkey = ? AND d = ? AND created_at < ?")
-    .bind(o.stall_d, o.id, o.created_at, raw, o.pubkey, o.d, o.created_at).run();
+  await db.prepare("UPDATE stall_offers SET stall_d = ?, id = ?, created_at = ?, raw_json = ?, category = ?, tags = ? WHERE pubkey = ? AND d = ? AND created_at < ?")
+    .bind(o.stall_d, o.id, o.created_at, raw, o.category, tagsJson, o.pubkey, o.d, o.created_at).run();
   return { ok: true, outcome: "stored" };
 }
 
 /** The public offer shape. No score, no rank, no tip, no paid, no host: an offer is not a trust step. */
 export function offerItem(o: StallOffer): Record<string, unknown> {
-  return { id: o.id, pubkey: o.pubkey, d: o.d, stall_d: o.stall_d, name: o.name, price: o.price, note: o.note, link: o.link, created_at: o.created_at };
+  // GO-KM-TAGS: `category` and `tags` are at the end; an offer stored before the migration sends null and [].
+  return { id: o.id, pubkey: o.pubkey, d: o.d, stall_d: o.stall_d, name: o.name, price: o.price, note: o.note, link: o.link, created_at: o.created_at, category: o.category, tags: o.tags };
 }
 
-interface Row { pubkey: string; d: string; stall_d: string; id: string; created_at: number; raw_json: string }
+interface Row { pubkey: string; d: string; stall_d: string; id: string; created_at: number; raw_json: string; category: string | null; tags: string | null }
 
-/** The four fields of a stored offer, read straight out of the signed event we kept. */
+/** The four fields of a stored offer, read straight out of the signed event we kept. GO-KM-TAGS: the category and the
+ *  tags are the stored columns, so an offer stored before the migration is still an offer (category null, tags []).
+ *  `parseOfferEvent` is never run on the way out: a stored row with no category is not dropped. */
 function offerFromRow(r: Row): StallOffer | null {
   let content: Record<string, unknown>;
   try {
@@ -169,12 +195,23 @@ function offerFromRow(r: Row): StallOffer | null {
     content = c as Record<string, unknown>;
   } catch { return null; }
   const text = (v: unknown) => (typeof v === "string" ? v : "");
+  let tags: string[] = [];
+  if (typeof r.tags === "string" && r.tags) {
+    try {
+      const a = JSON.parse(r.tags) as unknown;
+      if (Array.isArray(a)) tags = a.filter((x): x is string => typeof x === "string");
+    } catch { /* a malformed stored list is no tags, never a dropped offer */ }
+  }
   return {
     id: r.id, pubkey: r.pubkey, d: r.d, stall_d: r.stall_d,
     name: text(content.name), price: text(content.price),
     note: typeof content.note === "string" && content.note ? content.note : null,
     link: typeof content.link === "string" && content.link ? content.link : null,
     created_at: r.created_at,
+    // GO-KM-TAGS: the stored columns come at the end, so the offer object nested on a /local.json card gains
+    // `category` and `tags` there. Old offers send null and [].
+    category: typeof r.category === "string" && r.category ? r.category : null,
+    tags,
   };
 }
 
@@ -196,7 +233,7 @@ export async function offersForCards(db: D1Database | undefined, cards: StallCar
     pairs.push([c.pubkey, c.d]);
   }
   try {
-    const sql = `SELECT o.pubkey, o.d, o.stall_d, o.id, o.created_at, o.raw_json FROM stall_offers o
+    const sql = `SELECT o.pubkey, o.d, o.stall_d, o.id, o.created_at, o.raw_json, o.category, o.tags FROM stall_offers o
       JOIN json_each(?) j ON o.pubkey = json_extract(j.value, '$[0]') AND o.stall_d = json_extract(j.value, '$[1]')
       ORDER BY o.created_at DESC, o.id ASC`;
     const { results } = await db.prepare(sql).bind(JSON.stringify(pairs)).all<Row>();
@@ -218,8 +255,8 @@ export interface OfferResult { status: number; body: Record<string, unknown> }
 
 const rejected = (code: string, message: string): OfferResult => ({ status: 400, body: { ok: false, status: "rejected", reason: message, error: { code, message } } });
 
-/** POST /local/offer: one signed kind 30421 on the signer's own stored stall, nothing else. The four fields are never
- *  accepted as an unsigned form post. */
+/** POST /local/offer: one signed kind 30421 on the signer's own stored stall, nothing else. The four fields (plus the
+ *  category and the tags) are never accepted as an unsigned form post. */
 export async function submitOffer(db: D1Database | undefined, input: unknown): Promise<OfferResult> {
   const p = parseOfferEvent(input);
   if (!p.ok) return rejected(p.code, p.message);
