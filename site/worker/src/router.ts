@@ -93,6 +93,7 @@ import {
   renderQueryResults,
   renderCheckResult,
   renderAlternatives,
+  renderLandedGoods,
   renderChart, renderReport, renderWallet, REPORT_RELAYS,
   renderApp,
 } from "./render/pages";
@@ -1048,10 +1049,16 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return Response.json(agg ? publicQuoteView(agg, ts) : { d, zip3: z3, keys_counting: 0, corroborated: false, status: "no checkout notes", notes: [], rules: CHECKOUT_RULES }, { headers: apiHeaders(snap.version, 0) });
   }
   if (path === "/landed" && request.method === "GET") {
+    const wantsHtml = url.searchParams.get("format") === "html" || (accept0.includes("text/html") && url.searchParams.get("format") !== "json");
     const r = await landedCall((k) => url.searchParams.get(k));
-    if (!r.ok) return err400(r.param, r.message);
+    if (!r.ok) {
+      if (!wantsHtml) return err400(r.param, r.message);
+      return new Response(renderLandedGoods(origin, shell, { ok: false, param: r.param, message: r.message, q: url.searchParams.get("q") ?? "", zip: url.searchParams.get("zip") ?? "" }), { status: 400, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+    }
     await attachObserved(r.body as Record<string, unknown>);
-    return Response.json({ ...licenseMetaBlock(), ...r.body }, { headers: { ...apiHeaders(snap.version, 0), ...(url.searchParams.get("live") === "1" ? { "Cache-Control": "no-store" } : {}) } });
+    const body = { ...licenseMetaBlock(), ...r.body };
+    if (wantsHtml) return new Response(renderLandedGoods(origin, shell, { ok: true, body }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": url.searchParams.get("live") === "1" ? "no-store" : "public, max-age=60" } });
+    return Response.json(body, { headers: { ...apiHeaders(snap.version, 0), ...(url.searchParams.get("live") === "1" ? { "Cache-Control": "no-store" } : {}) } });
   }
 
   if (path === "/offers" && request.method === "GET") {

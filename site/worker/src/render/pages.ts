@@ -98,11 +98,15 @@ export function renderHome(snap: Snapshot, origin: string, q: string | null, ite
       <details class="km-def" data-testid="def-let-agents-in"><summary>(?) let agents in</summary><p>A store counts when our crawler reached it (<code>status</code> is <code>crawled</code>) and its agent-access score <code>ag</code> is 1 or more: ag 1 is browse only, 2 product and cart pages, 3 the payment screen.</p></details>
       <details class="km-def" data-testid="def-btc-private"><summary>(?) take Bitcoin privately</summary><p>BTC privacy grade ${PRIVATE_BTC_MIN_GRADE} or more out of 4 (<code>PRIVATE_BTC_MIN_GRADE</code>): paying without an account or KYC.</p></details>
     </div>
-    <form class="km-search" method="get" action="/">
-      <label class="km-sr-only" for="q">Search</label>
-      <input id="q" name="q" value="${esc(q ?? "")}" placeholder="Search merchants or domains">
+    <form class="km-search" method="get" action="/landed" data-testid="goods-search">
+      <label class="km-sr-only" for="q">What you want</label>
+      <input id="q" name="q" value="${esc(q ?? "")}" placeholder="headphones" required>
+      <label class="km-sr-only" for="zip">ZIP</label>
+      <input id="zip" name="zip" inputmode="numeric" autocomplete="postal-code" pattern="[0-9]{5}" maxlength="5" placeholder="66061" required>
+      <input type="hidden" name="format" value="html">
       <button type="submit">Search</button>
     </form>
+    <p class="km-muted">A thing plus a US ZIP. A card shows the price we saw. Shipping, tax, and a delivered total show only when we have them.</p>
   </div>
   <div class="km-doors">
     <div class="km-door" data-testid="door-online">
@@ -685,6 +689,93 @@ type AltItem = { d: string; name: string | null; checkout: number | null; agent_
 export function altListHtml(items: AltItem[]): string {
   if (!items.length) return `<p class="km-muted">No reachable stores in this category yet.</p>`;
   return `<ol class="km-alt-list" data-testid="alt-list">${items.map((i) => `<li><a href="/merchant/${esc(i.d)}"><strong>${esc(i.name ?? i.d)}</strong></a> <span class="km-muted">${esc(i.d)}</span> · checkout ${i.checkout ?? "?"} · access ${i.agent_access ?? "?"}${i.guest === null ? "" : i.guest ? " · guest" : " · account"} · BTC ${i.btc_grade ?? "ungraded"}${i.pay.length ? " · " + uniquePayLabels(i.pay).slice(0, 4).map(esc).join(", ") : ""} · <a href="${esc(i.evidence)}" rel="nofollow noopener">evidence</a></li>`).join("")}</ol>`;
+}
+
+function money(n: unknown, currency: unknown): string | null {
+  if (typeof n !== "number" || !Number.isFinite(n)) return null;
+  const cur = typeof currency === "string" && currency ? currency : "USD";
+  return cur === "USD" ? `$${n.toFixed(2)}` : `${n.toFixed(2)} ${cur}`;
+}
+
+type LandedGoods =
+  | { ok: false; param: string; message: string; q: string; zip: string }
+  | { ok: true; body: Record<string, unknown> };
+
+function goodsForm(q: string, zip: string): string {
+  return `<form class="km-search" method="get" action="/landed" data-testid="goods-form">
+    <label class="km-sr-only" for="goods-q">What you want</label>
+    <input id="goods-q" name="q" value="${esc(q)}" placeholder="headphones" required>
+    <label class="km-sr-only" for="goods-zip">ZIP</label>
+    <input id="goods-zip" name="zip" value="${esc(zip)}" inputmode="numeric" autocomplete="postal-code" pattern="[0-9]{5}" maxlength="5" placeholder="66061" required>
+    <input type="hidden" name="format" value="html">
+    <button type="submit">Search</button>
+  </form>`;
+}
+
+function landedCard(it: Record<string, unknown>): string {
+  const name = String(it.name ?? it.title ?? "Untitled");
+  const price = money(it.price, it.currency);
+  const landed = it.landed && typeof it.landed === "object" ? it.landed as Record<string, unknown> : null;
+  const shipObj = landed && landed.shipping && typeof landed.shipping === "object" ? landed.shipping as Record<string, unknown> : null;
+  const ship = shipObj ? money(shipObj.usd, "USD") : null;
+  const shipLabel = shipObj && typeof shipObj.label === "string" ? shipObj.label : "";
+  const tax = landed ? money(landed.est_tax, "USD") : null;
+  const total = landed ? money(landed.est_total, "USD") : null;
+  const totalNote = landed && typeof landed.est_total_note === "string" ? landed.est_total_note : "";
+  const store = it.store && typeof it.store === "object" ? it.store as Record<string, unknown> : null;
+  const domain = String(it.domain ?? store?.domain ?? "");
+  const guest = store ? store.guest : null;
+  const guestText = guest === true ? "No account" : guest === false ? "Account required" : "Guest checkout not observed";
+  const pays = store && Array.isArray(store.pay) ? uniquePayLabels(store.pay.filter((p): p is string => typeof p === "string")) : [];
+  const url = typeof it.url === "string" && /^https?:\/\//.test(it.url) ? it.url : "";
+  const checked = typeof it.checked_at === "string" ? it.checked_at : "";
+  const open = url ? `<a href="${esc(url)}" rel="noopener">Open store</a>` : `<span class="km-muted">No store link on file</span>`;
+  const send = domain ? `<a href="/check?domain=${encodeURIComponent(domain)}&amp;format=html">Send agent</a>` : "";
+  const totalLine = total
+    ? `<p data-testid="goods-total">Delivered total ${esc(total)}</p>`
+    : `<p class="km-muted" data-testid="goods-total">${esc(totalNote || "No delivered total. Shipping or tax was not observed.")}</p>`;
+  return `<li class="km-result-row" data-testid="goods-card">
+    <p class="km-muted">No picture on file.</p>
+    <p><strong>${esc(name)}</strong>${domain ? ` <span class="km-tag-domain">${esc(domain)}</span>` : ""}</p>
+    <p>${price ? `Price ${esc(price)}` : "Price not observed"}${checked ? ` · seen ${esc(checked)}` : ""}</p>
+    <p>${ship ? `Shipping ${esc(ship)}${shipLabel ? ` (${esc(shipLabel)})` : ""}` : "Shipping not observed"} · ${tax ? `Tax ${esc(tax)}` : "Tax not observed"}</p>
+    ${totalLine}
+    <p>${esc(guestText)} · ${esc(pays.length ? pays.join(", ") : "Pay not observed")}</p>
+    ${it.agent_usable === false ? "<p>Not an option for an agent.</p>" : ""}
+    <p>${open}${send ? ` · ${send}` : ""}</p>
+  </li>`;
+}
+
+/** Person page for GET /landed. Same rows as the JSON. No picture until we store one. No delivered total unless price, shipping, and tax are all known. */
+export function renderLandedGoods(origin: string, shell: PageShell, view: LandedGoods): string {
+  if (!view.ok) {
+    const body = `<h1>Find a thing</h1>
+${goodsForm(view.q, view.zip)}
+<p class="km-lead" data-testid="goods-error">${esc(view.message)}</p>
+<p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>`;
+    return pageLayout({ title: "Find a thing", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/landed" }, shell);
+  }
+  const query = view.body.query && typeof view.body.query === "object" ? view.body.query as Record<string, unknown> : {};
+  const q = typeof query.q === "string" ? query.q : "";
+  const zip = typeof view.body.zip === "string" ? view.body.zip : "";
+  const items = Array.isArray(view.body.items) ? view.body.items as Record<string, unknown>[] : [];
+  const dataHref = `/landed?zip=${encodeURIComponent(zip)}&amp;q=${encodeURIComponent(q)}&amp;format=json`;
+  const body = `<h1>Find a thing</h1>
+${goodsForm(q, zip)}
+<p class="km-lead" data-testid="goods-count">${items.length} on file for ${esc(q || "this search")} at ZIP ${esc(zip)}. Order is not paid placement.</p>
+<ul class="km-results" data-testid="goods-list">${items.map(landedCard).join("") || `<li class="km-empty">Nothing on file for this search.</li>`}</ul>
+<p class="km-muted">A delivered total appears only when the price, the shipping, and the tax are all known. The date on a card is when we saw the price. Confirm on the store page. <a href="${dataHref}">Same search as data</a>.</p>
+<p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>`;
+  return pageLayout({
+    title: "Find a thing",
+    origin,
+    version: "—",
+    tsMin: 0,
+    tsMax: 0,
+    body,
+    path: "/landed",
+    description: "Goods plus a US ZIP. Price, shipping, and tax only when observed.",
+  }, shell);
 }
 
 export function renderAlternatives(origin: string, b: { from: string | null; categories: string[]; items: AltItem[]; filters: { pay: string | null; guest: boolean } }, shell: PageShell): string {
