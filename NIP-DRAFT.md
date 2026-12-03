@@ -621,7 +621,7 @@ kind-list + open-PR collision check re-run** (plus live relay usage). Nothing is
 
 ## Kind 30420: Stall card (person-posted)
 
-An addressable event a person publishes about a place they sell from (a table, a stall, a market stand). `d` is the author's own slug (1–64 chars of `[a-z0-9-]`, unique per author, so the primary key is pubkey + `d`); `content` is a JSON object with the card fields and nothing else. KlickyMart serves these on `/local` (HTML) and `/local.json`, and it holds no keys and no funds: the author signs, the site never sees an nsec. It is a separate object from the crawled site record (31420) and is not a trust tier.
+An addressable event a person publishes about a place they sell from (a table, a stall, a market stand). `d` is the author's own slug (1–64 chars of `[a-z0-9-]`, unique per author, so the primary key is pubkey + `d`); `content` is a JSON object with the card fields and nothing else; it may include `country` (ISO 3166-1 alpha-2) and, when that is `us`, an optional metro slug from a closed list. KlickyMart serves these on `/local` (HTML) and `/local.json`, and it holds no keys and no funds: the author signs, the site never sees an nsec. It is a separate object from the crawled site record (31420) and is not a trust tier.
 
 ## Kind 30421: Stall offer (person-posted)
 
