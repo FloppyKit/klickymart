@@ -76,7 +76,7 @@ describe("POST /local: signed kind 30420 only", () => {
   });
 
   it("rejects a wrong kind", async () => {
-    const ev = sign(30421, [["d", "tuesdays"]], JSON.stringify(FIELDS));
+    const ev = sign(30421, [["d", "tuesdays"]], JSON.stringify({ ...FIELDS, category: "toys" }));
     const r = await post("/local", { event: ev });
     expect(r.status).toBe(400);
     expect(String((r.body.error as { message: string }).message)).toMatch(/wrong kind/);
