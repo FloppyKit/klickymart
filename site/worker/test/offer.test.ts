@@ -26,7 +26,7 @@ const card = (sk = secp.utils.randomSecretKey(), over: Record<string, unknown> =
   sign(30420, [["d", d]], JSON.stringify({ ...STALL_FIELDS, ...over }), sk, created_at);
 
 // GO-KM-TAGS: a new kind 30421 must carry one category from the closed list, so every offer fixture here signs one.
-const OFFER_FIELDS = { name: "A dozen tamales", price: "$18 or 20k sats", category: "toys" };
+const OFFER_FIELDS = { name: "A dozen tamales", price: "$18 or 20k sats", category: "toys-games" };
 const offer = (sk: ReturnType<typeof secp.utils.randomSecretKey>, stallD: string, itemD: string, over: Record<string, unknown> = {}, created_at?: number, extraTags: string[][] = []) =>
   sign(30421, [["d", itemD], ["a", `30420:${pkOf(sk)}:${stallD}`, "wss://relay.example"], ...extraTags], JSON.stringify({ ...OFFER_FIELDS, ...over }), sk, created_at);
 
@@ -95,7 +95,7 @@ describe("POST /local/offer: signed kind 30421 only", () => {
     expect(r.body.ok).toBe(true);
     expect(r.body.status).toBe("stored");
     const posted = r.body.offer as Record<string, unknown>;
-    expect(posted).toEqual({ id: ev.id, pubkey: pk, d: "tamales", stall_d: d, name: "A dozen tamales", price: "$18 or 20k sats", note: "Tuesdays only", link: "https://example.org/rosa", created_at: ev.created_at, category: "toys", tags: [] });
+    expect(posted).toEqual({ id: ev.id, pubkey: pk, d: "tamales", stall_d: d, name: "A dozen tamales", price: "$18 or 20k sats", note: "Tuesdays only", link: "https://example.org/rosa", created_at: ev.created_at, category: "toys-games", tags: [] });
     for (const k of ["score", "rank", "tip", "paid", "host"]) expect(k in posted, k).toBe(false);
 
     const h = await page("/local");

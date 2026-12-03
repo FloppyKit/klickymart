@@ -16,7 +16,7 @@ const O = "https://example.com";
 // GO-KM-AREA: a new kind 30420 must carry a country, so every stall fixture here signs one.
 const STALL_FIELDS = { name: "Rosa's tamales", offer: "A dozen tamales, cash or Lightning", place: "Corner of 5th and Main", when: "Tuesdays 8-11am", pay: "rosa@getalby.com", country: "us" };
 // GO-KM-TAGS: a new kind 30421 must carry one category from the closed list.
-const OFFER_FIELDS = { name: "A dozen tamales", price: "$18 or 20k sats", category: "toys" };
+const OFFER_FIELDS = { name: "A dozen tamales", price: "$18 or 20k sats", category: "toys-games" };
 
 function sign(kind: number, tags: string[][], content: string, sk = secp.utils.randomSecretKey(), created_at = Math.floor(Date.now() / 1000)) {
   const pubkey = bytesToHex(secp.schnorr.getPublicKey(sk));
@@ -77,14 +77,24 @@ beforeEach(async () => {
 });
 
 describe("the closed category list", () => {
-  it("is exactly the 31 slugs in order, with other last", () => {
+  it("is the Craigslist for-sale slugs, then the services slugs", () => {
     expect(CATEGORIES.map(([slug]) => slug)).toEqual([
-      "antiques", "appliances", "baby", "beauty", "bikes", "books", "cars", "clothes", "collectibles", "computers",
-      "creative", "electronics", "events", "farm", "furniture", "games", "health", "household", "jewelry", "labor",
-      "lessons", "music", "pets", "phones", "photo", "repair", "sporting", "tickets", "tools", "toys", "other",
+      "antiques", "appliances", "arts-crafts", "atv-utv-sno", "auto-parts",
+      "aviation", "baby-kid", "barter", "beauty-hlth", "bike-parts",
+      "bikes", "boat-parts", "boats", "books", "business",
+      "cars-trucks", "cds-dvd-vhs", "cell-phones", "clothes-acc", "collectibles",
+      "computer-parts", "computers", "electronics", "farm-garden", "free",
+      "furniture", "garage-sale", "general", "heavy-equip", "household",
+      "jewelry", "materials", "motorcycle-parts", "motorcycles", "music-instr",
+      "photo-video", "rvs-camp", "sporting", "tickets", "tools",
+      "toys-games", "trailers", "video-gaming", "wanted", "wheels-tires",
+      "automotive", "beauty", "cell-mobile", "computer", "creative",
+      "cycle", "event", "financial", "health-well", "labor-move",
+      "legal", "lessons", "marine", "pet", "real-estate",
+      "skilled-trade", "sm-biz-ads", "travel-vac", "write-ed-tran"
     ]);
     // `A-Z` or `a-z` on the list, stored lowercase; nothing is trimmed.
-    expect(normalizeCategory("TOYS")).toBe("toys");
+    expect(normalizeCategory("TOYS-GAMES")).toBe("toys-games");
     expect(normalizeCategory(" toys")).toBeNull();
     expect(normalizeCategory("toys ")).toBeNull();
     expect(normalizeCategory("toy")).toBeNull();
@@ -107,7 +117,7 @@ describe("the closed category list", () => {
 });
 
 describe("POST /local/offer: one required category, optional tags", () => {
-  it("rejects a missing, null, empty, toy or records category as bad_category; toys and other are accepted and stored lowercase", async () => {
+  it("rejects a missing, null, empty, toy or records category as bad_category; toys-games and general are accepted and stored lowercase", async () => {
     const { sk, d } = await stall();
     for (const bad of [offer(sk, d, "no-key", {}, undefined, [], ["category"]), offer(sk, d, "null-key", { category: null }), offer(sk, d, "empty", { category: "" }), offer(sk, d, "toy", { category: "toy" }), offer(sk, d, "records", { category: "records" }), offer(sk, d, "trimmed", { category: " toys" }), offer(sk, d, "number", { category: 5 })]) {
       const r = await post("/local/offer", { event: bad });
@@ -115,13 +125,13 @@ describe("POST /local/offer: one required category, optional tags", () => {
       expect(code(r.body), bad.id).toBe("bad_category");
     }
     const t = Math.floor(Date.now() / 1000);
-    const toys = await offerPost(sk, d, "toys-item", { category: "TOYS" }, t - 60);
-    expect(toys.category).toBe("toys");
-    const other = await offerPost(sk, d, "other-item", { category: "Other" }, t);
-    expect(other.category).toBe("other");
+    const toys = await offerPost(sk, d, "toys-item", { category: "TOYS-GAMES" }, t - 60);
+    expect(toys.category).toBe("toys-games");
+    const other = await offerPost(sk, d, "other-item", { category: "General" }, t);
+    expect(other.category).toBe("general");
     const list = await items();
-    expect(list.map((i) => i.category)).toEqual(["other", "toys"]);
-    expect((await filterOf("/local/items.json?category=toys")).categoryMiss).toBe(false);
+    expect(list.map((i) => i.category)).toEqual(["general", "toys-games"]);
+    expect((await filterOf("/local/items.json?category=toys-games")).categoryMiss).toBe(false);
   });
 
   it("tags [Near-Mint, a, transformer, near-mint, over-32] store [near, mint, transformer] and the offer still posts", async () => {
@@ -159,7 +169,7 @@ describe("POST /local/offer: one required category, optional tags", () => {
 });
 
 describe("GET /local/items: the pile", () => {
-  it("an offer stored with no category still appears with no category param, and is hidden for category=toys", async () => {
+  it("an offer stored with no category still appears with no category param, and is hidden for category=toys-games", async () => {
     const { sk, pk, d } = await stall();
     const t = Math.floor(Date.now() / 1000);
     // An offer stored before this change: the signed content has no category key, the columns stay null.
@@ -171,7 +181,7 @@ describe("GET /local/items: the pile", () => {
     expect(all.map((i) => i.name)).toEqual(["New lamp", "Old table"]);
     expect(all[1]!.category).toBeNull();
     expect(all[1]!.tags).toEqual([]);
-    const filtered = await items("/local/items.json?category=toys");
+    const filtered = await items("/local/items.json?category=toys-games");
     expect(filtered.map((i) => i.name)).toEqual(["New lamp"]);
     const h = await page("/local/items?category=books");
     expect(h).toContain("No items in this pile.");
@@ -179,18 +189,18 @@ describe("GET /local/items: the pile", () => {
 
   it("category and every tag are ANDed: only the offer with that category and both tags returns", async () => {
     const { sk, d } = await stall();
-    await offerPost(sk, d, "both", { category: "toys", tags: ["transformer", "mint"] });
-    await offerPost(sk, d, "one-tag", { category: "toys", tags: ["transformer"] });
+    await offerPost(sk, d, "both", { category: "toys-games", tags: ["transformer", "mint"] });
+    await offerPost(sk, d, "one-tag", { category: "toys-games", tags: ["transformer"] });
     await offerPost(sk, d, "other-category", { category: "books", tags: ["transformer", "mint"] });
-    const r = await items("/local/items.json?category=toys&tag=transformer&tag=mint");
+    const r = await items("/local/items.json?category=toys-games&tag=transformer&tag=mint");
     expect(r.map((i) => i.d)).toEqual(["both"]);
     // Duplicates in the query are dropped.
-    expect((await items("/local/items.json?category=toys&tag=transformer&tag=transformer&tag=mint")).map((i) => i.d)).toEqual(["both"]);
+    expect((await items("/local/items.json?category=toys-games&tag=transformer&tag=transformer&tag=mint")).map((i) => i.d)).toEqual(["both"]);
   });
 
   it("category=toyz is 200 with items: [], filter.category null and categoryMiss true, and does not return the other offers", async () => {
     const { sk, d } = await stall();
-    await offerPost(sk, d, "lamp", { category: "toys" });
+    await offerPost(sk, d, "lamp", { category: "toys-games" });
     await offerPost(sk, d, "book", { category: "books" });
     const res = await SELF.fetch(`${O}/local/items.json?category=toyz`);
     expect(res.status).toBe(200);
@@ -201,7 +211,7 @@ describe("GET /local/items: the pile", () => {
     expect(f.categoryMiss).toBe(true);
     // An absent category is no clause, not a miss.
     expect((await filterOf("/local/items.json")).categoryMiss).toBe(false);
-    expect((await filterOf("/local/items.json?category=toys")).categoryMiss).toBe(false);
+    expect((await filterOf("/local/items.json?category=toys-games")).categoryMiss).toBe(false);
     const h = await page("/local/items?category=toyz");
     expect(h).toContain("No items in this pile.");
     expect(h).not.toContain("No items listed yet.");
@@ -218,7 +228,7 @@ describe("GET /local/items: the pile", () => {
     const f = await filterOf("/local/items.json?country=us&metro=kansas-city");
     expect(f).toMatchObject({ country: "us", metro: "kansas-city" });
     // An unknown country is no country pick: the other clauses still apply and the pile is not empty.
-    expect((await items("/local/items.json?country=zz&category=toys")).length).toBe(2);
+    expect((await items("/local/items.json?country=zz&category=toys-games")).length).toBe(2);
     // An unknown metro is no metro pick.
     expect((await items("/local/items.json?country=us&metro=olathe")).length).toBe(2);
   });
@@ -239,15 +249,15 @@ describe("GET /local/items: the pile", () => {
     const followedToys = await stall(undefined, "followed-toys", {}, t - 300);
     const followedBooks = await stall(undefined, "followed-books", {}, t - 290);
     const stranger = await stall(undefined, "stranger", {}, t - 280);
-    await offerPost(followedToys.sk, followedToys.d, "followed-toy", { category: "toys" }, t - 200);
+    await offerPost(followedToys.sk, followedToys.d, "followed-toy", { category: "toys-games" }, t - 200);
     await offerPost(followedBooks.sk, followedBooks.d, "followed-book", { category: "books" }, t - 100); // newer than the toy
-    await offerPost(stranger.sk, stranger.d, "stranger-toy", { category: "toys" }, t); // newest of all
+    await offerPost(stranger.sk, stranger.d, "stranger-toy", { category: "toys-games" }, t); // newest of all
     const viewer = secp.utils.randomSecretKey();
     const follows = sign(3, [["p", followedToys.pk], ["p", followedBooks.pk]], "", viewer, t);
     expect((await post("/local/follows", { event: follows })).status).toBe(200);
     const v = encodeURIComponent(pkOf(viewer));
     // The followed toy is ahead of a newer stranger toy; the followed author in another category is hidden.
-    const list = await items(`/local/items.json?category=toys&viewer=${v}`);
+    const list = await items(`/local/items.json?category=toys-games&viewer=${v}`);
     expect(list.map((i) => i.d)).toEqual(["followed-toy", "stranger-toy"]);
     // With no category the order is follows first, then newest, and no category reorders it.
     const all = await items(`/local/items.json?viewer=${v}`);
@@ -263,7 +273,7 @@ describe("GET /local/items: the pile", () => {
     const item = (await items())[0]!;
     expect(Object.keys(item).sort()).toEqual(["category", "created_at", "d", "id", "link", "name", "note", "price", "pubkey", "stall", "stall_d", "tags"]);
     expect(Object.keys(item.stall as Record<string, unknown>).sort()).toEqual(["country", "d", "link", "metro", "name", "offer", "pay", "place", "when"]);
-    expect(item.category).toBe("toys");
+    expect(item.category).toBe("toys-games");
     expect(item.tags).toEqual(["lamp"]);
     const nested = ((await json("/local.json")).items as Record<string, unknown>[])[0]!.offers as Record<string, unknown>[];
     expect(nested).toHaveLength(1);
@@ -278,7 +288,7 @@ describe("GET /local/items: the pile", () => {
 
   it("a thrown category query is retried once without the clause: the pile is not emptier and not just the match", async () => {
     const { sk, d } = await stall();
-    await offerPost(sk, d, "match", { category: "toys" });
+    await offerPost(sk, d, "match", { category: "toys-games" });
     await offerPost(sk, d, "other", { category: "books" });
     let thrown = false;
     const db = {
@@ -302,7 +312,7 @@ describe("GET /local/items: the pile", () => {
         };
       },
     } as unknown as D1Database;
-    const r = await listLocalItems(db, null, { category: "toys", tags: [], country: null, metro: null, categoryMiss: false });
+    const r = await listLocalItems(db, null, { category: "toys-games", tags: [], country: null, metro: null, categoryMiss: false });
     expect(thrown).toBe(true);
     // The retry without the clause returns both offers: a failed clause never becomes the only (or an empty) result.
     expect(r.items.map((i) => i.d).sort()).toEqual(["match", "other"]);
@@ -312,22 +322,22 @@ describe("GET /local/items: the pile", () => {
 describe("/local and /local/items pages", () => {
   it("keeps the wall sentence, links Items from /local, and the offer form carries category and tags", async () => {
     const { sk, d } = await stall();
-    await offerPost(sk, d, "shown-item", { category: "toys", tags: ["lamp"] });
+    await offerPost(sk, d, "shown-item", { category: "toys-games", tags: ["lamp"] });
     const h = await page("/local");
     expect(h).toContain("Agents can find these. A person has to show up to finish.");
     expect(h).toContain('data-testid="items-link"');
     expect(h).toContain('href="/local/items"');
     expect(h).toContain('name="category"');
     expect(h).toContain('name="tags"');
-    expect(h).toContain("<option value=\"toys\">Toys</option>");
+    expect(h).toContain("<option value=\"toys-games\">toys+games</option>");
     // On /local an offer shows its category label and its tags.
     expect(h).toContain('data-testid="offer-category"');
     expect(h).toContain('data-testid="offer-tags"');
-    expect(h).toContain("Toys");
+    expect(h).toContain("toys+games");
     expect(h).toContain("lamp");
   });
 
-  it("the items page has the filter, the 31 labels with other last, and a no-script area form", async () => {
+  it("the items page has the filter, the for-sale labels then the services labels, and a no-script area form", async () => {
     const h = await page("/local/items");
     expect(h).toContain('data-testid="item-filter"');
     expect(h).toContain('method="get"');
@@ -340,9 +350,9 @@ describe("/local and /local/items pages", () => {
     expect(h).toContain("Agents can find these. A person has to show up to finish.");
     expect(h).toContain("No items listed yet.");
     const labels = CATEGORIES.map(([, label]) => label);
-    expect(h.indexOf(">Antiques<")).toBeGreaterThan(-1);
-    expect(h.indexOf(">Antiques<")).toBeLessThan(h.indexOf(">Toys<"));
-    expect(h.indexOf(">Toys<")).toBeLessThan(h.indexOf(">Other<"));
+    expect(h.indexOf(">antiques<")).toBeGreaterThan(-1);
+    expect(h.indexOf(">antiques<")).toBeLessThan(h.indexOf(">toys+games<"));
+    expect(h.indexOf(">toys+games<")).toBeLessThan(h.indexOf(">write/ed/tran<"));
     for (const label of labels) expect(h, label).toContain(`>${label}<`);
     // No script is required for the filter.
     expect(h).not.toContain('data-testid="offer-form"');
@@ -350,10 +360,10 @@ describe("/local and /local/items pages", () => {
 
   it("marks the applied options and keeps the viewer on the form and on the All items link", async () => {
     const { sk, d } = await stall(undefined, "mark-card", { metro: "kansas-city" });
-    await offerPost(sk, d, "marked", { category: "toys", tags: ["lamp"], name: "Marked lamp" });
+    await offerPost(sk, d, "marked", { category: "toys-games", tags: ["lamp"], name: "Marked lamp" });
     const v = pkOf(secp.utils.randomSecretKey());
-    const h = await page(`/local/items?category=toys&tag=lamp&country=us&metro=kansas-city&viewer=${v}`);
-    expect(h).toContain('<option value="toys" selected>');
+    const h = await page(`/local/items?category=toys-games&tag=lamp&country=us&metro=kansas-city&viewer=${v}`);
+    expect(h).toContain('<option value="toys-games" selected>');
     expect(h).toContain('<option value="us" selected>');
     expect(h).toContain('<option value="kansas-city" selected>');
     expect(h).toContain(`name="viewer" value="${v}"`);
@@ -404,7 +414,7 @@ describe("relay, filters and /offers stay put", () => {
     const r = await ingestEvents(env.DB, [{ ev: stallEv as never, relay: "wss://relay.one.test" }, { ev: offerEv as never, relay: "wss://relay.one.test" }], ctx);
     expect(r.accepted).toBe(2);
     const row = await env.DB.prepare("SELECT category, tags FROM stall_offers WHERE id = ?").bind(offerEv.id).first<{ category: string | null; tags: string | null }>();
-    expect(row?.category).toBe("toys");
+    expect(row?.category).toBe("toys-games");
     expect(JSON.parse(String(row?.tags))).toEqual(["near", "mint"]);
     // A 30421 without a category fails the parser and is not stored.
     const bad = offer(sk, "relay-stall", "bad", {}, undefined, [], ["category"]);

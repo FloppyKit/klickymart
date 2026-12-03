@@ -1,47 +1,82 @@
 /**
  * GO-KM-TAGS: the one closed category list for person-posted offers (kind 30421) and the one tag split.
  *
- * The list below is a flat shelf list chosen for this cook, in the shape of Craigslist sections: it is not Craigslist's
- * list and it is not an Amazon or eBay tree. `other` is last on purpose. Nothing is added to or dropped from it, and it
- * is a constant here: it is never fetched at request time.
+ * The list is the Kansas City Craigslist for-sale names, then the services names that are not already on that list
+ * (2026-12-03). farm+garden and household are one shelf each. It is not an Amazon or eBay tree. Nothing is fetched
+ * at request time.
  *
  * A category and a tag are cheap to claim, so they are not trust, not a score and not a rank. They only hide rows on
  * `/local/items`; they never reorder them.
  */
 
-/** The 31 shelf slugs and their labels, in display order. `other` is last on purpose. */
+/** The Kansas City Craigslist for-sale names, then the services names that are not already in that list.
+ *  farm+garden and household are on both Craigslist columns and are one shelf each. A slug uses a hyphen
+ *  where the name has a space, a plus, or a slash. The label is the Craigslist wording. */
 export const CATEGORIES: ReadonlyArray<readonly [string, string]> = [
-  ["antiques", "Antiques"],
-  ["appliances", "Appliances"],
-  ["baby", "Baby"],
-  ["beauty", "Beauty"],
-  ["bikes", "Bikes"],
-  ["books", "Books"],
-  ["cars", "Cars"],
-  ["clothes", "Clothes"],
-  ["collectibles", "Collectibles"],
-  ["computers", "Computers"],
-  ["creative", "Creative"],
-  ["electronics", "Electronics"],
-  ["events", "Events"],
-  ["farm", "Farm"],
-  ["furniture", "Furniture"],
-  ["games", "Games"],
-  ["health", "Health"],
-  ["household", "Household"],
-  ["jewelry", "Jewelry"],
-  ["labor", "Labor"],
-  ["lessons", "Lessons"],
-  ["music", "Music"],
-  ["pets", "Pets"],
-  ["phones", "Phones"],
-  ["photo", "Photo"],
-  ["repair", "Repair"],
-  ["sporting", "Sporting"],
-  ["tickets", "Tickets"],
-  ["tools", "Tools"],
-  ["toys", "Toys"],
-  ["other", "Other"],
+  ["antiques", "antiques"],
+  ["appliances", "appliances"],
+  ["arts-crafts", "arts+crafts"],
+  ["atv-utv-sno", "atv/utv/sno"],
+  ["auto-parts", "auto parts"],
+  ["aviation", "aviation"],
+  ["baby-kid", "baby+kid"],
+  ["barter", "barter"],
+  ["beauty-hlth", "beauty+hlth"],
+  ["bike-parts", "bike parts"],
+  ["bikes", "bikes"],
+  ["boat-parts", "boat parts"],
+  ["boats", "boats"],
+  ["books", "books"],
+  ["business", "business"],
+  ["cars-trucks", "cars+trucks"],
+  ["cds-dvd-vhs", "cds/dvd/vhs"],
+  ["cell-phones", "cell phones"],
+  ["clothes-acc", "clothes+acc"],
+  ["collectibles", "collectibles"],
+  ["computer-parts", "computer parts"],
+  ["computers", "computers"],
+  ["electronics", "electronics"],
+  ["farm-garden", "farm+garden"],
+  ["free", "free"],
+  ["furniture", "furniture"],
+  ["garage-sale", "garage sale"],
+  ["general", "general"],
+  ["heavy-equip", "heavy equip"],
+  ["household", "household"],
+  ["jewelry", "jewelry"],
+  ["materials", "materials"],
+  ["motorcycle-parts", "motorcycle parts"],
+  ["motorcycles", "motorcycles"],
+  ["music-instr", "music instr"],
+  ["photo-video", "photo+video"],
+  ["rvs-camp", "rvs+camp"],
+  ["sporting", "sporting"],
+  ["tickets", "tickets"],
+  ["tools", "tools"],
+  ["toys-games", "toys+games"],
+  ["trailers", "trailers"],
+  ["video-gaming", "video gaming"],
+  ["wanted", "wanted"],
+  ["wheels-tires", "wheels+tires"],
+  ["automotive", "automotive"],
+  ["beauty", "beauty"],
+  ["cell-mobile", "cell/mobile"],
+  ["computer", "computer"],
+  ["creative", "creative"],
+  ["cycle", "cycle"],
+  ["event", "event"],
+  ["financial", "financial"],
+  ["health-well", "health/well"],
+  ["labor-move", "labor/move"],
+  ["legal", "legal"],
+  ["lessons", "lessons"],
+  ["marine", "marine"],
+  ["pet", "pet"],
+  ["real-estate", "real estate"],
+  ["skilled-trade", "skilled trade"],
+  ["sm-biz-ads", "sm biz ads"],
+  ["travel-vac", "travel/vac"],
+  ["write-ed-tran", "write/ed/tran"],
 ];
 
 const CATEGORY_SLUGS: ReadonlySet<string> = new Set(CATEGORIES.map(([slug]) => slug));
