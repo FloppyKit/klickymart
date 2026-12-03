@@ -3,6 +3,19 @@
   if (!f) return;
   var st = document.getElementById("km-stall-status");
   var noSigner = document.querySelector('[data-testid="stall-no-signer"]');
+  // GO-KM-AREA: a metro is only for the US. The select is enabled only while the country is us; changing the country
+  // away from us leaves the metro out of the signed content entirely. No key is generated here and there is no nsec.
+  var countryEl = f.querySelector('[name="country"]');
+  var metroEl = f.querySelector('[name="metro"]');
+  var country = function () { return countryEl ? String(countryEl.value).toLowerCase() : ""; };
+  var syncMetro = function () {
+    if (!metroEl) return;
+    var us = country() === "us";
+    metroEl.disabled = !us;
+    if (!us) metroEl.value = "";
+  };
+  if (countryEl) countryEl.addEventListener("change", syncMetro);
+  syncMetro();
   var signer = (typeof window !== "undefined" && window.nostr && typeof window.nostr.signEvent === "function") ? window.nostr : null;
   if (!signer) {
     if (noSigner) noSigner.hidden = false;
@@ -16,6 +29,9 @@
     var content = { name: val("name"), offer: val("offer"), place: val("place"), when: val("when"), pay: val("pay") };
     var link = val("link");
     if (link) content.link = link;
+    content.country = country();
+    var metro = country() === "us" ? val("metro").toLowerCase() : "";
+    if (metro) content.metro = metro;
     var ev = { kind: 30420, created_at: Math.floor(Date.now() / 1000), tags: [["d", val("d")]], content: JSON.stringify(content) };
     st.textContent = "Waiting for your signer…";
     Promise.resolve(signer.signEvent(ev)).then(function (signed) {

@@ -17,6 +17,7 @@ import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NIP_CRAWL_NAMESPACE }
 import { claimLine, CLAIM_FLOAT_TOKEN } from "../dns-claim";
 import type { StallCard } from "../stall";
 import type { StallOffer } from "../offer";
+import { COUNTRIES, METROS, countryName, isAreaFilterOn, metroLabel, type AreaPick } from "../areas";
 
 const ANW_LABELS: Record<string, string> = {
   "block-page": "Block page shown to the crawler",
@@ -59,7 +60,7 @@ function pageLayout(
 
 /** GO-KM-DOORS: the one wall line of the in-person shelf. Shared by the /local page and /local.json so the
  *  two shelves never drift: online shops stay the agent default, the local shelf is findable and finished by a person. */
-export const STALL_JS_SRI = "sha384-6ClBLfVEbHnvyQCg3sGiHxjEx2mqQS5l7pVxgeMYJZvhwjEAUyMx2ltFE7+XlhmL";
+export const STALL_JS_SRI = "sha384-fOT90rWop9OJhPH65OrzFNWxl7v/6pU0pO48y6zetNkHcZzLkqishTjY5VgWk9UQ";
 /** GO-KM-OFFER: the offer signer script is served with the same sha384/`crossorigin` discipline as the stall script.
  *  Recomputed from the file bytes whenever km-offer.js changes. */
 export const OFFER_JS_SRI = "sha384-qWb75EpzqgB3PNx4fFhASA0fQjyQMFYhFXMEMLnx8KCMkz5WoX3NwOfEMy1AUYiC";
@@ -868,7 +869,10 @@ const APP_RELAYS_HTML = APP_RELAYS.map((r) => `<code>${esc(r)}</code>`).join(", 
  *  Free to post and read; KlickyMart holds no keys and no funds, and there is no nsec field anywhere on this page.
  *  One block per card: the six fields and the author pubkey. No badge, no score, no stars, no tip, no review count,
  *  no host label, no paid label. The only order is the viewer's own follows first, then newest first. */
-export function renderLocal(origin: string, shell: PageShell, cards: StallCard[] = [], opts: { viewer?: string | null; followsLoaded?: boolean; offers?: Map<string, StallOffer[]> } = {}): string {
+export function renderLocal(origin: string, shell: PageShell, cards: StallCard[] = [], opts: { viewer?: string | null; followsLoaded?: boolean; offers?: Map<string, StallOffer[]>; filter?: AreaPick } = {}): string {
+  // GO-KM-AREA: the viewer's own pick, already normalized by the router. It only hides cards; it never reorders them.
+  const area: AreaPick = opts.filter ?? { country: null, metro: null };
+  const filterOn = isAreaFilterOn(area);
   const blocks = cards.map((c) => {
     const offers = opts.offers?.get(`${c.pubkey}|${c.d}`) ?? [];
     // GO-KM-OFFER: a card's own offers, newest first (the order the store uses), escaped. No list when there are none,
@@ -884,7 +888,9 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
   <h2 class="km-stall-name">${esc(c.name)}</h2>
   <p class="km-stall-offer">${esc(c.offer)}</p>
   <dl class="km-stall-fields">
-    <dt>Place</dt><dd>${esc(c.place)}</dd>
+    <dt>Place</dt><dd>${esc(c.place)}</dd>${c.country ? `
+    <dt>Country</dt><dd class="km-stall-country">${esc(countryName(c.country) ?? c.country)}</dd>` : ""}${c.metro ? `
+    <dt>Metro</dt><dd class="km-stall-metro">${esc(metroLabel(c.metro) ?? c.metro)}</dd>` : ""}
     <dt>When</dt><dd>${esc(c.when)}</dd>
     <dt>Pay</dt><dd>${esc(c.pay)}</dd>
     <dt>Link</dt><dd>${c.link ? `<a href="${esc(c.link)}" rel="nofollow noopener noreferrer">${esc(c.link)}</a>` : "\u2014"}</dd>
@@ -892,27 +898,46 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
   </dl>${offerList}
 </article>`;
   }).join("\n");
+  // The empty sentence names the area only when a filter is on: an unfiltered shelf keeps its own sentence.
   const shelf = cards.length
     ? `<h2 id="stalls">Stalls</h2>\n<div class="km-stall-list" data-testid="stall-list">\n${blocks}\n</div>`
-    : `<p class="km-local-empty" data-testid="local-empty">No stalls listed yet.</p>`;
+    : `<p class="km-local-empty" data-testid="local-empty">${filterOn ? "No stalls in this area." : "No stalls listed yet."}</p>`;
+  // GO-KM-AREA: a plain GET form. No script: the metro select is enabled only when the applied country is us, and the
+  // options that match the applied pick are marked. Every name is escaped.
+  const countryOptions = [`<option value="">All areas</option>`, ...COUNTRIES.map(([code, name]) =>
+    `<option value="${esc(code)}"${area.country === code ? " selected" : ""}>${esc(name)}</option>`)].join("");
+  const metroOptions = [`<option value="">All US metros</option>`, ...METROS.map(([slug, label]) =>
+    `<option value="${esc(slug)}"${area.metro === slug ? " selected" : ""}>${esc(label)}</option>`)].join("");
+  const allAreasHref = opts.viewer ? `/local?viewer=${encodeURIComponent(opts.viewer)}` : "/local";
+  const areaFilter = `<form class="km-area-filter" data-testid="area-filter" method="get" action="/local">
+    <p><label>Country <select name="country">${countryOptions}</select></label></p>
+    <p><label>Metro (US only) <select name="metro"${area.country === "us" ? "" : " disabled"}>${metroOptions}</select></label></p>${opts.viewer ? `
+    <input type="hidden" name="viewer" value="${esc(opts.viewer)}">` : ""}
+    <p><button type="submit">Show this area</button> <a href="${esc(allAreasHref)}">All areas</a></p>
+  </form>`;
+  const postCountryOptions = COUNTRIES.map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join("");
+  const postMetroOptions = METROS.map(([slug, label]) => `<option value="${esc(slug)}">${esc(label)}</option>`).join("");
   const followsNote = opts.viewer && !opts.followsLoaded
     ? `<p class="km-muted" data-testid="local-follows-none">Follows are not loaded for this key.</p>`
     : "";
   const body = `<h1>Meet in person.</h1>
 <section class="km-section km-local" data-testid="local-shelf">
   <p class="km-lead" data-testid="local-wall">${esc(LOCAL_WALL)}</p>
+  ${areaFilter}
   <p class="km-muted">Anyone may post and read this for free. KlickyMart holds no keys and no funds, and this page never asks for an nsec.</p>
   ${followsNote}
   ${shelf}
 </section>
 <section class="km-section km-stall-post" data-testid="stall-post">
   <h2 id="post">Post a stall</h2>
-  <p class="km-muted">Six fields, signed by your own key in your own signer. The card hosts no files. If this browser has no Nostr signer, sign a kind 30420 event elsewhere and POST it to <code>/local</code> as <code>{"event": &lt;signed kind 30420&gt;}</code>.</p>
+  <p class="km-muted">Six fields plus a country and, for the US, an optional metro, signed by your own key in your own signer. The card hosts no files. If this browser has no Nostr signer, sign a kind 30420 event elsewhere and POST it to <code>/local</code> as <code>{"event": &lt;signed kind 30420&gt;}</code>.</p>
   <form id="km-stall-form" data-testid="stall-form">
     <p><label>Slug (d) <input name="d" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
     <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
     <p><label>Offer <input name="offer" required maxlength="140" autocomplete="off"></label></p>
     <p><label>Place <input name="place" required maxlength="120" autocomplete="off"></label></p>
+    <p><label>Country <select name="country" required><option value="" selected disabled>Choose a country</option>${postCountryOptions}</select></label></p>
+    <p><label>Metro (US only, optional) <select name="metro" disabled><option value="">No metro</option>${postMetroOptions}</select></label></p>
     <p><label>When <input name="when" required maxlength="80" autocomplete="off"></label></p>
     <p><label>Pay <input name="pay" required maxlength="120" autocomplete="off"></label></p>
     <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
@@ -941,7 +966,9 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
   // The empty sentence is copy for an empty shelf: with at least one card the meta description does not repeat it.
   const description = cards.length
     ? "KlickyMart's in-person shelf: thin stall cards agents can find. A person has to show up to finish."
-    : "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls listed yet.";
+    : filterOn
+      ? "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls in this area."
+      : "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls listed yet.";
   return pageLayout({ title: "Meet in person", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local", description }, shell);
 }
 

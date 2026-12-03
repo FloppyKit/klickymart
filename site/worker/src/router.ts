@@ -73,6 +73,7 @@ import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-ki
 import { handleDnsClaim, claimStatus, claimLine, CLAIM_FLOAT_TOKEN } from "./dns-claim";
 import { handlePageClaim } from "./page-claim";
 import { listStallCards, stallItem, submitStall, submitStallFollows, STALL_LIMITS } from "./stall";
+import { areaPick } from "./areas";
 import { cardKey, offersForCards, submitOffer, OFFER_LIMITS } from "./offer";
 import { setQueueStatus } from "./submissions";
 import { computeTrustTiers, exportQueue, getSubmission, meetsMinTrust, parseSuggestionEvent, queuedStatus, submitStore, tierBadgeHtml, tierFields, TIERS, TRUST_RULES, type SubmitInput, type TrustInfo } from "./submissions";
@@ -1559,20 +1560,23 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/contribute") return new Response(renderContribute(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     // GO-KM-STALL: the in-person shelf. The only order is the viewer's own follows first (from their stored kind 3),
     // then newest first with the event id as tie-break; the page cap is not a rank. A viewer= URL is private.
-    if (path === "/local") {
+    if (path === "/local" || path === "/local.json") {
       const param = url.searchParams.get("viewer");
-      const { items, followsLoaded, viewer } = await listStallCards(env.DB, param);
+      // GO-KM-AREA: the area filter is the viewer's own pick on the page, never a guess from the network address. The
+      // two params are normalized exactly as a post is (case, then membership); an unknown value is no pick, and a bad
+      // filter is never a 400 and never an empty wall.
+      const filter = areaPick(url.searchParams.get("country"), url.searchParams.get("metro"));
+      const { items, followsLoaded, viewer } = await listStallCards(env.DB, param, filter);
       // GO-KM-OFFER: one bound-parameter query for the offers of exactly these cards. An offer does not reorder a card.
       const offers = await offersForCards(env.DB, items);
-      return new Response(renderLocal(origin, shell, items, { viewer, followsLoaded, offers }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": param !== null ? "private, no-store" : "public, max-age=60" } });
-    }
-    if (path === "/local.json") {
-      const param = url.searchParams.get("viewer");
-      const { items } = await listStallCards(env.DB, param);
-      const offers = await offersForCards(env.DB, items);
+      // A `viewer` still makes the page private; country and metro alone do not.
+      const cache = param !== null ? "private, no-store" : "public, max-age=60";
+      if (path === "/local") {
+        return new Response(renderLocal(origin, shell, items, { viewer, followsLoaded, offers, filter }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": cache } });
+      }
       const headers = apiHeaders(snap.version, 0);
-      if (param !== null) headers["Cache-Control"] = "private, no-store";
-      return Response.json({ ok: true, shelf: "local", items: items.map((c) => stallItem(c, offers.get(cardKey(c.pubkey, c.d)) ?? [])), wall: LOCAL_WALL }, { headers });
+      headers["Cache-Control"] = cache;
+      return Response.json({ ok: true, shelf: "local", items: items.map((c) => stallItem(c, offers.get(cardKey(c.pubkey, c.d)) ?? [])), wall: LOCAL_WALL, filter: { country: filter.country, metro: filter.metro } }, { headers });
     }
     if (path === "/docs/api") return new Response(renderDocsApi(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/nostr-tags") return new Response(renderDocsNostrTags(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
