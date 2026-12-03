@@ -75,6 +75,7 @@ import { handlePageClaim } from "./page-claim";
 import { listStallCards, stallItem, submitStall, submitStallFollows, STALL_LIMITS } from "./stall";
 import { areaPick } from "./areas";
 import { cardKey, offersForCards, submitOffer, OFFER_LIMITS } from "./offer";
+import { itemFilter, listLocalItems } from "./items";
 import { setQueueStatus } from "./submissions";
 import { computeTrustTiers, exportQueue, getSubmission, meetsMinTrust, parseSuggestionEvent, queuedStatus, submitStore, tierBadgeHtml, tierFields, TIERS, TRUST_RULES, type SubmitInput, type TrustInfo } from "./submissions";
 import {
@@ -83,7 +84,7 @@ import {
   renderMerchant,
   render404,
   renderAbout, renderTakedown,
-  renderLocal, LOCAL_WALL,
+  renderLocal, renderLocalItems, LOCAL_WALL,
   renderClaim,
   renderContribute,
   renderDocsApi,
@@ -1577,6 +1578,21 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const headers = apiHeaders(snap.version, 0);
       headers["Cache-Control"] = cache;
       return Response.json({ ok: true, shelf: "local", items: items.map((c) => stallItem(c, offers.get(cardKey(c.pubkey, c.d)) ?? [])), wall: LOCAL_WALL, filter: { country: filter.country, metro: filter.metro } }, { headers });
+    }
+    // GO-KM-TAGS: the person-posted offer pile. A category, repeatable tag, country and metro only hide rows: the order
+    // stays follows then newest, price is not a sort key, and there is no score. An unknown category is a miss that
+    // hides every row (200, empty), never the whole pile and never a 400. `viewer=` alone makes the page private.
+    if (path === "/local/items" || path === "/local/items.json") {
+      const param = url.searchParams.get("viewer");
+      const filter = itemFilter(url.searchParams);
+      const { items, followsLoaded, viewer } = await listLocalItems(env.DB, param, filter);
+      const cache = param !== null ? "private, no-store" : "public, max-age=60";
+      if (path === "/local/items") {
+        return new Response(renderLocalItems(origin, shell, items, { viewer, followsLoaded, filter }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": cache } });
+      }
+      const headers = apiHeaders(snap.version, 0);
+      headers["Cache-Control"] = cache;
+      return Response.json({ ok: true, shelf: "local-items", items, wall: LOCAL_WALL, filter }, { headers });
     }
     if (path === "/docs/api") return new Response(renderDocsApi(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/nostr-tags") return new Response(renderDocsNostrTags(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });

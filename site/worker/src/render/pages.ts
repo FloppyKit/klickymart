@@ -18,6 +18,8 @@ import { claimLine, CLAIM_FLOAT_TOKEN } from "../dns-claim";
 import type { StallCard } from "../stall";
 import type { StallOffer } from "../offer";
 import { COUNTRIES, METROS, countryName, isAreaFilterOn, metroLabel, type AreaPick } from "../areas";
+import { CATEGORIES, categoryLabel } from "../categories";
+import { isItemFilterOn, type ItemFilter, type LocalItem } from "../items";
 
 const ANW_LABELS: Record<string, string> = {
   "block-page": "Block page shown to the crawler",
@@ -63,7 +65,7 @@ function pageLayout(
 export const STALL_JS_SRI = "sha384-fOT90rWop9OJhPH65OrzFNWxl7v/6pU0pO48y6zetNkHcZzLkqishTjY5VgWk9UQ";
 /** GO-KM-OFFER: the offer signer script is served with the same sha384/`crossorigin` discipline as the stall script.
  *  Recomputed from the file bytes whenever km-offer.js changes. */
-export const OFFER_JS_SRI = "sha384-qWb75EpzqgB3PNx4fFhASA0fQjyQMFYhFXMEMLnx8KCMkz5WoX3NwOfEMy1AUYiC";
+export const OFFER_JS_SRI = "sha384-mwVG7AWcTXsqYfPi7AXovSG8xCwAfB6TOL55C5obTS5KGXaCW63XCoGIQaKEIWGb";
 export const LOCAL_WALL = "Agents can find these. A person has to show up to finish.";
 
 export function renderHome(snap: Snapshot, origin: string, q: string | null, items: IndexRow[], shell: PageShell): string {
@@ -880,7 +882,7 @@ export function renderLocal(origin: string, shell: PageShell, cards: StallCard[]
     const offerList = offers.length
       ? `\n  <div class="km-stall-offers" data-testid="stall-offers">
 ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
-      <p class="km-offer-line"><span class="km-offer-name">${esc(o.name)}</span> <span class="km-offer-price">${esc(o.price)}</span></p>${o.note ? `\n      <p class="km-offer-note">${esc(o.note)}</p>` : ""}${o.link ? `\n      <p class="km-offer-link"><a href="${esc(o.link)}" rel="nofollow noopener noreferrer">${esc(o.link)}</a></p>` : ""}
+      <p class="km-offer-line"><span class="km-offer-name">${esc(o.name)}</span> <span class="km-offer-price">${esc(o.price)}</span></p>${o.note ? `\n      <p class="km-offer-note">${esc(o.note)}</p>` : ""}${o.link ? `\n      <p class="km-offer-link"><a href="${esc(o.link)}" rel="nofollow noopener noreferrer">${esc(o.link)}</a></p>` : ""}${o.category ? `\n      <p class="km-offer-category" data-testid="offer-category">${esc(categoryLabel(o.category) ?? o.category)}</p>` : ""}${o.tags.length ? `\n      <p class="km-offer-tags" data-testid="offer-tags">${o.tags.map((t) => `<span class="km-offer-tag">${esc(t)}</span>`).join(" ")}</p>` : ""}
     </div>`).join("\n")}
   </div>`
       : "";
@@ -915,14 +917,19 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
     <input type="hidden" name="viewer" value="${esc(opts.viewer)}">` : ""}
     <p><button type="submit">Show this area</button> <a href="${esc(allAreasHref)}">All areas</a></p>
   </form>`;
+  const postCategoryOptions = CATEGORIES.map(([slug, label]) => `<option value="${esc(slug)}">${esc(label)}</option>`).join("");
   const postCountryOptions = COUNTRIES.map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join("");
   const postMetroOptions = METROS.map(([slug, label]) => `<option value="${esc(slug)}">${esc(label)}</option>`).join("");
   const followsNote = opts.viewer && !opts.followsLoaded
     ? `<p class="km-muted" data-testid="local-follows-none">Follows are not loaded for this key.</p>`
     : "";
+  // GO-KM-TAGS: the way to the offer pile. A `viewer` stays on the link so the same follows order carries over.
+  const itemsHref = opts.viewer ? `/local/items?viewer=${encodeURIComponent(opts.viewer)}` : "/local/items";
+  const itemsLink = `<p class="km-door-links"><a href="${esc(itemsHref)}" data-testid="items-link">Items</a></p>`;
   const body = `<h1>Meet in person.</h1>
 <section class="km-section km-local" data-testid="local-shelf">
   <p class="km-lead" data-testid="local-wall">${esc(LOCAL_WALL)}</p>
+  ${itemsLink}
   ${areaFilter}
   <p class="km-muted">Anyone may post and read this for free. KlickyMart holds no keys and no funds, and this page never asks for an nsec.</p>
   ${followsNote}
@@ -948,11 +955,13 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
 </section>
 <section class="km-section km-offer-post" data-testid="offer-post">
   <h2 id="offer">Offer an item on your stall</h2>
-  <p class="km-muted">Anyone may post an offer for free, but only on a stall card they already posted, signed by the same key. Price is text: it is stored and shown exactly as written, and it does not rank anything. The page hosts no files. If this browser has no Nostr signer, sign a kind 30421 event elsewhere and POST it to <code>/local/offer</code> as <code>{"event": &lt;signed kind 30421&gt;}</code>.</p>
+  <p class="km-muted">Anyone may post an offer for free, but only on a stall card they already posted, signed by the same key. Every offer carries one category from the closed shelf list and may carry extra tags: both only help someone filter the item pile, and neither ranks anything. Price is text: it is stored and shown exactly as written, and it does not rank anything. The page hosts no files. If this browser has no Nostr signer, sign a kind 30421 event elsewhere and POST it to <code>/local/offer</code> as <code>{"event": &lt;signed kind 30421&gt;}</code>.</p>
   <form id="km-offer-form" data-testid="offer-form">
     <p><label>Stall slug (d) <input name="stall" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
     <p><label>Item slug (d) <input name="item" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
     <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
+    <p><label>Category <select name="category" required><option value="" selected disabled>Choose a category</option>${postCategoryOptions}</select></label></p>
+    <p><label>Tags (optional, words) <input name="tags" autocomplete="off"></label></p>
     <p><label>Price (text) <input name="price" required maxlength="32" autocomplete="off"></label></p>
     <p><label>Note (optional) <input name="note" maxlength="140" autocomplete="off"></label></p>
     <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
@@ -970,6 +979,60 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
       ? "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls in this area."
       : "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls listed yet.";
   return pageLayout({ title: "Meet in person", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local", description }, shell);
+}
+
+/** GO-KM-TAGS: the offer pile at /local/items. One row per stored offer, with its category and tags and the stall it sits
+ *  on. The category select and the tag input only hide rows: the order stays follows then newest, it is not a score, and
+ *  price is not a sort key. A plain GET form, no script: the metro select is enabled only when the applied country is
+ *  `us`, and every name is escaped. */
+export function renderLocalItems(origin: string, shell: PageShell, items: LocalItem[] = [], opts: { viewer?: string | null; followsLoaded?: boolean; filter?: ItemFilter } = {}): string {
+  const filter: ItemFilter = opts.filter ?? { category: null, tags: [], country: null, metro: null, categoryMiss: false };
+  const filterOn = isItemFilterOn(filter);
+  const blocks = items.map((i) => {
+    const category = i.category ? categoryLabel(i.category) ?? i.category : null;
+    return `<article class="km-stall-card" data-testid="item">
+  <p class="km-offer-line"><span class="km-offer-name">${esc(i.name)}</span> <span class="km-offer-price">${esc(i.price)}</span></p>${i.note ? `\n  <p class="km-offer-note">${esc(i.note)}</p>` : ""}${i.link ? `\n  <p class="km-offer-link"><a href="${esc(i.link)}" rel="nofollow noopener noreferrer">${esc(i.link)}</a></p>` : ""}
+  <dl class="km-stall-fields">${category ? `\n    <dt>Category</dt><dd class="km-item-category" data-testid="item-category">${esc(category)}</dd>` : ""}${i.tags.length ? `\n    <dt>Tags</dt><dd class="km-item-tags" data-testid="item-tags">${i.tags.map((t) => `<span class="km-offer-tag">${esc(t)}</span>`).join(" ")}</dd>` : ""}
+    <dt>Stall</dt><dd class="km-item-stall" data-testid="item-stall">${esc(i.stall.name)} \u2014 ${esc(i.stall.place)} \u2014 pay: ${esc(i.stall.pay)}</dd>
+  </dl>
+</article>`;
+  }).join("\n");
+  // An unfiltered pile keeps its own sentence; a filter that matches nothing (including a category miss) says the other.
+  const pile = items.length
+    ? `<h2 id="items">Items</h2>\n<div class="km-stall-list" data-testid="item-list">\n${blocks}\n</div>`
+    : `<p class="km-local-empty" data-testid="items-empty">${filterOn ? "No items in this pile." : "No items listed yet."}</p>`;
+  const categoryOptions = [`<option value="">All categories</option>`, ...CATEGORIES.map(([slug, label]) =>
+    `<option value="${esc(slug)}"${filter.category === slug ? " selected" : ""}>${esc(label)}</option>`)].join("");
+  const countryOptions = [`<option value="">All areas</option>`, ...COUNTRIES.map(([code, name]) =>
+    `<option value="${esc(code)}"${filter.country === code ? " selected" : ""}>${esc(name)}</option>`)].join("");
+  const metroOptions = [`<option value="">All US metros</option>`, ...METROS.map(([slug, label]) =>
+    `<option value="${esc(slug)}"${filter.metro === slug ? " selected" : ""}>${esc(label)}</option>`)].join("");
+  const allItemsHref = opts.viewer ? `/local/items?viewer=${encodeURIComponent(opts.viewer)}` : "/local/items";
+  const itemFilter = `<form class="km-area-filter" data-testid="item-filter" method="get" action="/local/items">
+    <p><label>Category <select name="category">${categoryOptions}</select></label></p>
+    <p><label>Tags (every one has to match) <input name="tag" value="${esc(filter.tags.join(" "))}" autocomplete="off"></label></p>
+    <p><label>Country <select name="country">${countryOptions}</select></label></p>
+    <p><label>Metro (US only) <select name="metro"${filter.country === "us" ? "" : " disabled"}>${metroOptions}</select></label></p>${opts.viewer ? `
+    <input type="hidden" name="viewer" value="${esc(opts.viewer)}">` : ""}
+    <p><button type="submit">Show these items</button> <a href="${esc(allItemsHref)}">All items</a></p>
+  </form>`;
+  const followsNote = opts.viewer && !opts.followsLoaded
+    ? `<p class="km-muted" data-testid="local-follows-none">Follows are not loaded for this key.</p>`
+    : "";
+  const body = `<h1>Items.</h1>
+<section class="km-section km-local" data-testid="items-shelf">
+  <p class="km-lead" data-testid="items-wall">${esc(LOCAL_WALL)}</p>
+  ${itemFilter}
+  <p class="km-muted">A category and a tag only hide rows: they do not reorder the pile and they are not a score. Anyone may post and read this for free.</p>
+  ${followsNote}
+  ${pile}
+</section>`;
+  const description = items.length
+    ? "KlickyMart's person-posted items: one category and any tags, hiding rows only."
+    : filterOn
+      ? "KlickyMart's person-posted items: one category and any tags, hiding rows only. No items in this pile."
+      : "KlickyMart's person-posted items: one category and any tags, hiding rows only. No items listed yet.";
+  return pageLayout({ title: "Items", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local/items", description }, shell);
 }
 
 export function renderTakedown(origin: string, shell: PageShell): string {

@@ -637,6 +637,7 @@ An addressable event a person publishes to offer one item on their **own** kind 
 - `d` (required, exactly one): the item slug, 1–64 chars of `[a-z0-9-]`, unique per author. Same key + same `d`: a higher `created_at` replaces (it may also move to another of the author's own cards), an equal `created_at` keeps the stored event, a lower one does not replace.
 - `a` (required, exactly one): `30420:<author-pubkey>:<stall-d>`. The pubkey in this tag MUST be the signer's own: an offer on someone else's stall is refused. The referenced `30420` must already be known to the indexer. A third value (relay hint) MAY be present and is ignored.
 - `content` is a JSON object and nothing else: `name` (required), `price` (required, **text**: it is stored and shown as written and is never parsed, converted or sorted by), optional `note` (one line) and optional `link` (http/https). No other keys, no files, no images, no uploads, no HTML.
+- A kind 30421 offer's content may include one category slug from a closed list and optional tags.
 - An offer is **not** a ranking signal: it does not rank or move a card or a shop, and there is no score, tip weight or host badge on it. Indexers MAY cap how many item slugs one card stores.
 
 This number is not published: KlickyMart's constant `NOSTR_KIND_OFFER` is used only for the event above. The crawler's product-offer shape (`d` = `<domain>:<gtin|sku|url-hash>`, `r`/`a` tags, price amount and currency, stock and condition labels) is a **separate unsigned draft**, is not this event, and is not served.
