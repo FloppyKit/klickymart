@@ -19,7 +19,8 @@ function sign(kind: number, tags: string[][], content: string, sk = secp.utils.r
   return { ...ev, id, sig: bytesToHex(secp.schnorr.sign(hexToBytes(id), sk)) };
 }
 
-const FIELDS = { name: "Rosa's tamales", offer: "A dozen tamales, cash or Lightning", place: "Corner of 5th and Main", when: "Tuesdays 8-11am", pay: "rosa@getalby.com" };
+// GO-KM-AREA: a new kind 30420 must carry a country, so every fixture here signs one.
+const FIELDS = { name: "Rosa's tamales", offer: "A dozen tamales, cash or Lightning", place: "Corner of 5th and Main", when: "Tuesdays 8-11am", pay: "rosa@getalby.com", country: "us" };
 const card = (sk = secp.utils.randomSecretKey(), over: Record<string, unknown> = {}, d = "tuesdays", created_at?: number) =>
   sign(30420, [["d", d]], JSON.stringify({ ...FIELDS, ...over }), sk, created_at);
 
@@ -48,7 +49,7 @@ describe("/local with an empty database", () => {
     expect(h).toContain("No stalls listed yet.");
     expect(h).not.toContain('data-testid="stall-card"');
     const j = await json("/local.json");
-    expect(j).toEqual({ ok: true, shelf: "local", items: [], wall: WALL });
+    expect(j).toEqual({ ok: true, shelf: "local", items: [], wall: WALL, filter: { country: null, metro: null } });
   });
 
   it("the post form takes six fields and never asks for an nsec", async () => {
@@ -103,7 +104,7 @@ describe("POST /local: signed kind 30420 only", () => {
     const items = j.items as Record<string, unknown>[];
     expect(items).toHaveLength(1);
     // GO-KM-OFFER: every item gains `offers`, [] when the card has none (this card has no offer on it).
-    expect(items[0]).toEqual({ id: ev.id, pubkey: ev.pubkey, d: "tuesdays", ...FIELDS, link: null, created_at: ev.created_at, offers: [] });
+    expect(items[0]).toEqual({ id: ev.id, pubkey: ev.pubkey, d: "tuesdays", ...FIELDS, link: null, created_at: ev.created_at, offers: [], country: "us", metro: null });
     expect("score" in items[0]!).toBe(false);
     expect("rank" in items[0]!).toBe(false);
   });

@@ -10,7 +10,8 @@ import { buildFilters, ingestEvents, validateRelayEvent, type IngestCtx } from "
 import { OFFER_LIMITS } from "../src/offer";
 
 const O = "https://example.com";
-const STALL_FIELDS = { name: "Rosa's tamales", offer: "A dozen tamales, cash or Lightning", place: "Corner of 5th and Main", when: "Tuesdays 8-11am", pay: "rosa@getalby.com" };
+// GO-KM-AREA: a new kind 30420 must carry a country, so every stall fixture here signs one.
+const STALL_FIELDS = { name: "Rosa's tamales", offer: "A dozen tamales, cash or Lightning", place: "Corner of 5th and Main", when: "Tuesdays 8-11am", pay: "rosa@getalby.com", country: "us" };
 
 // Locally generated throwaway keys only; nothing here is published anywhere.
 function sign(kind: number, tags: string[][], content: string, sk = secp.utils.randomSecretKey(), created_at = Math.floor(Date.now() / 1000)) {

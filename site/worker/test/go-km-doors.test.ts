@@ -108,7 +108,7 @@ describe("/local: the in-person shelf", () => {
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("application/json");
     const j = await r.json<{ ok: boolean; shelf: string; items: unknown[]; wall: string }>();
-    expect(j).toEqual({ ok: true, shelf: "local", items: [], wall: "Agents can find these. A person has to show up to finish." });
+    expect(j).toEqual({ ok: true, shelf: "local", items: [], wall: "Agents can find these. A person has to show up to finish.", filter: { country: null, metro: null } });
   });
 
   it("appears in /openapi.json", async () => {
