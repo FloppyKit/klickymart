@@ -2,16 +2,17 @@
  * GO-KM-TAGS: the one closed category list for person-posted offers (kind 30421) and the one tag split.
  *
  * The list is the Kansas City Craigslist for-sale names, then the services names that are not already on that list
- * (2026-12-03). farm+garden and household are one shelf each. It is not an Amazon or eBay tree. Nothing is fetched
- * at request time.
+ * (2026-12-03). farm+garden and household are one shelf each. other is last: the leftover shelf for a good or a
+ * service that matches none of those names. It is not an Amazon or eBay tree. Nothing is fetched at request time.
  *
  * A category and a tag are cheap to claim, so they are not trust, not a score and not a rank. They only hide rows on
  * `/local/items`; they never reorder them.
  */
 
 /** The Kansas City Craigslist for-sale names, then the services names that are not already in that list.
- *  farm+garden and household are on both Craigslist columns and are one shelf each. A slug uses a hyphen
- *  where the name has a space, a plus, or a slash. The label is the Craigslist wording. */
+ *  farm+garden and household are on both Craigslist columns and are one shelf each. other is last and is not a
+ *  Craigslist name. A slug uses a hyphen where the name has a space, a plus, or a slash. The label is the
+ *  Craigslist wording, except other, whose label is other. */
 export const CATEGORIES: ReadonlyArray<readonly [string, string]> = [
   ["antiques", "antiques"],
   ["appliances", "appliances"],
@@ -77,6 +78,7 @@ export const CATEGORIES: ReadonlyArray<readonly [string, string]> = [
   ["sm-biz-ads", "sm biz ads"],
   ["travel-vac", "travel/vac"],
   ["write-ed-tran", "write/ed/tran"],
+  ["other", "other"],
 ];
 
 const CATEGORY_SLUGS: ReadonlySet<string> = new Set(CATEGORIES.map(([slug]) => slug));

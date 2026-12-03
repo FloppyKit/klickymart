@@ -77,7 +77,7 @@ beforeEach(async () => {
 });
 
 describe("the closed category list", () => {
-  it("is the Craigslist for-sale slugs, then the services slugs", () => {
+  it("is the Craigslist for-sale slugs, then the services slugs, then other", () => {
     expect(CATEGORIES.map(([slug]) => slug)).toEqual([
       "antiques", "appliances", "arts-crafts", "atv-utv-sno", "auto-parts",
       "aviation", "baby-kid", "barter", "beauty-hlth", "bike-parts",
@@ -91,7 +91,7 @@ describe("the closed category list", () => {
       "automotive", "beauty", "cell-mobile", "computer", "creative",
       "cycle", "event", "financial", "health-well", "labor-move",
       "legal", "lessons", "marine", "pet", "real-estate",
-      "skilled-trade", "sm-biz-ads", "travel-vac", "write-ed-tran"
+      "skilled-trade", "sm-biz-ads", "travel-vac", "write-ed-tran", "other"
     ]);
     // `A-Z` or `a-z` on the list, stored lowercase; nothing is trimmed.
     expect(normalizeCategory("TOYS-GAMES")).toBe("toys-games");
@@ -99,6 +99,7 @@ describe("the closed category list", () => {
     expect(normalizeCategory("toys ")).toBeNull();
     expect(normalizeCategory("toy")).toBeNull();
     expect(normalizeCategory("records")).toBeNull();
+    expect(normalizeCategory("Other")).toBe("other");
     expect(normalizeCategory("")).toBeNull();
     expect(normalizeCategory(null)).toBeNull();
     expect(normalizeCategory(5)).toBeNull();
@@ -127,10 +128,12 @@ describe("POST /local/offer: one required category, optional tags", () => {
     const t = Math.floor(Date.now() / 1000);
     const toys = await offerPost(sk, d, "toys-item", { category: "TOYS-GAMES" }, t - 60);
     expect(toys.category).toBe("toys-games");
-    const other = await offerPost(sk, d, "other-item", { category: "General" }, t);
-    expect(other.category).toBe("general");
+    const general = await offerPost(sk, d, "other-item", { category: "General" }, t);
+    expect(general.category).toBe("general");
+    const leftover = await offerPost(sk, d, "leftover", { category: "Other" }, t - 120);
+    expect(leftover.category).toBe("other");
     const list = await items();
-    expect(list.map((i) => i.category)).toEqual(["general", "toys-games"]);
+    expect(list.map((i) => i.category)).toEqual(["general", "toys-games", "other"]);
     expect((await filterOf("/local/items.json?category=toys-games")).categoryMiss).toBe(false);
   });
 
@@ -337,7 +340,7 @@ describe("/local and /local/items pages", () => {
     expect(h).toContain("lamp");
   });
 
-  it("the items page has the filter, the for-sale labels then the services labels, and a no-script area form", async () => {
+  it("the items page has the filter, the for-sale labels, the services labels, then other, and a no-script area form", async () => {
     const h = await page("/local/items");
     expect(h).toContain('data-testid="item-filter"');
     expect(h).toContain('method="get"');
@@ -353,6 +356,7 @@ describe("/local and /local/items pages", () => {
     expect(h.indexOf(">antiques<")).toBeGreaterThan(-1);
     expect(h.indexOf(">antiques<")).toBeLessThan(h.indexOf(">toys+games<"));
     expect(h.indexOf(">toys+games<")).toBeLessThan(h.indexOf(">write/ed/tran<"));
+    expect(h.indexOf(">write/ed/tran<")).toBeLessThan(h.indexOf(">other<"));
     for (const label of labels) expect(h, label).toContain(`>${label}<`);
     // No script is required for the filter.
     expect(h).not.toContain('data-testid="offer-form"');
