@@ -2,12 +2,12 @@
 
 KlickyMart is a public, signed map of online stores for software agents: whether an agent can reach a store, how checkout works, and which payment methods the store accepts, with attention to Bitcoin and privacy-respecting Bitcoin options. Records are published as Nostr events (see `NIP-DRAFT.md`). A FloppyKit project.
 
-Status: draft. No crawl data is published in this repository yet.
+Status: live map at [klickymart.com](https://klickymart.com). This repository holds the crawler, the site Worker, and the NIP draft. Published records are served by the API (CC0). They are not committed here as a dump.
 
 ## Contents
 - `NIP-DRAFT.md`: draft event kinds for the directory and payment handshakes.
 - `CRAWL-RUBRIC.md`: record schema and grading rules (v0.3 draft changes at the end).
-- `CASCADE.md`: build plan.
+- `CASCADE.md`: public build plan.
 - `crawler/`: Playwright crawler (`crawl.py`), deterministic payment extractor (`extract.py`), terms-of-service checker (`tos.py`), signing helpers, tests.
 - `crawler/KNOWN-LIMITATIONS.md`: known limitations.
 - `site/bot/index.html`: the crawler info and opt-out page, served at https://klickymart.com/bot.
