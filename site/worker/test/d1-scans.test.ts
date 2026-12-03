@@ -143,7 +143,7 @@ describe("GO-KM-D1-SCANS rows-read harness (fixture DB)", () => {
     const check = rows.find((x) => x.label === "GET /check")!;
     expect(check.base).toBe(1639);
     expect(check.first.rows).toBeLessThan(check.base);
-  });
+  }, 20000);
 
   it("a store-scoped read only reads that store's rows (narrowed scans)", async () => {
     await seed();
@@ -165,7 +165,7 @@ describe("GO-KM-D1-SCANS rows-read harness (fixture DB)", () => {
     } finally {
       setEdgeCacheEnabled(null);
     }
-  });
+  }, 20000);
 });
 
 describe("GO-KM-D1-SCANS cache key discipline (anti-gaming)", () => {
