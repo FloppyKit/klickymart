@@ -1053,11 +1053,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const r = await landedCall((k) => url.searchParams.get(k));
     if (!r.ok) {
       if (!wantsHtml) return err400(r.param, r.message);
-      return new Response(renderLandedGoods(origin, shell, { ok: false, param: r.param, message: r.message, q: url.searchParams.get("q") ?? "", zip: url.searchParams.get("zip") ?? "" }), { status: 400, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(renderLandedGoods(origin, shell, { ok: false, param: r.param, message: r.message, q: url.searchParams.get("q") ?? "", zip: url.searchParams.get("zip") ?? "" }, { version: snap.version, tsMin: snap.meta.ts_min, tsMax: snap.meta.ts_max }), { status: 400, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
     }
     await attachObserved(r.body as Record<string, unknown>);
     const body = { ...licenseMetaBlock(), ...r.body };
-    if (wantsHtml) return new Response(renderLandedGoods(origin, shell, { ok: true, body }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": url.searchParams.get("live") === "1" ? "no-store" : "public, max-age=60" } });
+    if (wantsHtml) return new Response(renderLandedGoods(origin, shell, { ok: true, body }, { version: snap.version, tsMin: snap.meta.ts_min, tsMax: snap.meta.ts_max }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": url.searchParams.get("live") === "1" ? "no-store" : "public, max-age=60" } });
     return Response.json(body, { headers: { ...apiHeaders(snap.version, 0), ...(url.searchParams.get("live") === "1" ? { "Cache-Control": "no-store" } : {}) } });
   }
 

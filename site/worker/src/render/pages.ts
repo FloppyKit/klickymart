@@ -697,6 +697,12 @@ function money(n: unknown, currency: unknown): string | null {
   return cur === "USD" ? `$${n.toFixed(2)}` : `${n.toFixed(2)} ${cur}`;
 }
 
+/** The day we saw the price, when the stamp starts with one. Otherwise the stamp as stored. */
+function seenDay(checked: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(checked);
+  return m?.[1] ?? checked;
+}
+
 type LandedGoods =
   | { ok: false; param: string; message: string; q: string; zip: string }
   | { ok: true; body: Record<string, unknown> };
@@ -729,49 +735,69 @@ function landedCard(it: Record<string, unknown>): string {
   const pays = store && Array.isArray(store.pay) ? uniquePayLabels(store.pay.filter((p): p is string => typeof p === "string")) : [];
   const url = typeof it.url === "string" && /^https?:\/\//.test(it.url) ? it.url : "";
   const checked = typeof it.checked_at === "string" ? it.checked_at : "";
-  const open = url ? `<a href="${esc(url)}" rel="noopener">Open store</a>` : `<span class="km-muted">No store link on file</span>`;
-  const send = domain ? `<a href="/check?domain=${encodeURIComponent(domain)}&amp;format=html">Send agent</a>` : "";
-  const totalLine = total
-    ? `<p data-testid="goods-total">Delivered total ${esc(total)}</p>`
-    : `<p class="km-muted" data-testid="goods-total">${esc(totalNote || "No delivered total. Shipping or tax was not observed.")}</p>`;
-  return `<li class="km-result-row" data-testid="goods-card">
-    <p class="km-muted">No picture on file.</p>
-    <p><strong>${esc(name)}</strong>${domain ? ` <span class="km-tag-domain">${esc(domain)}</span>` : ""}</p>
-    <p>${price ? `Price ${esc(price)}` : "Price not observed"}${checked ? ` · seen ${esc(checked)}` : ""}</p>
-    <p>${ship ? `Shipping ${esc(ship)}${shipLabel ? ` (${esc(shipLabel)})` : ""}` : "Shipping not observed"} · ${tax ? `Tax ${esc(tax)}` : "Tax not observed"}</p>
-    ${totalLine}
-    <p>${esc(guestText)} · ${esc(pays.length ? pays.join(", ") : "Pay not observed")}</p>
-    ${it.agent_usable === false ? "<p>Not an option for an agent.</p>" : ""}
-    <p>${open}${send ? ` · ${send}` : ""}</p>
+  const open = url
+    ? `<a class="km-btn" data-testid="goods-open" href="${esc(url)}" rel="noopener">Open store</a>`
+    : `<span class="km-muted">No store link on file</span>`;
+  const send = domain
+    ? `<a class="km-btn km-btn-ghost" data-testid="goods-send" href="/check?domain=${encodeURIComponent(domain)}&amp;format=html">Send agent</a>`
+    : "";
+  const totalText = total ? total : (totalNote || "No delivered total. Shipping or tax was not observed.");
+  const payHtml = pays.length
+    ? pays.map((p) => `<span class="km-pay-chip">${esc(p)}</span>`).join(" ")
+    : "Pay not observed";
+  const shipText = ship ? `${ship}${shipLabel ? ` (${shipLabel})` : ""}` : "Shipping not observed";
+  return `<li class="km-goods-card" data-testid="goods-card">
+    <div class="km-goods-pic" data-testid="goods-pic">No picture on file.</div>
+    <div class="km-goods-body">
+      <p class="km-goods-name"><strong>${esc(name)}</strong></p>
+      ${domain ? `<p class="km-goods-domain">${esc(domain)}</p>` : ""}
+      <p class="km-goods-price" data-testid="goods-price">${price ? esc(price) : "Price not observed"}</p>
+      ${checked ? `<p class="km-goods-seen">seen ${esc(seenDay(checked))}</p>` : ""}
+      <dl class="km-goods-facts">
+        <div><dt>Shipping</dt><dd>${esc(shipText)}</dd></div>
+        <div><dt>Tax</dt><dd>${tax ? esc(tax) : "Tax not observed"}</dd></div>
+        <div><dt>Delivered total</dt><dd data-testid="goods-total">${esc(totalText)}</dd></div>
+        <div><dt>Checkout</dt><dd>${esc(guestText)}</dd></div>
+        <div><dt>Pay</dt><dd>${payHtml}</dd></div>
+      </dl>
+      ${it.agent_usable === false ? `<p class="km-goods-block">Not an option for an agent.</p>` : ""}
+      <p class="km-goods-actions">${open}${send ? ` ${send}` : ""}</p>
+    </div>
   </li>`;
 }
 
 /** Person page for GET /landed. Same rows as the JSON. No picture until we store one. No delivered total unless price, shipping, and tax are all known. */
-export function renderLandedGoods(origin: string, shell: PageShell, view: LandedGoods): string {
+export function renderLandedGoods(origin: string, shell: PageShell, view: LandedGoods, meta: { version: string; tsMin: number; tsMax: number }): string {
   if (!view.ok) {
-    const body = `<h1>Find a thing</h1>
-${goodsForm(view.q, view.zip)}
-<p class="km-lead" data-testid="goods-error">${esc(view.message)}</p>
-<p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>`;
-    return pageLayout({ title: "Find a thing", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/landed" }, shell);
+    const body = `<section class="km-hero km-hero-panel km-goods-hero">
+  <h1>Find a thing</h1>
+  ${goodsForm(view.q, view.zip)}
+  <p class="km-lead" data-testid="goods-error">${esc(view.message)}</p>
+  <p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>
+</section>`;
+    return pageLayout({ title: "Find a thing", origin, version: meta.version, tsMin: meta.tsMin, tsMax: meta.tsMax, body, path: "/landed" }, shell);
   }
   const query = view.body.query && typeof view.body.query === "object" ? view.body.query as Record<string, unknown> : {};
   const q = typeof query.q === "string" ? query.q : "";
   const zip = typeof view.body.zip === "string" ? view.body.zip : "";
   const items = Array.isArray(view.body.items) ? view.body.items as Record<string, unknown>[] : [];
   const dataHref = `/landed?zip=${encodeURIComponent(zip)}&amp;q=${encodeURIComponent(q)}&amp;format=json`;
-  const body = `<h1>Find a thing</h1>
-${goodsForm(q, zip)}
-<p class="km-lead" data-testid="goods-count">${items.length} on file for ${esc(q || "this search")} at ZIP ${esc(zip)}. Order is not paid placement.</p>
-<ul class="km-results" data-testid="goods-list">${items.map(landedCard).join("") || `<li class="km-empty">Nothing on file for this search.</li>`}</ul>
-<p class="km-muted">A delivered total appears only when the price, the shipping, and the tax are all known. The date on a card is when we saw the price. Confirm on the store page. <a href="${dataHref}">Same search as data</a>.</p>
-<p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>`;
+  const body = `<section class="km-hero km-hero-panel km-goods-hero">
+  <h1>Find a thing</h1>
+  ${goodsForm(q, zip)}
+  <p class="km-lead" data-testid="goods-count">${items.length} on file for ${esc(q || "this search")} at ZIP ${esc(zip)}. Order is not paid placement.</p>
+</section>
+<section class="km-section km-goods">
+  <ul class="km-goods-list" data-testid="goods-list">${items.map(landedCard).join("") || `<li class="km-empty">Nothing on file for this search.</li>`}</ul>
+  <p class="km-muted">A delivered total appears only when the price, the shipping, and the tax are all known. The date on a card is when we saw the price. Confirm on the store page. <a href="${dataHref}">Same search as data</a>.</p>
+  <p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>
+</section>`;
   return pageLayout({
     title: "Find a thing",
     origin,
-    version: "—",
-    tsMin: 0,
-    tsMax: 0,
+    version: meta.version,
+    tsMin: meta.tsMin,
+    tsMax: meta.tsMax,
     body,
     path: "/landed",
     description: "Goods plus a US ZIP. Price, shipping, and tax only when observed.",

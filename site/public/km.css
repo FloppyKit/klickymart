@@ -465,3 +465,52 @@ h1{font-size:var(--km-fs-3xl);line-height:var(--km-lh-tight);letter-spacing:var(
   font-family:var(--km-font-mono);font-size:var(--km-fs-sm);
 }
 /* ---- end GO-KM-DOORS ---- */
+
+/* Goods results. A card is one thing at a ZIP. Picture stays a slot until we store one. */
+.km-goods-hero{max-width:min(40rem,100%);margin-left:auto;margin-right:auto;padding-bottom:var(--km-s-4)}
+.km-goods-hero .km-search{max-width:min(36rem,100%);flex-wrap:wrap}
+.km-goods-hero .km-search input{min-width:0}
+.km-goods{max-width:42rem;margin:0 auto}
+.km-goods-list{list-style:none;padding:0;margin:0;display:grid;gap:var(--km-s-4)}
+.km-goods-card{
+  display:grid;
+  grid-template-columns:7.5rem minmax(0,1fr);
+  gap:var(--km-s-4);
+  background:var(--km-surface);
+  border:1px solid var(--km-border);
+  border-radius:var(--km-radius);
+  padding:var(--km-s-4);
+  text-align:left;
+}
+.km-goods-pic{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-height:7.5rem;
+  padding:var(--km-s-2);
+  background:var(--km-surface-2);
+  border:1px dashed var(--km-border-strong);
+  border-radius:var(--km-radius-sm);
+  color:var(--km-text-faint);
+  font-size:var(--km-fs-xs);
+  line-height:1.3;
+  text-align:center;
+}
+.km-goods-name{margin:0;font-size:var(--km-fs-lg)}
+.km-goods-domain{margin:var(--km-s-1) 0 0;color:var(--km-text-muted);font-family:var(--km-font-mono);font-size:var(--km-fs-xs)}
+.km-goods-price{margin:var(--km-s-2) 0 0;font-size:var(--km-fs-xl);font-variant-numeric:tabular-nums;font-weight:var(--km-fw-bold)}
+.km-goods-seen{margin:var(--km-s-1) 0 0;color:var(--km-text-faint);font-size:var(--km-fs-sm)}
+.km-goods-facts{margin:var(--km-s-3) 0 0}
+.km-goods-facts div{display:grid;grid-template-columns:8.5rem minmax(0,1fr);gap:var(--km-s-3);margin-top:var(--km-s-1)}
+.km-goods-facts dt{margin:0;font-family:var(--km-font-mono);font-size:var(--km-fs-xs);color:var(--km-text-muted);text-transform:uppercase;letter-spacing:.04em}
+.km-goods-facts dd{margin:0}
+.km-goods-facts dd .km-pay-chip{margin:0 var(--km-s-1) var(--km-s-1) 0}
+.km-goods-block{margin:var(--km-s-3) 0 0;color:var(--km-anw)}
+.km-goods-actions{display:flex;flex-wrap:wrap;gap:var(--km-s-2);margin:var(--km-s-4) 0 0}
+.km-goods-actions a.km-btn{display:inline-block;background:var(--km-accent);color:var(--km-accent-ink);text-decoration:none}
+.km-goods-actions a.km-btn-ghost{background:transparent;color:var(--km-text);border-color:var(--km-border-strong)}
+.km-goods .km-empty{padding:var(--km-s-4);border:1px solid var(--km-border);border-radius:var(--km-radius);background:var(--km-surface)}
+@media(max-width:640px){
+  .km-goods-card{grid-template-columns:1fr}
+  .km-goods-pic{min-height:5.5rem}
+}
