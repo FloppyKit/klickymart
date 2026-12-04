@@ -51,7 +51,7 @@ describe("agent capabilities (embedded events)", () => {
   it("summary.json counts by status and btc grade", async () => {
     const snap = await embeddedSnapshot();
     const summary = buildSummaryJson(snap);
-    expect(summary.records).toBe(1006); // 956 main map (incl. 50 BTC Map first-50, 143 pending-queue, 50 BTC Map batch 2, 50 BTC Map batch 3, 50 BTC Map batch 4, 50 BTC Map batch 5, 50 BTC Map batch 6, 50 BTC Map batch 7, 50 BTC Map batch 8, 50 BTC Map batch 9) + 50 path2 batch 1
+    expect(summary.records).toBe(1056); // 1006 main map (incl. 50 BTC Map first-50, 143 pending-queue, 50 BTC Map batch 2, 50 BTC Map batch 3, 50 BTC Map batch 4, 50 BTC Map batch 5, 50 BTC Map batch 6, 50 BTC Map batch 7, 50 BTC Map batch 8, 50 BTC Map batch 9, 50 BTC Map batch 10) + 50 path2 batch 1
     expect(summary.by_status.crawled).toBeGreaterThan(0);
     expect(summary.by_btc_grade["0"]).toBeGreaterThanOrEqual(0);
     expect(summary.version).toBe("events-test");
