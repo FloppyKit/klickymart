@@ -63,3 +63,5 @@ Crawl of 250 commerce sites on 2026-10-29 (16:27–18:49 UTC), with a re-crawl o
 **BTC Map batch 18 (2026-12-04):** 50 BTC Map `shop=*` hosts (ODbL-1.0 seed, robots then ToS then public pages) were appended with an assigned status: 42 `crawled`, 1 `blocked-tos`, 3 `agents-not-welcome`, 4 `error`. Existing rows are untouched; the appends match by `d`.
 
 **BTC Map batch 19 (2026-12-04):** 50 BTC Map `shop=*` hosts (ODbL-1.0 seed, robots then ToS then public pages) were appended with an assigned status: 41 `crawled`, 1 `blocked-tos`, 3 `agents-not-welcome`, 5 `error`. Existing rows are untouched; the appends match by `d`.
+
+**BTC Map batch 20 (2026-12-04):** 50 BTC Map `shop=*` hosts (ODbL-1.0 seed, robots then ToS then public pages) were appended with an assigned status: 39 `crawled`, 2 `blocked-tos`, 2 `agents-not-welcome`, 7 `error`. Existing rows are untouched; the appends match by `d`.
