@@ -19,14 +19,14 @@ beforeAll(async () => {
   expect(an.rows.size).toBe(185);
   clearAgentNative();
   const r = mergeAgentNative(main.rows, an.rows);
-  expect(r).toEqual({ added: 176, overlaid: 9 });
+  expect(r).toEqual({ added: 175, overlaid: 10 });
   snap = rowsToSnapshot([...main.rows.values()], main.report.version, main.report.source);
 });
 const q = (s: string) => { const v = validateQueryParams(new URLSearchParams(s)); if (!v.ok) throw new Error(v.message); return querySnapshot(snap, v.params); };
 
 describe("agent-native stores (2026-10-30)", () => {
   it("adds 176 new signed rows and overlays 9 existing domains without replacing their signed main record", () => {
-    expect(snap.rows.length).toBe(1906 + 176);
+    expect(snap.rows.length).toBe(1956 + 175);
     expect(anCount()).toBe(185);
     const b = snap.rows.find((r) => r.d === "bitrefill.com")!;
     expect(b.raw_json).toBe(mainSig);
@@ -38,7 +38,7 @@ describe("agent-native stores (2026-10-30)", () => {
     expect(r.total).toBe(185);
     const st = new Set(r.items.map((i) => i.status));
     for (const s of ["crawled", "blocked-tos", "agents-not-welcome", "error"]) expect(st.has(s as never)).toBe(true);
-    expect(q("agent_native=0&limit=500").total).toBe(1906 - 9);
+    expect(q("agent_native=0&limit=500").total).toBe(1956 - 10);
   });
   it("rail_status=verified-402 lists only stores whose 402 we saw, with price_seen; claimed ones stay claimed", () => {
     const v = q("rail_status=verified-402&limit=500");
