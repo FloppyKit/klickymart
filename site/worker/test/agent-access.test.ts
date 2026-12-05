@@ -11,6 +11,10 @@ import wranglerToml from "../../wrangler.toml?raw";
 const CRAWLER_HEX = "3ac44bd91d4a0544403a0dfe4edc468c0f4e1ec8a26f2b2f58e979abe34d3242"; // secret-scan: allow (public crawler pubkey)
 const CRAWLER_NPUB = "npub18tzyhkgafgz5gsp6phlyahzx3s85u8kg5fhjkt6ca9u6hc6dxfpqe6z979";
 
+// Verifying the whole embedded map exceeds the 5s default on GitHub.
+// 30s is about six times the batch 28 map, so later batches stay under the cap.
+const EMBEDDED_INGEST_MS = 30_000;
+
 async function embeddedSnapshot() {
   const { rows } = await ingestFromNdjsonText(EMBEDDED_EVENTS_NDJSON, {
     verifyEvents: true,
@@ -40,13 +44,13 @@ describe("agent capabilities (embedded events)", () => {
     expect(doc.relays).toEqual(["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"]);
     expect(doc.crawler.npub).toBe(CRAWLER_NPUB);
     expect(JSON.stringify(doc)).not.toContain(CRAWLER_HEX);
-  });
+  }, EMBEDDED_INGEST_MS);
 
   it("nostr.json maps bot to crawler hex", async () => {
     const snap = await embeddedSnapshot();
     const nip05 = buildNostrWellKnown(snap);
     expect(nip05.names.bot).toBe(CRAWLER_HEX);
-  });
+  }, EMBEDDED_INGEST_MS);
 
   it("summary.json counts by status and btc grade", async () => {
     const snap = await embeddedSnapshot();
@@ -56,7 +60,7 @@ describe("agent capabilities (embedded events)", () => {
     expect(summary.by_btc_grade["0"]).toBeGreaterThanOrEqual(0);
     expect(summary.version).toBe("events-test");
     expect(summary.generated_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-  });
+  }, EMBEDDED_INGEST_MS);
 });
 
 describe("agent routes (worker integration)", () => {

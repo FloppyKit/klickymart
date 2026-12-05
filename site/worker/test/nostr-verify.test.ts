@@ -19,6 +19,7 @@ describe("nostr verify", () => {
     if (!r.ok) expect(r.reason).toMatch(/signature|bad/i);
   });
 
+  // Same full-map verify as the summary count. 30s covers later batches.
   it("ingests 250 verified embedded events", async () => {
     const { rows, report } = await ingestFromNdjsonText(EMBEDDED_EVENTS_NDJSON, {
       verifyEvents: true,
@@ -27,5 +28,5 @@ describe("nostr verify", () => {
     });
     expect(rows.size).toBe(1956);
     expect(report.rejected.length).toBe(0);
-  });
+  }, 30_000);
 });
