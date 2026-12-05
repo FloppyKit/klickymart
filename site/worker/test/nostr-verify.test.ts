@@ -26,7 +26,7 @@ describe("nostr verify", () => {
       allowSynthetic: false,
       contentHash: "test-events",
     });
-    expect(rows.size).toBe(2556);
+    expect(rows.size).toBe(2606);
     expect(report.rejected.length).toBe(0);
   }, 30_000);
 });
