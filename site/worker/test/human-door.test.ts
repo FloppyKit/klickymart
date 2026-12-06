@@ -1,6 +1,8 @@
-/** Person page for a goods search plus a ZIP. JSON /landed stays the data API. */
+/** Person page for a goods search plus a US city (or optional ZIP for shipping/tax). JSON /landed stays the data API. */
 import { describe, expect, it } from "vitest";
 import { SELF } from "cloudflare:test";
+import { resolveCityOrMetro, zipToNearestMetro } from "../src/areas";
+import { renderLandedGoods } from "../src/render/pages";
 
 const O = "https://example.com";
 
@@ -13,17 +15,69 @@ type LandedRow = {
   landed?: { est_total?: number | null; est_total_note?: string | null };
 };
 
-describe("goods plus ZIP", () => {
-  it("the homepage search asks for a thing and a ZIP and posts to the person page", async () => {
+describe("goods plus US city or ZIP", () => {
+  it("resolves cities and maps 5-digit US ZIPs to nearest metro deterministically", () => {
+    expect(resolveCityOrMetro("New York")).toBe("new-york");
+    expect(resolveCityOrMetro("kansas-city")).toBe("kansas-city");
+    expect(resolveCityOrMetro("St Louis")).toBe("st-louis");
+    expect(resolveCityOrMetro("NotACity")).toBeNull();
+    expect(zipToNearestMetro("66061")).toBe("kansas-city");
+    expect(zipToNearestMetro("10001")).toBe("new-york");
+    expect(zipToNearestMetro("90001")).toBe("los-angeles");
+    expect(zipToNearestMetro("60601")).toBe("chicago");
+    expect(zipToNearestMetro("98101")).toBe("seattle");
+    expect(zipToNearestMetro("abc")).toBeNull();
+  });
+
+  it("the homepage search asks for a thing and a US city (default hint New York, not 66061) and posts to /landed", async () => {
     const h = await (await SELF.fetch(O + "/", { headers: { accept: "text/html" } })).text();
     const mark = h.indexOf('data-testid="goods-search"');
     const form = h.slice(h.lastIndexOf("<form", mark), h.indexOf('data-testid="door-online"'));
     expect(form).toContain('action="/landed"');
     expect(form).toContain('name="q"');
-    expect(form).toContain('name="zip"');
+    expect(form).toContain('name="city"');
+    expect(form).toContain('placeholder="New York"');
+    expect(form).not.toContain("66061");
     expect(form).toContain('name="format" value="html"');
-    expect(form).toContain("A thing plus a US ZIP");
+    expect(form).toContain("A thing plus a US city");
     expect(h).toContain("Find a store. Go yourself, or send your agent.");
+  });
+
+  it("the /report page uses New York (100 / US-NY) hints instead of 660 / US-KS", async () => {
+    const h = await (await SELF.fetch(O + "/report", { headers: { accept: "text/html" } })).text();
+    expect(h).toContain('placeholder="100"');
+    expect(h).not.toContain('placeholder="660"');
+    expect(h).toContain("US-NY");
+  });
+
+  it("city-only search shows observed prices without inventing shipping, tax, or delivered total", async () => {
+    const dataRes = await SELF.fetch(O + "/landed?city=new-york&q=headphones");
+    expect(dataRes.status).toBe(200);
+    const data = await dataRes.json<{ zip: string | null; state: string | null; city: string; city_label: string; city_note?: string; items: LandedRow[] }>();
+    expect(data.zip).toBeNull();
+    expect(data.state).toBeNull();
+    expect(data.city).toBe("new-york");
+    expect(data.city_label).toBe("New York");
+    expect(data.city_note).toContain("5-digit US ZIP");
+    expect(data.items.length).toBeGreaterThan(0);
+
+    const pageRes = await SELF.fetch(O + "/landed?city=New+York&q=headphones&format=html", { headers: { accept: "text/html" } });
+    expect(pageRes.status).toBe(200);
+    const h = await pageRes.text();
+    expect(h).toContain("in New York.");
+    expect(h).toContain("Add a 5-digit US ZIP for shipping and tax estimate.");
+    expect(h).toContain("Observed by KlickyMart");
+    expect(h).toContain('data-testid="goods-try-live"');
+  });
+
+  it("a 5-digit ZIP typed into city= maps to nearest city and computes shipping + tax", async () => {
+    const r = await SELF.fetch(O + "/landed?city=10001&q=headphones");
+    expect(r.status).toBe(200);
+    const d = await r.json<{ zip: string; state: string; city: string; city_label: string }>();
+    expect(d.zip).toBe("10001");
+    expect(d.state).toBe("NY");
+    expect(d.city).toBe("new-york");
+    expect(d.city_label).toBe("New York");
   });
 
   it("format=html is a card for each row, and a plain GET stays JSON", async () => {
@@ -42,7 +96,7 @@ describe("goods plus ZIP", () => {
     expect(h).toContain('data-testid="goods-list"');
     expect(h).toContain("Order is not paid placement");
     expect(h).toContain("KlickyMart does not take payment");
-    expect(h).not.toContain("name=\"nsec\"");
+    expect(h).not.toContain('name="nsec"');
     const listAt = h.indexOf('data-testid="goods-list"');
     const list = h.slice(listAt, h.indexOf("</ul>", listAt));
     expect(list).not.toContain("<img");
@@ -57,7 +111,7 @@ describe("goods plus ZIP", () => {
     expect(list).toContain("Send agent");
     expect(list).toContain('data-testid="goods-card"');
     for (const row of data.items) {
-      if (row.name) expect(list).toContain(row.name.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c] ?? c)));
+      if (row.name) expect(list).toContain(row.name.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] ?? c)));
       if (typeof row.price === "number") {
         const cur = row.currency ? row.currency : "USD";
         expect(list).toContain(cur === "USD" ? `$${row.price.toFixed(2)}` : `${row.price.toFixed(2)} ${cur}`);
@@ -75,7 +129,7 @@ describe("goods plus ZIP", () => {
     }
   });
 
-  it("a missing ZIP on the person page says what is wrong and does not invent a price", async () => {
+  it("a missing city/ZIP on the person page says what is wrong and does not invent a price", async () => {
     const r = await SELF.fetch(O + "/landed?q=headphones&format=html", { headers: { accept: "text/html" } });
     expect(r.status).toBe(400);
     const h = await r.text();
@@ -85,20 +139,25 @@ describe("goods plus ZIP", () => {
     expect(h).not.toContain('data-testid="goods-card"');
   });
 
-  it("a placeholder ZIP does not invent a delivered total", async () => {
-    const r = await SELF.fetch(O + "/landed?q=headphones&zip=99999&format=html", { headers: { accept: "text/html" } });
-    expect(r.status).toBe(400);
-    const h = await r.text();
-    expect(h).toContain('data-testid="goods-error"');
-    expect(h).not.toContain("Delivered total");
-    expect(h).not.toContain('data-testid="goods-card"');
+  it("a placeholder ZIP (via zip= or city=) does not invent a delivered total", async () => {
+    for (const qs of ["q=headphones&zip=99999&format=html", "q=headphones&city=99999&format=html"]) {
+      const r = await SELF.fetch(`${O}/landed?${qs}`, { headers: { accept: "text/html" } });
+      expect(r.status).toBe(400);
+      const h = await r.text();
+      expect(h).toContain('data-testid="goods-error"');
+      expect(h).not.toContain("Delivered total");
+      expect(h).not.toContain('data-testid="goods-card"');
+    }
   });
 
-  it("an empty search says nothing is on file and does not draw a card", async () => {
-    const r = await SELF.fetch(O + "/landed?zip=66061&q=zzzznotarealthing&format=html", { headers: { accept: "text/html" } });
+  it("an empty search says nothing is on file, draws no card, and offers a one-click live Shopify Catalog check", async () => {
+    const r = await SELF.fetch(O + "/landed?city=new-york&q=zzzznotarealthing&format=html", { headers: { accept: "text/html" } });
     expect(r.status).toBe(200);
     const h = await r.text();
     expect(h).toContain("Nothing on file for this search.");
+    expect(h).toContain('data-testid="goods-try-live"');
+    expect(h).toContain("live=1");
+    expect(h).toContain("Check live Shopify Catalog (uncached)");
     expect(h).not.toContain('data-testid="goods-card"');
     expect(h).not.toContain("Delivered total");
   });
@@ -107,5 +166,37 @@ describe("goods plus ZIP", () => {
     const r = await SELF.fetch(O + "/landed?zip=66061&q=headphones&format=json", { headers: { accept: "text/html" } });
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("application/json");
+  });
+
+  it("badges live Shopify Catalog cards as uncached and distinguishes observed vs live counts", () => {
+    const html = renderLandedGoods(
+      O,
+      { previewData: false, siteTip: null },
+      {
+        ok: true,
+        body: {
+          query: { q: "coffee", live: true },
+          zip: null,
+          city: "new-york",
+          city_label: "New York",
+          items: [
+            {
+              source: "shopify-catalog-live",
+              name: "Medium Roast Coffee Beans",
+              domain: "roaster.example",
+              price: 16,
+              currency: "USD",
+              url: "https://roaster.example/p/coffee",
+              store: { domain: "roaster.example", guest: true, pay: ["card"] },
+            },
+          ],
+        },
+      },
+      { version: "test", tsMin: 0, tsMax: 0 },
+    );
+    expect(html).toContain("1 shown (0 observed, 1 live Shopify Catalog)");
+    expect(html).toContain("Live Shopify Catalog (uncached — confirm on store page)");
+    expect(html).toContain("Add a 5-digit US ZIP for shipping and tax estimate.");
+    expect(html).not.toContain('data-testid="goods-try-live"');
   });
 });

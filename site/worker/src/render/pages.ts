@@ -101,12 +101,13 @@ export function renderHome(snap: Snapshot, origin: string, q: string | null, ite
     <form class="km-search" method="get" action="/landed" data-testid="goods-search">
       <label class="km-sr-only" for="q">What you want</label>
       <input id="q" name="q" value="${esc(q ?? "")}" placeholder="headphones" required>
-      <label class="km-sr-only" for="zip">ZIP</label>
-      <input id="zip" name="zip" inputmode="numeric" autocomplete="postal-code" pattern="[0-9]{5}" maxlength="5" placeholder="66061" required>
+      <label class="km-sr-only" for="city">US city or ZIP</label>
+      <input id="city" name="city" list="km-metros" autocomplete="address-level2" placeholder="New York" required>
+      <datalist id="km-metros">${METROS.map(([, label]) => `<option value="${esc(label)}"></option>`).join("")}</datalist>
       <input type="hidden" name="format" value="html">
       <button type="submit">Search</button>
     </form>
-    <p class="km-muted">A thing plus a US ZIP. A card shows the price we saw. Shipping, tax, and a delivered total show only when we have them.</p>
+    <p class="km-muted">A thing plus a US city (or 5-digit ZIP for shipping and tax). A card shows the price we saw. Shipping, tax, and a delivered total show only when a ZIP is given and we have them.</p>
   </div>
   <div class="km-doors">
     <div class="km-door" data-testid="door-online">
@@ -704,21 +705,22 @@ function seenDay(checked: string): string {
 }
 
 type LandedGoods =
-  | { ok: false; param: string; message: string; q: string; zip: string }
+  | { ok: false; param: string; message: string; q: string; place: string }
   | { ok: true; body: Record<string, unknown> };
 
-function goodsForm(q: string, zip: string): string {
+function goodsForm(q: string, place: string): string {
   return `<form class="km-search" method="get" action="/landed" data-testid="goods-form">
     <label class="km-sr-only" for="goods-q">What you want</label>
     <input id="goods-q" name="q" value="${esc(q)}" placeholder="headphones" required>
-    <label class="km-sr-only" for="goods-zip">ZIP</label>
-    <input id="goods-zip" name="zip" value="${esc(zip)}" inputmode="numeric" autocomplete="postal-code" pattern="[0-9]{5}" maxlength="5" placeholder="66061" required>
+    <label class="km-sr-only" for="goods-city">US city or ZIP</label>
+    <input id="goods-city" name="city" value="${esc(place)}" list="km-metros" autocomplete="address-level2" placeholder="New York" required>
+    <datalist id="km-metros">${METROS.map(([, label]) => `<option value="${esc(label)}"></option>`).join("")}</datalist>
     <input type="hidden" name="format" value="html">
     <button type="submit">Search</button>
   </form>`;
 }
 
-function landedCard(it: Record<string, unknown>): string {
+function landedCard(it: Record<string, unknown>, hasZip: boolean): string {
   const name = String(it.name ?? it.title ?? "Untitled");
   const price = money(it.price, it.currency);
   const landed = it.landed && typeof it.landed === "object" ? it.landed as Record<string, unknown> : null;
@@ -735,27 +737,36 @@ function landedCard(it: Record<string, unknown>): string {
   const pays = store && Array.isArray(store.pay) ? uniquePayLabels(store.pay.filter((p): p is string => typeof p === "string")) : [];
   const url = typeof it.url === "string" && /^https?:\/\//.test(it.url) ? it.url : "";
   const checked = typeof it.checked_at === "string" ? it.checked_at : "";
+  const isLiveRow = it.source === "shopify-catalog-live";
+  const sourceBadge = isLiveRow
+    ? "Live Shopify Catalog (uncached — confirm on store page)"
+    : `Observed by KlickyMart${checked ? ` · seen ${seenDay(checked)}` : ""}`;
   const open = url
     ? `<a class="km-btn" data-testid="goods-open" href="${esc(url)}" rel="noopener">Open store</a>`
     : `<span class="km-muted">No store link on file</span>`;
   const send = domain
     ? `<a class="km-btn km-btn-ghost" data-testid="goods-send" href="/check?domain=${encodeURIComponent(domain)}&amp;format=html">Send agent</a>`
     : "";
-  const totalText = total ? total : (totalNote || "No delivered total. Shipping or tax was not observed.");
+  const totalText = !hasZip
+    ? "Add a 5-digit US ZIP for shipping and tax estimate."
+    : (total ? total : (totalNote || "No delivered total. Shipping or tax was not observed."));
   const payHtml = pays.length
     ? pays.map((p) => `<span class="km-pay-chip">${esc(p)}</span>`).join(" ")
     : "Pay not observed";
-  const shipText = ship ? `${ship}${shipLabel ? ` (${shipLabel})` : ""}` : "Shipping not observed";
+  const shipText = !hasZip
+    ? "Add a 5-digit US ZIP"
+    : (ship ? `${ship}${shipLabel ? ` (${shipLabel})` : ""}` : "Shipping not observed");
+  const taxText = !hasZip ? "Add a 5-digit US ZIP" : (tax ? tax : "Tax not observed");
   return `<li class="km-goods-card" data-testid="goods-card">
     <div class="km-goods-pic" data-testid="goods-pic">No picture on file.</div>
     <div class="km-goods-body">
       <p class="km-goods-name"><strong>${esc(name)}</strong></p>
       ${domain ? `<p class="km-goods-domain">${esc(domain)}</p>` : ""}
       <p class="km-goods-price" data-testid="goods-price">${price ? esc(price) : "Price not observed"}</p>
-      ${checked ? `<p class="km-goods-seen">seen ${esc(seenDay(checked))}</p>` : ""}
+      <p class="km-goods-seen" data-testid="goods-source">${esc(sourceBadge)}</p>
       <dl class="km-goods-facts">
         <div><dt>Shipping</dt><dd>${esc(shipText)}</dd></div>
-        <div><dt>Tax</dt><dd>${tax ? esc(tax) : "Tax not observed"}</dd></div>
+        <div><dt>Tax</dt><dd>${esc(taxText)}</dd></div>
         <div><dt>Delivered total</dt><dd data-testid="goods-total">${esc(totalText)}</dd></div>
         <div><dt>Checkout</dt><dd>${esc(guestText)}</dd></div>
         <div><dt>Pay</dt><dd>${payHtml}</dd></div>
@@ -766,12 +777,12 @@ function landedCard(it: Record<string, unknown>): string {
   </li>`;
 }
 
-/** Person page for GET /landed. Same rows as the JSON. No picture until we store one. No delivered total unless price, shipping, and tax are all known. */
+/** Person page for GET /landed. Same rows as the JSON. No picture until we store one. No delivered total unless a ZIP is given and price, shipping, and tax are all known. */
 export function renderLandedGoods(origin: string, shell: PageShell, view: LandedGoods, meta: { version: string; tsMin: number; tsMax: number }): string {
   if (!view.ok) {
     const body = `<section class="km-hero km-hero-panel km-goods-hero">
   <h1>Find a thing</h1>
-  ${goodsForm(view.q, view.zip)}
+  ${goodsForm(view.q, view.place)}
   <p class="km-lead" data-testid="goods-error">${esc(view.message)}</p>
   <p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>
 </section>`;
@@ -779,17 +790,37 @@ export function renderLandedGoods(origin: string, shell: PageShell, view: Landed
   }
   const query = view.body.query && typeof view.body.query === "object" ? view.body.query as Record<string, unknown> : {};
   const q = typeof query.q === "string" ? query.q : "";
+  const live = query.live === true;
   const zip = typeof view.body.zip === "string" ? view.body.zip : "";
+  const citySlug = typeof view.body.city === "string" ? view.body.city : "";
+  const cityLabel = typeof view.body.city_label === "string" ? view.body.city_label : "";
+  const placeInput = zip || cityLabel || citySlug;
+  const placeDisplay = zip
+    ? (cityLabel ? `${cityLabel} (ZIP ${zip})` : `ZIP ${zip}`)
+    : (cityLabel || citySlug || "this area");
   const items = Array.isArray(view.body.items) ? view.body.items as Record<string, unknown>[] : [];
-  const dataHref = `/landed?zip=${encodeURIComponent(zip)}&amp;q=${encodeURIComponent(q)}&amp;format=json`;
+  const locParam = zip ? `zip=${encodeURIComponent(zip)}` : `city=${encodeURIComponent(citySlug || placeInput)}`;
+  const dataHref = `/landed?${locParam}&amp;q=${encodeURIComponent(q)}${live ? "&amp;live=1" : ""}&amp;format=json`;
+  const liveHref = `/landed?${locParam}&amp;q=${encodeURIComponent(q)}&amp;live=1&amp;format=html`;
+  const observedCount = items.filter((i) => i.source !== "shopify-catalog-live").length;
+  const liveCount = items.length - observedCount;
+  const countLine = live
+    ? `${items.length} shown (${observedCount} observed, ${liveCount} live Shopify Catalog) for ${esc(q || "this search")} in ${esc(placeDisplay)}. Order is not paid placement.`
+    : `${items.length} on file for ${esc(q || "this search")} in ${esc(placeDisplay)}. Order is not paid placement.`;
+  const livePrompt = !live && q
+    ? (items.length === 0
+      ? `<p class="km-goods-live-cta"><a class="km-btn" data-testid="goods-try-live" href="${liveHref}">Check live Shopify Catalog (uncached)</a></p>`
+      : `<p class="km-muted"><a data-testid="goods-try-live" href="${liveHref}">Also check live Shopify Catalog (uncached)</a></p>`)
+    : "";
   const body = `<section class="km-hero km-hero-panel km-goods-hero">
   <h1>Find a thing</h1>
-  ${goodsForm(q, zip)}
-  <p class="km-lead" data-testid="goods-count">${items.length} on file for ${esc(q || "this search")} at ZIP ${esc(zip)}. Order is not paid placement.</p>
+  ${goodsForm(q, placeInput)}
+  <p class="km-lead" data-testid="goods-count">${countLine}</p>
+  ${livePrompt}
 </section>
 <section class="km-section km-goods">
-  <ul class="km-goods-list" data-testid="goods-list">${items.map(landedCard).join("") || `<li class="km-empty">Nothing on file for this search.</li>`}</ul>
-  <p class="km-muted">A delivered total appears only when the price, the shipping, and the tax are all known. The date on a card is when we saw the price. Confirm on the store page. <a href="${dataHref}">Same search as data</a>.</p>
+  <ul class="km-goods-list" data-testid="goods-list">${items.map((it) => landedCard(it, Boolean(zip))).join("") || `<li class="km-empty">Nothing on file for this search.</li>`}</ul>
+  <p class="km-muted">A delivered total appears only when a 5-digit ZIP is given and the price, the shipping, and the tax are all known. The date on an observed card is when we saw the price; live Shopify Catalog rows are uncached. Confirm on the store page. <a href="${dataHref}">Same search as data</a>.</p>
   <p class="km-muted">KlickyMart does not take payment and does not hold a cart.</p>
 </section>`;
   return pageLayout({
@@ -800,7 +831,7 @@ export function renderLandedGoods(origin: string, shell: PageShell, view: Landed
     tsMax: meta.tsMax,
     body,
     path: "/landed",
-    description: "Goods plus a US ZIP. Price, shipping, and tax only when observed.",
+    description: "Goods plus a US city or ZIP. Price, shipping, and tax only when observed.",
   }, shell);
 }
 
@@ -866,7 +897,7 @@ export function renderReport(origin: string, shell: PageShell, example: string):
 <label>Account required <select data-field="account_required"><option value="">unknown</option><option>true</option><option>false</option></select></label>
 <label>Shown before payment <select data-field="shown_before_payment"><option value="">unknown</option><option value="tax,shipping">tax and shipping</option><option>tax</option><option>shipping</option><option>none</option><option>not-observed</option></select></label></p>
 <p><label>Pay used <input data-field="pay_used" placeholder="ln" size="6"></label> <label>Pay offered <input data-field="pay_offered" placeholder="card,ln,spay" size="16"></label>
-<label>Region (ZIP3/state) <input data-field="region" placeholder="660" size="6"></label> <label>Rating 1-5 <input data-field="rating" size="2"></label></p>
+<label>Region (ZIP3/state) <input data-field="region" placeholder="100" size="6"></label> <label>Rating 1-5 <input data-field="rating" size="2"></label></p>
 <p><label>Price seen <input data-field="price_seen" size="7"></label> <label>Price paid <input data-field="price_paid" size="7"></label> <label>Fee <input data-field="fee" size="5"></label> <label>Shipping <input data-field="shipping" size="5"></label> <label>Tax <input data-field="tax" size="5"></label> <label>Total <input data-field="total" size="7"></label> <label>Estimated <input data-field="estimated" placeholder="tax,total" size="10"></label></p>
 <p><label>Narrative <input data-field="narrative" size="80"></label></p>
 <p><button type="button" id="km-build">Build and sign</button></p>
@@ -885,7 +916,7 @@ ${REPORT_RELAYS.map((r) => `<button type="button" data-add-relay="${r}">+ ${r.re
 </section>
 <script src="/vendor/nostr-tools-2.17.0.bundle.js" integrity="${NOSTR_TOOLS_SRI}" crossorigin="anonymous" defer></script>
 <script src="/km-report-sign.js" integrity="${REPORT_SIGN_SRI}" crossorigin="anonymous" defer></script>
-<h2>Privacy</h2><ul><li>Use a separate, site-specific key (nsec) for these notes. Never send any secret key to KlickyMart.</li><li>Delay posting by hours or days so a note can't be matched to an order time.</li><li>Location: ZIP3 (e.g. 660), state (US-KS) or country only. Full ZIPs and addresses are rejected.</li><li>Proof of purchase: a zap or preimage (with a 421), cashu, or <code>order_hash</code> = sha256 of the order confirmation. Never post the confirmation itself.</li></ul>
+<h2>Privacy</h2><ul><li>Use a separate, site-specific key (nsec) for these notes. Never send any secret key to KlickyMart.</li><li>Delay posting by hours or days so a note can't be matched to an order time.</li><li>Location: ZIP3 (e.g. 100), state (US-NY) or country only. Full ZIPs and addresses are rejected.</li><li>Proof of purchase: a zap or preimage (with a 421), cashu, or <code>order_hash</code> = sha256 of the order confirmation. Never post the confirmation itself.</li></ul>
 <h2>Tags</h2><pre>${esc(example)}</pre>
 <p>Plain kind 1 notes tagged <code>#klickymart</code> with an <code>r</code> or <code>a</code> tag for the store are counted too, as unstructured. Spec: <a href="https://github.com/FloppyKit/klickymart/blob/main/NIP-DRAFT.md">NIP-DRAFT.md</a> (422 as a shopping experience).</p>`;
   return pageLayout({ title: "Report", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/report" }, shell);

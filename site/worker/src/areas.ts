@@ -359,3 +359,102 @@ export function metroLabel(slug: string | null | undefined): string | null {
   if (typeof slug !== "string") return null;
   return METRO_LABELS.get(slug) ?? null;
 }
+
+const METRO_BY_LABEL: ReadonlyMap<string, string> = new Map(
+  METROS.map(([slug, label]) => [label.toLowerCase().replace(/\./g, "").replace(/\s+/g, " ").trim(), slug]),
+);
+
+/** Match either a metro slug ("new-york", "kansas-city") or its English label ("New York", "St. Louis", "St Louis"). */
+export function resolveCityOrMetro(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n<>]/.test(trimmed)) return null;
+  const slug = normalizeMetro(trimmed);
+  if (slug) return slug;
+  const norm = trimmed.toLowerCase().replace(/\./g, "").replace(/\s+/g, " ");
+  return METRO_BY_LABEL.get(norm) ?? null;
+}
+
+/** Deterministic USPS 3-digit ZIP prefix ranges -> nearest of the 40 US METROS (static, never fetched at request time). */
+const ZIP3_TO_METRO: ReadonlyArray<readonly [number, number, string]> = [
+  [5, 5, "new-york"],
+  [6, 9, "miami"],
+  [10, 27, "boston"],
+  [28, 29, "providence"],
+  [30, 59, "boston"],
+  [60, 69, "new-york"],
+  [70, 79, "new-york"],
+  [80, 84, "philadelphia"],
+  [85, 89, "new-york"],
+  [100, 129, "new-york"],
+  [130, 149, "cleveland"],
+  [150, 168, "pittsburgh"],
+  [169, 196, "philadelphia"],
+  [197, 199, "philadelphia"],
+  [200, 209, "washington"],
+  [210, 219, "baltimore"],
+  [220, 227, "washington"],
+  [228, 239, "virginia-beach"],
+  [240, 246, "charlotte"],
+  [247, 268, "pittsburgh"],
+  [270, 299, "charlotte"],
+  [300, 319, "atlanta"],
+  [320, 326, "jacksonville"],
+  [327, 329, "orlando"],
+  [330, 334, "miami"],
+  [335, 342, "tampa"],
+  [344, 347, "orlando"],
+  [349, 349, "miami"],
+  [350, 369, "atlanta"],
+  [370, 397, "nashville"],
+  [398, 399, "atlanta"],
+  [400, 418, "cincinnati"],
+  [420, 427, "nashville"],
+  [430, 439, "columbus"],
+  [440, 449, "cleveland"],
+  [450, 459, "cincinnati"],
+  [460, 479, "indianapolis"],
+  [480, 499, "detroit"],
+  [500, 528, "minneapolis"],
+  [530, 549, "milwaukee"],
+  [550, 567, "minneapolis"],
+  [569, 569, "washington"],
+  [570, 588, "minneapolis"],
+  [590, 599, "seattle"],
+  [600, 619, "chicago"],
+  [620, 639, "st-louis"],
+  [640, 658, "kansas-city"],
+  [660, 693, "kansas-city"],
+  [700, 715, "houston"],
+  [716, 769, "dallas"],
+  [770, 779, "houston"],
+  [780, 785, "san-antonio"],
+  [786, 789, "austin"],
+  [790, 799, "dallas"],
+  [800, 831, "denver"],
+  [832, 838, "portland"],
+  [840, 847, "denver"],
+  [850, 885, "phoenix"],
+  [889, 898, "las-vegas"],
+  [900, 918, "los-angeles"],
+  [919, 921, "san-diego"],
+  [922, 925, "riverside"],
+  [926, 935, "los-angeles"],
+  [936, 939, "san-jose"],
+  [940, 949, "san-francisco"],
+  [950, 951, "san-jose"],
+  [952, 961, "sacramento"],
+  [967, 968, "los-angeles"],
+  [970, 979, "portland"],
+  [980, 999, "seattle"],
+];
+
+/** Map a valid 5-digit US ZIP to its nearest US metro slug (40-city list). Returns null for non-ZIPs. */
+export function zipToNearestMetro(zip: string): string | null {
+  if (!/^\d{5}$/.test(zip)) return null;
+  const p = parseInt(zip.slice(0, 3), 10);
+  for (const [a, b, slug] of ZIP3_TO_METRO) {
+    if (p >= a && p <= b) return slug;
+  }
+  return null;
+}

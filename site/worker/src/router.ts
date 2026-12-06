@@ -74,7 +74,7 @@ import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-ki
 import { handleDnsClaim, claimStatus, claimLine, CLAIM_FLOAT_TOKEN } from "./dns-claim";
 import { handlePageClaim } from "./page-claim";
 import { listStallCards, stallItem, submitStall, submitStallFollows, STALL_LIMITS } from "./stall";
-import { areaPick } from "./areas";
+import { areaPick, metroLabel, resolveCityOrMetro, zipToNearestMetro } from "./areas";
 import { cardKey, offersForCards, submitOffer, OFFER_LIMITS } from "./offer";
 import { itemFilter, listLocalItems } from "./items";
 import { setQueueStatus } from "./submissions";
@@ -942,13 +942,30 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       condition: g("condition") || undefined, type: g("type") || undefined, brand_strict: g("brand_strict") === "1" || g("brand_strict") === "true" };
   };
 
-  /** One call: a product's landed price at a ZIP across indexed offers (+ live Shopify Catalog with live=1), store facts on every row. */
+  /** One call: a product's landed price at a ZIP (or city-only item search without guessing tax) across indexed offers (+ live Shopify Catalog with live=1). */
   const landedCall = async (g: (k: string) => string | null | undefined) => {
-    const zip = g("zip");
-    if (!zip) return { ok: false as const, param: "zip", message: "zip=<5-digit US ZIP> is required" };
-    if (!validZip(zip)) return { ok: false as const, param: "zip", message: ZIP_ERROR };
+    const rawZip = (g("zip") ?? "").trim();
+    const rawCity = (g("city") ?? g("metro") ?? "").trim();
+    let zip: string | null = null;
+    let city: string | null = null;
+    if (rawZip) {
+      if (!validZip(rawZip)) return { ok: false as const, param: "zip", message: ZIP_ERROR };
+      zip = rawZip;
+      city = zipToNearestMetro(rawZip);
+    } else if (rawCity) {
+      if (/^\d{5}$/.test(rawCity)) {
+        if (!validZip(rawCity)) return { ok: false as const, param: "zip", message: ZIP_ERROR };
+        zip = rawCity;
+        city = zipToNearestMetro(rawCity);
+      } else {
+        city = resolveCityOrMetro(rawCity);
+        if (!city) return { ok: false as const, param: "city", message: "city must be one of the 40 US cities (e.g. New York, Chicago) or a 5-digit US ZIP" };
+      }
+    } else {
+      return { ok: false as const, param: "zip", message: "city=<US city> or zip=<5-digit US ZIP> is required" };
+    }
     const url = g("url");
-    const q0 = offerQuery(g);
+    const q0 = offerQuery((k) => (k === "zip" ? zip : g(k)));
     if (typeof q0 === "string") return { ok: false as const, param: "zip", message: q0 };
     const mlRaw = g("max_landed");
     const maxLanded = mlRaw ? Number(mlRaw) : undefined;
@@ -963,7 +980,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const before = rows.length;
     const pf = applyProductFilters(rows.map((i) => (i.source === "klickymart-observed" ? annotate(i, q.q) : i)), { condition: q.condition, type: q.type, brand_strict: q.brand_strict });
     const dd = dedupe(pf.rows); rows = dd.rows;
-    await attachCheckoutQuotes(rows, zip); // CK-4: before max_landed + sort, same path for HTTP and MCP
+    if (zip) await attachCheckoutQuotes(rows, zip); // CK-4: before max_landed + sort, same path for HTTP and MCP
     // max_landed = budget on the delivered total (price + shipping + est. tax). Rows whose total is unknown are left out and counted.
     const ml = maxLanded;
     let mlOver = 0, mlUnknown = 0;
@@ -975,9 +992,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const blocked = rows.filter((i) => i.agent_usable === false).length;
     const lvb = b.live_shopify_catalog as Record<string, any> | undefined;
     const condUnknown = pf.condition_unknown_dropped + Number(lvb?.condition_unknown_dropped ?? 0);
-    return { ok: true as const, body: { query: { ...q, live, ...(maxLanded !== undefined ? { max_landed: maxLanded } : {}) }, zip,
+    return { ok: true as const, body: { query: { ...q, city, live, ...(maxLanded !== undefined ? { max_landed: maxLanded } : {}) }, zip, city, city_label: city ? metroLabel(city) : null,
+      ...(zip ? {} : { city_note: "City search shows item prices without shipping or tax. Add a 5-digit US ZIP for a shipping and tax estimate." }),
       max_price_applies_to: "item price only (before shipping and tax); use max_landed for a delivered-total budget",
-      ...(maxLanded !== undefined ? { max_landed_applies_to: "est_total = price + shipping + estimated sales tax at this ZIP; rows with an unknown est_total are left out", dropped_by_max_landed: { over_budget: mlOver, total_unknown: mlUnknown } } : {}), state: zipToState(zip), count: rows.length, items: rows,
+      ...(maxLanded !== undefined ? { max_landed_applies_to: "est_total = price + shipping + estimated sales tax at this ZIP; rows with an unknown est_total are left out", dropped_by_max_landed: { over_budget: mlOver, total_unknown: mlUnknown } } : {}), state: zip ? zipToState(zip) : null, count: rows.length, items: rows,
       ranking: "stores an agent can use first (agent_usable true: our probe confirmed add-to-cart or reached the payment step), then stores not checked or not confirmed yet, then stores that may not ship to the US (with a US ZIP), then price outliers, then stores an agent must not use (blocked-tos, agents-not-welcome, error) last; within each, rows with a known landed total first (cheapest first), then by item price; brand look-alikes (e.g. 'B0SE') after their group. est_total is null unless price, shipping and tax are all known",
       agent_usable_note: "Every row has agent_usable (true / false / null = store not checked yet), store_status and flags[]. Rows with agent_usable=false are listed so you know they exist, not as options.",
       not_usable_rows: blocked, price_outliers: outliers,
@@ -1005,7 +1023,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return Response.json({ ...t.value, param_help: TEMPLATE_HELP }, { headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   }
   if (path === "/report" && request.method === "GET") {
-    const ex = experienceTemplate({ domain: "example.com", depth: "browse", basis: "directory", guest: "unknown", account_required: "unknown", pay_offered: ["card", "ln", "spay"], region: "660", agent: "my-agent/1.0", narrative: "EXAMPLE ONLY, written from KlickyMart data with no visit. Set basis=visit and a deeper depth only for what you actually did." }, aTagFor("example.com"));
+    const ex = experienceTemplate({ domain: "example.com", depth: "browse", basis: "directory", guest: "unknown", account_required: "unknown", pay_offered: ["card", "ln", "spay"], region: "100", agent: "my-agent/1.0", narrative: "EXAMPLE ONLY, written from KlickyMart data with no visit. Set basis=visit and a deeper depth only for what you actually did." }, aTagFor("example.com"));
     return new Response(renderReport(origin, shell, ex.ok ? JSON.stringify(ex.value.unsigned_event, null, 1) : ""), { headers: { "Content-Type": "text/html; charset=utf-8",
       // In-browser signing page: scripts only from this origin, network only to this origin and wss:// relays, no framing.
       // Strict: no inline script (none on this page, so no hashes needed); scripts only from this origin (the pinned,
@@ -1052,15 +1070,16 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/landed" && request.method === "GET") {
     const wantsHtml = url.searchParams.get("format") === "html" || (accept0.includes("text/html") && url.searchParams.get("format") !== "json");
+    const isLive = url.searchParams.get("live") === "1" || url.searchParams.get("live") === "true";
     const r = await landedCall((k) => url.searchParams.get(k));
     if (!r.ok) {
       if (!wantsHtml) return err400(r.param, r.message);
-      return new Response(renderLandedGoods(origin, shell, { ok: false, param: r.param, message: r.message, q: url.searchParams.get("q") ?? "", zip: url.searchParams.get("zip") ?? "" }, { version: snap.version, tsMin: snap.meta.ts_min, tsMax: snap.meta.ts_max }), { status: 400, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(renderLandedGoods(origin, shell, { ok: false, param: r.param, message: r.message, q: url.searchParams.get("q") ?? "", place: url.searchParams.get("city") ?? url.searchParams.get("zip") ?? "" }, { version: snap.version, tsMin: snap.meta.ts_min, tsMax: snap.meta.ts_max }), { status: 400, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
     }
     await attachObserved(r.body as Record<string, unknown>);
     const body = { ...licenseMetaBlock(), ...r.body };
-    if (wantsHtml) return new Response(renderLandedGoods(origin, shell, { ok: true, body }, { version: snap.version, tsMin: snap.meta.ts_min, tsMax: snap.meta.ts_max }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": url.searchParams.get("live") === "1" ? "no-store" : "public, max-age=60" } });
-    return Response.json(body, { headers: { ...apiHeaders(snap.version, 0), ...(url.searchParams.get("live") === "1" ? { "Cache-Control": "no-store" } : {}) } });
+    if (wantsHtml) return new Response(renderLandedGoods(origin, shell, { ok: true, body }, { version: snap.version, tsMin: snap.meta.ts_min, tsMax: snap.meta.ts_max }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": isLive ? "no-store" : "public, max-age=60" } });
+    return Response.json(body, { headers: { ...apiHeaders(snap.version, 0), ...(isLive ? { "Cache-Control": "no-store" } : {}) } });
   }
 
   if (path === "/offers" && request.method === "GET") {

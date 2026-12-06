@@ -72,7 +72,7 @@ export function expDomain(tags: string[][]): string | null {
 export function coarseRegion(v: string | undefined): Res<string | null> {
   if (!v) return { ok: true, value: null };
   if (/^\d{3}$/.test(v) || /^[A-Z]{2}(-[A-Z0-9]{1,3})?$/.test(v)) return { ok: true, value: v };
-  return fail("region_too_precise", "region must be a ZIP3 like 660, a state like US-KS, or a country like US; never a full ZIP or address");
+  return fail("region_too_precise", "region must be a ZIP3 like 100, a state like US-NY, or a country like US; never a full ZIP or address");
 }
 
 export function parseExperience(input: unknown, knownDomain: (d: string) => boolean, now = Date.now(), opts: { maxAgeS?: number } = {}): Res<Experience> {
@@ -398,8 +398,8 @@ export function checkoutPreset(a: Record<string, unknown>): Res<Record<string, u
   const dep = g("depth") ?? "payment"; if (!CHECKOUT_PRESET_DEPTHS.includes(dep)) return fail("bad_depth", "preset=checkout: depth must be payment (default), paid or delivered");
   b.depth = dep;
   const reg = g("region");
-  if (!reg) return fail("missing_region", "preset=checkout needs region = the first 3 digits of the ship-to ZIP (e.g. 660). Never send the full ZIP");
-  if (!/^\d{3}$/.test(reg)) return fail("region_too_precise", /^\d{5}/.test(reg) ? "region must be ZIP3 (first 3 digits); a full ZIP is never accepted" : "preset=checkout: region must be a ZIP3 like 660");
+  if (!reg) return fail("missing_region", "preset=checkout needs region = the first 3 digits of the ship-to ZIP (e.g. 100). Never send the full ZIP");
+  if (!/^\d{3}$/.test(reg)) return fail("region_too_precise", /^\d{5}/.test(reg) ? "region must be ZIP3 (first 3 digits); a full ZIP is never accepted" : "preset=checkout: region must be a ZIP3 like 100");
   if (g("price_seen") === undefined && g("price") !== undefined) { b.price_seen = b.price; delete b.price; }
   // CK-2: strict money (plain decimal, max 2 dp, caps); no exponents, hex, NaN, Infinity or negatives.
   const cap = (k: string) => (k === "shipping" ? MAX_SHIPPING_USD : MAX_SUBTOTAL_USD);
