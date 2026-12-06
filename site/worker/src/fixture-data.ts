@@ -6,7 +6,7 @@ export const CATALOG_ASSET_PATHS = {
   offers: "/_catalog/offers.ndjson",
   manifest: "/_catalog/manifest.json",
 } as const;
-/** Every catalog event in public/_catalog/ was id- and signature-checked at build time (3843 events). */
+/** Every catalog event in public/_catalog/ was id- and signature-checked at build time (3943 events). */
 export const EMBEDDED_EVENTS_VERIFIED_AT_BUILD = true;
 /** Full catalog is served from env.ASSETS (not inlined in the Worker bundle). */
 export const EMBEDDED_EVENTS_NDJSON = "";
