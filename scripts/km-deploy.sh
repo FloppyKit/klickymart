@@ -96,6 +96,7 @@ cd "$D/site"
 sed -i 's/database_id = "REPLACE_AT_DEPLOY"/database_id = "449bc56a-16f8-47f6-8a38-3d42060a3cfc"/; s/^id = "REPLACE_AT_DEPLOY"/id = "a613af5d9f944989b3bfd52e169d7267"/' wrangler.toml
 ! grep -q REPLACE_AT_DEPLOY wrangler.toml
 ln -s "$REPO/site/node_modules" node_modules
+node scripts/embed-fixtures.js 2>&1 | scrub
 timeout 300 npx wrangler d1 migrations apply klickymart --remote --env production 2>&1 | scrub | tail -4
 timeout 300 npx wrangler deploy --env production --message "git:$SHA" 2>&1 | grep -E "Version ID|Uploaded|ERROR|error" | scrub
 if timeout 60 bash "$REPO/scripts/km-smoke.sh" > "$D/smoke.out" 2>&1 && ! grep -q '^FAIL' "$D/smoke.out"; then
