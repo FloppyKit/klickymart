@@ -136,34 +136,64 @@ if [ -z "$BODY" ]; then
   echo "  CHECK relay_ingest_fresh: WARN (unverifiable)"
   return
 fi
-printf '%s' "$BODY" | python3 -c '
-import json, sys
+KM_INGEST_JSON="$BODY" python3 - "$REPO/site/wrangler.toml" <<'PY'
+import json, os, re, sys
+
+toml_path = sys.argv[1]
+configured = []
 try:
-    d = json.load(sys.stdin)
+    txt = open(toml_path, encoding="utf-8").read()
+    blocks = re.split(r"(?m)^(?=\[)", txt)
+    prod = next((b for b in blocks if b.startswith("[env.production.vars]")), "")
+    m = re.search(r'(?m)^RELAY_URLS\s*=\s*"([^"]+)"', prod)
+    if m:
+        configured = [u.strip() for u in re.split(r"[\s,]+", m.group(1)) if u.strip()]
+except Exception:
+    configured = []
+
+try:
+    d = json.loads(os.environ.get("KM_INGEST_JSON", ""))
 except Exception as e:
     print(f"  ingest stats: invalid JSON ({e})")
     print("  CHECK relay_ingest_fresh: WARN (unverifiable)")
     sys.exit(0)
+
 relays = d.get("relays")
 if not isinstance(relays, dict) or not relays:
     print("  relays: none reported")
     print("  CHECK relay_ingest_fresh: WARN (stale >48h)")
     sys.exit(0)
+
+def fmt_lag(lag):
+    if isinstance(lag, (int, float)) and not isinstance(lag, bool) and lag >= 0:
+        return f"{int(lag)}s ({lag/3600:.1f}h)", lag <= 172800
+    return "unknown", False
+
 fresh = False
-for url, info in relays.items():
+check_list = configured if configured else list(relays.keys())
+for url in check_list:
+    info = relays.get(url)
     if not isinstance(info, dict):
+        print(f"  {url:<28} lag={'not-reported':<18} events={0:<7} last_error=none (configured)")
         continue
-    lag = info.get("lag_s")
+    lag_str, is_fresh = fmt_lag(info.get("lag_s"))
+    if is_fresh:
+        fresh = True
     err = str(info.get("last_error") or "none").replace("\n", " ")[:120]
     ev = info.get("events_total", 0)
-    if isinstance(lag, (int, float)) and not isinstance(lag, bool) and lag >= 0:
-        if lag <= 172800:
-            fresh = True
-        lag_str = f"{int(lag)}s ({lag/3600:.1f}h)"
-    else:
-        lag_str = "unknown"
     print(f"  {url:<28} lag={lag_str:<18} events={ev:<7} last_error={err}")
+
+if configured:
+    cfg_set = set(configured)
+    for url, info in relays.items():
+        if url in cfg_set or not isinstance(info, dict):
+            continue
+        lag_str, _ = fmt_lag(info.get("lag_s"))
+        err = str(info.get("last_error") or "none").replace("\n", " ")[:120]
+        ev = info.get("events_total", 0)
+        print(f"  {url:<28} lag={lag_str:<18} events={ev:<7} last_error={err} [historical/unconfigured]")
+
 print("  CHECK relay_ingest_fresh:", "PASS" if fresh else "WARN (stale >48h)")
-'
+PY
 }
 { main; relay_ingest; jobs_and_keys; } 2>&1 | scrub
