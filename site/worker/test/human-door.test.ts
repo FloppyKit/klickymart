@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { SELF } from "cloudflare:test";
 import { normalizeMetro, resolveCityOrMetro, zipToNearestMetro } from "../src/areas";
 import { renderLandedGoods } from "../src/render/pages";
-import { validZip } from "../src/landed";
+import { validZip, zipToState } from "../src/landed";
 
 const O = "https://example.com";
 
@@ -225,6 +225,32 @@ describe("goods plus US city or ZIP", () => {
         const slug = zipToNearestMetro(z);
         expect(slug, `ZIP ${z} accepted by validZip must map to a metro`).not.toBeNull();
         expect(normalizeMetro(slug)).toBe(slug);
+      }
+    }
+  });
+
+  it("accepts USPS military (AE/AA/AP) and Pacific territory (969) ZIPs on /landed without inventing state tax", async () => {
+    const cases: Array<[string, string, string]> = [
+      ["09001", "AE", "new-york"],
+      ["09901", "AE", "new-york"],
+      ["34001", "AA", "miami"],
+      ["96201", "AP", "san-francisco"],
+      ["96601", "AP", "san-francisco"],
+      ["96910", "GU", "los-angeles"],
+    ];
+    for (const [zip, expectedState, expectedMetro] of cases) {
+      expect(validZip(zip), `${zip} must pass validZip`).toBe(zip);
+      expect(zipToState(zip), `${zip} state`).toBe(expectedState);
+      const r = await SELF.fetch(`${O}/landed?zip=${zip}&q=headphones&format=json`);
+      expect(r.status, `/landed?zip=${zip}`).toBe(200);
+      const j = (await r.json()) as { zip: string; state: string; city: string; items: Array<{ est_tax?: number | null; est_total?: number | null; tax?: unknown }> };
+      expect(j.zip).toBe(zip);
+      expect(j.state).toBe(expectedState);
+      expect(j.city).toBe(expectedMetro);
+      for (const item of j.items) {
+        // Military/Pacific territories have no US state sales tax entry: never invent FL/CA/NY tax
+        expect(item.est_tax ?? null, `${zip} must not invent est_tax`).toBeNull();
+        expect(item.est_total ?? null, `${zip} must not invent est_total`).toBeNull();
       }
     }
   });
