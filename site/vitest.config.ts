@@ -42,7 +42,7 @@ export default defineConfig(async () => {
     ],
     test: {
       setupFiles: ["./worker/test/setup.ts"],
-      exclude: ["**/e2e/**", "**/node_modules/**"],
+      exclude: ["**/e2e/**", "**/node_modules/**", "**/worker/test/node/**"],
     },
   };
 });

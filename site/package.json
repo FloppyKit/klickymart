@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "wrangler dev --local --port 8787",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.embed.config.ts",
     "test:watch": "vitest",
     "bench": "tsx worker/bench/bench.ts",
     "ingest": "tsx scripts/ingest.ts",
