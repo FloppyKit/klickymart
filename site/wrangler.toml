@@ -53,8 +53,8 @@ KM_TRUST_RELAY = ""  # our own relay (wss://...) for kind-3/kind-1 reads; empty 
 SITE_ORIGIN = "https://klickymart.com"
 SNAPSHOT_TTL_S = "60"
 CONTACT = "bot@klickymart.com"
-# Comma-separated or JSON array of wss:// URLs (placeholder until relay is live).
-RELAY_URLS = "wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net"
+# Comma-separated or JSON array of wss:// URLs (relay.klickymart.com primary; damus dropped due to persistent HTTP 403).
+RELAY_URLS = "wss://relay.klickymart.com,wss://nos.lol,wss://relay.primal.net"
 # Set PREVIEW_DATA = "1" in a preview deployment to load synthetic *.example records only.
 # PREVIEW_DATA = "0"
 
@@ -115,4 +115,4 @@ LNURL_FORWARD_ZAP = "majorbadger18@primal.net"
 SITE_ZAP_PUBKEY_HEX = "8a9cdf5624acbed82094d5954137d7febc8f1c41f9cad1ce665bdf40236fd8e4"  # KlickyMart Nostr account npub132wd743y4jldsgy56k25zd7hl67g78zpl89drnnxt005qgm0mrjqfz25ah (public). R9-001: zap requests to zap@ must p-tag this key; unset = zaps refused.
 SNAPSHOT_TTL_S = "60"
 CONTACT = "bot@klickymart.com"
-RELAY_URLS = "wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net"
+RELAY_URLS = "wss://relay.klickymart.com,wss://nos.lol,wss://relay.primal.net"

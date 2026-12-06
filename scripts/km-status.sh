@@ -127,4 +127,43 @@ K=$(find "${ROOTS[@]}" -xdev \( -name node_modules -o -name '.venv*' -o -name si
 fi
 if [ -n "$K" ]; then echo "$K" | sed 's/^/  /'; echo "  CHECK no_keys_under_workspace: FAIL ($(echo "$K" | wc -l) file(s))"; else echo "  CHECK no_keys_under_workspace: PASS"; fi
 }
-{ main; jobs_and_keys; } 2>&1 | scrub
+relay_ingest(){
+INGEST_URL=${KM_INGEST_URL:-https://klickymart.com/stats/ingest.json}
+echo; echo "== Relay ingest freshness ($INGEST_URL)"
+BODY=$(timeout 20 curl -fsS --max-time 15 "$INGEST_URL" 2>/dev/null || true)
+if [ -z "$BODY" ]; then
+  echo "  ingest stats: unavailable (request failed or timed out)"
+  echo "  CHECK relay_ingest_fresh: WARN (unverifiable)"
+  return
+fi
+printf '%s' "$BODY" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception as e:
+    print(f"  ingest stats: invalid JSON ({e})")
+    print("  CHECK relay_ingest_fresh: WARN (unverifiable)")
+    sys.exit(0)
+relays = d.get("relays")
+if not isinstance(relays, dict) or not relays:
+    print("  relays: none reported")
+    print("  CHECK relay_ingest_fresh: WARN (stale >48h)")
+    sys.exit(0)
+fresh = False
+for url, info in relays.items():
+    if not isinstance(info, dict):
+        continue
+    lag = info.get("lag_s")
+    err = str(info.get("last_error") or "none").replace("\n", " ")[:120]
+    ev = info.get("events_total", 0)
+    if isinstance(lag, (int, float)) and not isinstance(lag, bool) and lag >= 0:
+        if lag <= 172800:
+            fresh = True
+        lag_str = f"{int(lag)}s ({lag/3600:.1f}h)"
+    else:
+        lag_str = "unknown"
+    print(f"  {url:<28} lag={lag_str:<18} events={ev:<7} last_error={err}")
+print("  CHECK relay_ingest_fresh:", "PASS" if fresh else "WARN (stale >48h)")
+'
+}
+{ main; relay_ingest; jobs_and_keys; } 2>&1 | scrub

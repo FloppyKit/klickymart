@@ -92,8 +92,10 @@ describe("wrangler production config", () => {
     expect(toml).toContain("custom_domain = true");
     expect(toml).toContain('pattern = "www.klickymart.com"');
     expect(toml).toContain("RELAY_URLS");
-    expect(toml).not.toMatch(/^RELAY_URLS\s*=.*relay\.klickymart\.com/m);
-    expect(toml).toContain('RELAY_URLS = "wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net"');
+    const blocks = toml.split(/^\[/m);
+    const prodVars = blocks.find((b) => b.startsWith("env.production.vars]")) ?? "";
+    expect(prodVars).toContain('RELAY_URLS = "wss://relay.klickymart.com,wss://nos.lol,wss://relay.primal.net"');
+    expect(prodVars).not.toMatch(/^RELAY_URLS\s*=.*relay\.damus\.io/m);
   });
 
   // GO-KM-CRAWL-QUEUE: pending-crawl queue + live-result domain queue are on in production only.
