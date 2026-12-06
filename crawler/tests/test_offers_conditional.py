@@ -157,11 +157,23 @@ class ConditionalOffersTests(unittest.TestCase):
         self.assertEqual(r3["offers"][0]["price"], 179.0)
         self.assertEqual(r3["offers"][0]["t"], "2026-12-03T00:00:00Z")
 
-    def test_missing_validator_does_not_skip_and_304_without_prior_fails_closed(self):
+    def test_missing_validator_does_not_skip_and_304_without_prior_or_validator_fails_closed(self):
         state = {}
         r = offers.reconcile_offers_state("https://shop.example/p/x", 304, [], {}, state, now="2026-12-06T00:00:00Z")
         self.assertEqual(r["status"], "304-without-prior")
         self.assertEqual(r["offers"], [])
+
+        # Prior offers exist, but neither ETag nor Last-Modified was stored: unsolicited 304 must fail closed.
+        url = "https://shop.example/p/no-validators"
+        raw = [{"domain": "shop.example", "key": {"sku": "NV1", "name": "Mug"}, "price": 12.0, "cur": "USD", "stock": "in", "url": url, "method": "jsonld", "src": url}]
+        offers.reconcile_offers_state(url, 200, raw, {}, state, now="2026-12-05T00:00:00Z")
+        self.assertIsNone(state[url]["etag"])
+        self.assertIsNone(state[url]["last_modified"])
+        r2 = offers.reconcile_offers_state(url, 304, [], {}, state, now="2026-12-06T00:00:00Z")
+        self.assertEqual(r2["status"], "304-without-validator")
+        self.assertEqual(r2["offers"], [])
+        self.assertEqual(state[url]["unchanged_streak"], 0)
+        self.assertEqual(state[url]["last_checked"], "2026-12-05T00:00:00Z")
 
     def test_crawl_end_to_end_offline_304_reuses_offers_and_skips_currency_refetch(self):
         state = {}

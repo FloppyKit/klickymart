@@ -91,7 +91,8 @@ def reconcile_offers_state(url, status, new_offers, resp_headers, state, now=Non
         prev = prev if isinstance(prev, dict) else None
 
         if status == 304:
-            if prev and isinstance(prev.get("offers"), list):
+            has_validator = bool(prev and (prev.get("etag") or prev.get("last_modified")))
+            if prev and isinstance(prev.get("offers"), list) and has_validator:
                 prior_offers = copy.deepcopy(prev["offers"])
                 entry = {
                     "etag": etag or prev.get("etag"),
@@ -105,7 +106,8 @@ def reconcile_offers_state(url, status, new_offers, resp_headers, state, now=Non
                 if isinstance(state, dict):
                     state[url] = entry
                 return {"status": "unchanged-304", "offers": copy.deepcopy(prior_offers), "entry": entry}
-            return {"status": "304-without-prior", "offers": [], "entry": prev}
+            reason = "304-without-validator" if (prev and isinstance(prev.get("offers"), list)) else "304-without-prior"
+            return {"status": reason, "offers": [], "entry": prev}
 
         if status != 200:
             return {"status": f"http-{status}", "offers": [], "entry": prev}
