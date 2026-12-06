@@ -171,7 +171,7 @@ describe("goods plus US city or ZIP", () => {
   it("badges live Shopify Catalog cards as uncached and distinguishes observed vs live counts", () => {
     const html = renderLandedGoods(
       O,
-      { previewData: false, siteTip: null },
+      { previewData: false, siteTip: null, landscapeReach: 0, landscapeBtc: 0 },
       {
         ok: true,
         body: {
