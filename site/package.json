@@ -16,7 +16,7 @@
     "predev": "node scripts/gen-submit-data.js && node scripts/embed-fixtures.js && node scripts/copy-vendor.js",
     "gen-submit-data": "node scripts/gen-submit-data.js",
     "check:fixtures": "node scripts/embed-fixtures.js --check",
-    "pretest": "node scripts/gen-submit-data.js"
+    "pretest": "node scripts/gen-submit-data.js && node scripts/embed-fixtures.js --if-stale"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",

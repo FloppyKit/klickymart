@@ -223,13 +223,12 @@ export async function submitReport(db: D1Database, ev: { id: string; pubkey: str
     note: `Counted once per reporter key; a note is flagged only when ${FLAG_LIMITS.minReporters}+ independent keys report it. Reporters are checked for gaming too. You may also publish this report to relays yourself.` } };
 }
 
-/** Crawl-side inputs (from the snapshot and our offers file). */
-export async function buildFlagStatic(snap: { rows: { d: string; pay_online: number; pay_instore: number }[] }): Promise<FlagStatic> {
+/** Crawl-side inputs (from the snapshot and our static offers catalog). */
+export async function buildFlagStatic(snap: { rows: { d: string; pay_online: number; pay_instore: number }[] }, env?: { ASSETS?: Fetcher }): Promise<FlagStatic> {
   const crawlPrices = new Map<string, { min: number; max: number; n: number }>();
   try {
-    const { EMBEDDED_OFFERS_NDJSON } = await import("./fixture-offers");
-    const { parseOffers } = await import("./offers");
-    for (const o of parseOffers(EMBEDDED_OFFERS_NDJSON || "")) {
+    const { loadCatalogOffers } = await import("./catalog-assets");
+    for (const o of await loadCatalogOffers(env ?? {})) {
       const p = o.dn?.price_usd ?? o.p; if (!(p > 0) || (o.c && o.c !== "USD")) continue;
       const c = crawlPrices.get(o.d); crawlPrices.set(o.d, c ? { min: Math.min(c.min, p), max: Math.max(c.max, p), n: c.n + 1 } : { min: p, max: p, n: 1 });
     }

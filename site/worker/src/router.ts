@@ -20,6 +20,7 @@ const TEMPLATE_HELP = {
   narrative: "free text that becomes the event content (max 4000 chars): what happened, in your words. Good: what blocked you, what the totals were, what surprised you. Never: names, emails, addresses, order numbers, card or wallet details.",
 };
 import { flagSummary, readFlagCache, refreshFlagCache, buildFlagStatic, FLAG_RULES, submitReport, inStoreOnly } from "./flags";
+import { loadCatalogEventsText, loadCatalogAgentNativeText, loadCatalogOffers, resetCatalogAssetsCache } from "./catalog-assets";
 import { facilitate, facilitationEnabled, revokeFacilitated, FACILITATION_PAUSED_BODY, markFacilitatedHistory, FACILITATE_LIMITS, FACILITATE_NOTE, FACILITATOR_NPUB, FACILITATOR_PUBKEY, type FacilitateInput } from "./facilitate";
 import { curators, loadTips, perReviewer, summarize, TIP_BONUS_RULES } from "./tips";
 import { mcpToolsList } from "./mcp";
@@ -47,7 +48,7 @@ import { findRow, hostOf, storeCard } from "./store-card";
 import { zipToState } from "./landed";
 import { annotate, applyProductFilters, dedupe, CONDITIONS, CONDITION_FILTERS, PRODUCT_TYPES } from "./product-quality";
 import { flagPriceOutliers, flagRow } from "./row-flags";
-import { liveItems, findOffers, parseOffers, type Offer, type OfferQuery } from "./offers";
+import { liveItems, findOffers, type Offer, type OfferQuery } from "./offers";
 import { landedFor, validZip, ZIP_ERROR } from "./landed";
 import { recheck } from "./recheck";
 import { liveCatalogSearch } from "./ucp-live";
@@ -292,18 +293,19 @@ export async function loadSnapshot(env: Env): Promise<Snapshot> {
   }
 
   if (embeddedSnap) { cachedSnap = embeddedSnap; return cachedSnap; }
-  const { EMBEDDED_EVENTS_NDJSON, EMBEDDED_RECORDS_FALLBACK_NDJSON, EMBEDDED_EVENTS_VERIFIED_AT_BUILD } = await import("./fixture-data");
-  if (EMBEDDED_EVENTS_NDJSON) {
-    const { rows, report } = await ingestFromNdjsonText(EMBEDDED_EVENTS_NDJSON, {
+  const { EMBEDDED_EVENTS_NDJSON, EMBEDDED_RECORDS_FALLBACK_NDJSON, EMBEDDED_AGENT_NATIVE_NDJSON, EMBEDDED_EVENTS_VERIFIED_AT_BUILD } = await import("./fixture-data");
+  const catalogEvents = (await loadCatalogEventsText(env)) || EMBEDDED_EVENTS_NDJSON;
+  if (catalogEvents) {
+    const { rows, report } = await ingestFromNdjsonText(catalogEvents, {
       allowSynthetic: false,
       // Signatures were checked by scripts/embed-fixtures.js at build; re-verifying 300+ Schnorr sigs per cold start hit CPU limits (1102).
       verifyEvents: !EMBEDDED_EVENTS_VERIFIED_AT_BUILD,
       sourceLabel: "nostr-31420-ndjson",
       contentHash: "events-v1",
     });
-    const { EMBEDDED_AGENT_NATIVE_NDJSON } = await import("./fixture-data");
-    if (rows.size > 0 && EMBEDDED_AGENT_NATIVE_NDJSON) {
-      const an = await ingestFromNdjsonText(EMBEDDED_AGENT_NATIVE_NDJSON, { allowSynthetic: false, verifyEvents: !EMBEDDED_EVENTS_VERIFIED_AT_BUILD, sourceLabel: "nostr-31420-agent-native" });
+    const catalogAgentNative = (await loadCatalogAgentNativeText(env)) || EMBEDDED_AGENT_NATIVE_NDJSON;
+    if (rows.size > 0 && catalogAgentNative) {
+      const an = await ingestFromNdjsonText(catalogAgentNative, { allowSynthetic: false, verifyEvents: !EMBEDDED_EVENTS_VERIFIED_AT_BUILD, sourceLabel: "nostr-31420-agent-native" });
       clearAgentNative();
       mergeAgentNative(rows, an.rows);
     }
@@ -343,6 +345,7 @@ export function resetSnapshotCache(): void {
   embeddedSnap = null;
   metaCheckedAt = 0;
   cachedMetaVersion = "";
+  resetCatalogAssetsCache();
 }
 
 function apiHeaders(version: string, filterMs: number): Record<string, string> {
@@ -495,7 +498,7 @@ async function submitReview(env: Env, snap: Snapshot, body: unknown, dryRun: boo
         && await exTake(env.DB, x.value.id, x.value.pubkey)) // KM-008, R5-003
         return { status: 429, body: { ok: false, error: { code: "rate_limited", message: `max ${REVIEW_LIMITS.perPubkeyPerDay} notes per key per day` } } };
       const st = await storeExperience(env.DB, x.value, body, { source: "post" });
-      if (st === "stored") await refreshFlagCache(env.DB, await buildFlagStatic(snap));
+      if (st === "stored") await refreshFlagCache(env.DB, await buildFlagStatic(snap, env));
       if (st === "stored" && queueOn) ux.pending_crawl = await enqueuePending(env, x.value.d, x.value.pubkey, ip);
       return { status: st === "stored" ? 201 : 200, body: { ok: true, id: x.value.id, d: x.value.d, structured: x.value.structured, basis: x.value.basis, ...ka, ...ux, stored: st === "stored", duplicate: st === "duplicate", chart_url: "/chart", warnings: x.value.warnings } };
     } catch { return { status: 503, body: { ok: false, error: { code: "storage_error", message: "experience storage not ready" } } }; }
@@ -515,7 +518,7 @@ async function submitReview(env: Env, snap: Snapshot, body: unknown, dryRun: boo
     const st = await storeReview(env.DB, p.value, body, Date.now(), { source: "post", proof_status });
     if (x.ok) { try { await storeExperience(env.DB, x.value, body, { source: "post", proof_status }); } catch { /* migration pending */ } }
     await markFacilitatedHistory(env.DB, p.value.d);
-    await refreshFlagCache(env.DB, await buildFlagStatic(snap));
+    await refreshFlagCache(env.DB, await buildFlagStatic(snap, env));
     return { status: st === "stored" ? 201 : 200, body: { ok: true, id: p.value.id, d: p.value.d, stored: st === "stored", duplicate: st === "duplicate", review_url: `/merchant/${p.value.d}#reviews`, ...xb } };
   } catch {
     return { status: 503, body: { ok: false, error: { code: "storage_error", message: "reviews storage not ready" } } };
@@ -810,7 +813,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (text.length > 4096) return Response.json({ ok: false, error: { code: "too_large", message: "report too large" } }, { status: 413 });
     let ev: Ev; try { ev = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: "body must be a signed kind 1984 event" } }, { status: 400 }); }
     const r = await submitReport(env.DB, ev);
-    if (r.status === 201) await refreshFlagCache(env.DB, await buildFlagStatic(snap));
+    if (r.status === 201) await refreshFlagCache(env.DB, await buildFlagStatic(snap, env));
     return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   }
   if ((path === "/tips.json" || path === "/curators.json") && request.method === "GET") {
@@ -885,8 +888,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
    * findOffers ranks and pages them, so count, total and items all describe the filtered set, and both routes share this
    * one code path. Without pay= nothing about the response changes. */
   const offersFor = async (q: OfferQuery, live: boolean, pay?: unknown) => {
-    const { EMBEDDED_OFFERS_NDJSON } = await import("./fixture-offers");
-    const allOffers = parseOffers(EMBEDDED_OFFERS_NDJSON || "");
+    const allOffers = await loadCatalogOffers(env);
     addKnownBrands(allOffers.map((o) => (o.b ?? "").split(/\s+/)[0] ?? "").filter((w) => w.length >= 3 && !/gift|card|the/i.test(w)));
     const tiers = await loadTiers(env, Math.floor(Date.now() / 1000)); // M4 S4: null unless KM_TRUST_LABELS is on
     const policies = await loadShipPolicies(env, Math.floor(Date.now() / 1000)); // M4 S5: null unless KM_DELIVERED_PRICE is on

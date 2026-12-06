@@ -14,3 +14,6 @@ crawler/out/checkout-shots/
 crawler/out/evidence-text/
 
 data/.ledger.lock
+
+# Build-generated verified static catalog assets (embed-fixtures.js)
+site/public/_catalog/
