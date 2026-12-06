@@ -1,8 +1,9 @@
 /** Person page for a goods search plus a US city (or optional ZIP for shipping/tax). JSON /landed stays the data API. */
 import { describe, expect, it } from "vitest";
 import { SELF } from "cloudflare:test";
-import { resolveCityOrMetro, zipToNearestMetro } from "../src/areas";
+import { normalizeMetro, resolveCityOrMetro, zipToNearestMetro } from "../src/areas";
 import { renderLandedGoods } from "../src/render/pages";
+import { validZip } from "../src/landed";
 
 const O = "https://example.com";
 
@@ -199,4 +200,33 @@ describe("goods plus US city or ZIP", () => {
     expect(html).toContain("Add a 5-digit US ZIP for shipping and tax estimate.");
     expect(html).not.toContain('data-testid="goods-try-live"');
   });
+  it("maps every valid US ZIP prefix plus USPS military and Pacific territory ZIPs to a nearest metro", () => {
+    expect(resolveCityOrMetro("New York")).toBe("new-york");
+    expect(resolveCityOrMetro("St Louis")).toBe("st-louis");
+    expect(resolveCityOrMetro("Kansas City")).toBe("kansas-city");
+    expect(resolveCityOrMetro("nowhere-town")).toBeNull();
+    // USPS military (AE 090-099, AA 340, AP 962-966), Pacific territories (969), and FL/KY prefixes
+    expect(zipToNearestMetro("09001")).toBe("new-york");
+    expect(zipToNearestMetro("09901")).toBe("new-york");
+    expect(zipToNearestMetro("34001")).toBe("miami");
+    expect(zipToNearestMetro("34301")).toBe("orlando");
+    expect(zipToNearestMetro("34801")).toBe("miami");
+    expect(zipToNearestMetro("41901")).toBe("cincinnati");
+    expect(zipToNearestMetro("96201")).toBe("san-francisco");
+    expect(zipToNearestMetro("96601")).toBe("san-francisco");
+    expect(zipToNearestMetro("96910")).toBe("los-angeles");
+    expect(zipToNearestMetro("10001")).toBe("new-york");
+    expect(zipToNearestMetro("66061")).toBe("kansas-city");
+    expect(zipToNearestMetro("not-a-zip")).toBeNull();
+    // Exhaustive check: every 3-digit prefix accepted by validZip() resolves to a valid metro in METROS
+    for (let p = 0; p <= 999; p++) {
+      const z = String(p).padStart(3, "0") + "01";
+      if (validZip(z)) {
+        const slug = zipToNearestMetro(z);
+        expect(slug, `ZIP ${z} accepted by validZip must map to a metro`).not.toBeNull();
+        expect(normalizeMetro(slug)).toBe(slug);
+      }
+    }
+  });
+
 });
