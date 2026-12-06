@@ -32,6 +32,13 @@ try {
   /* optional */
 }
 
+// workerd inspector WebSocket cap is 32 MiB. Inlining both events (~7MB) and
+// records fallback (~3MB) into fixture-data.ts crossed it at BTC Map batch 58.
+// Ingest prefers events; keep the records fallback empty when events exist.
+if (events) {
+  recordsFallback = "";
+}
+
 // Path 2 batch 1 (2026-10-30): 50 traditional stores, crawl + ToS + guest checkout probe; appended to the main map.
 try {
   const p2 = readFileSync(join(dataDir, "events.path2-batch1.ndjson"), "utf8").trim();
