@@ -13,11 +13,12 @@ const CHECK = process.argv.includes("--check");
 const IF_STALE = process.argv.includes("--if-stale");
 const drift = [];
 
-function writeFileSync(path, data) {
+function writeFileSync(path, data, { optionalOnCheck = false } = {}) {
   if (!CHECK) {
     mkdirSync(dirname(path), { recursive: true });
     return fsWrite(path, data);
   }
+  if (optionalOnCheck && !existsSync(path)) return;
   const cur = existsSync(path) ? readFileSync(path, "utf8") : null;
   if (cur !== data) drift.push(path);
 }
@@ -121,9 +122,10 @@ const synthCount = synth ? synth.split("\n").filter((l) => l.trim()).length : 0;
 
 // Write verified catalog payloads to Workers Static Assets (site/public/_catalog/, gitignored)
 // so the compiled Worker JS bundle stays tiny regardless of catalog/offer growth.
-writeFileSync(eventsAssetPath, events ? `${events}\n` : "");
-writeFileSync(agentNativeAssetPath, agentNative ? `${agentNative}\n` : "");
-writeFileSync(offersAssetPath, offers ? `${offers}\n` : "");
+const opt = { optionalOnCheck: true };
+writeFileSync(eventsAssetPath, events ? `${events}\n` : "", opt);
+writeFileSync(agentNativeAssetPath, agentNative ? `${agentNative}\n` : "", opt);
+writeFileSync(offersAssetPath, offers ? `${offers}\n` : "", opt);
 writeFileSync(
   manifestAssetPath,
   `${JSON.stringify(
@@ -138,6 +140,7 @@ writeFileSync(
     null,
     2,
   )}\n`,
+  opt,
 );
 
 // Keep fixture-data.ts tiny: only synthetic preview fixtures + static-asset metadata.
