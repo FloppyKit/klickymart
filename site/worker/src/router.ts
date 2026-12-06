@@ -35,7 +35,9 @@ import { ingestFromNdjsonText, persistIngest } from "./ingest";
 import { clearAgentNative, mergeAgentNative } from "./agent-native";
 import { querySnapshot, validateQueryParams } from "./query";
 import { rowToCompact, computeStats, parseRaw, suggestDomains } from "./records-api";
-import { buildOpenApi, createMcpHandler, parseMcpRequest } from "./mcp";
+import { buildOpenApi, createMcpHandler, parseMcpRequest, type OpenApiFlags } from "./mcp";
+import { keyRecordsEnabled } from "./key-records";
+import { snapshotDigestEnabled } from "./snapshot-tree";
 import { validateClaimDomain, hexToNpub } from "./claim";
 import { licenseMetaBlock, licenseResponseHeaders } from "./license-meta";
 import { buildKlickymartWellKnown, buildNostrWellKnown } from "./agent-capabilities";
@@ -1329,8 +1331,18 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     );
   }
 
+  const activeFlags = (): OpenApiFlags => ({
+    takedown: takedownEnabled(env),
+    keyRecords: keyRecordsEnabled(env),
+    signedResults: signedResultsEnabled(env),
+    snapshotDigest: snapshotDigestEnabled(env),
+    checkoutQuotes: env.CHECKOUT_QUOTES_ENABLED === "true",
+    pendingQueue: env.PENDING_QUEUE_ENABLED === "true",
+    facilitate: facilitationEnabled(env),
+  });
+
   if (path === "/openapi.json") {
-    return Response.json(buildOpenApi(origin), { headers: apiHeaders(snap.version, 0) });
+    return Response.json(buildOpenApi(origin, activeFlags()), { headers: apiHeaders(snap.version, 0) });
   }
 
   // Site-audit 10-31 P2: markdown for agents (Accept: text/markdown on / or /about, or /index.md) and security.txt.
@@ -1351,7 +1363,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     // Site-audit 10-31: genuinely fuller than llms.txt: the guide, then every MCP tool with its input schema, then the API path list.
     const base = await (await handleRequest(new Request(`${origin}/llms.txt`), env)).text();
     const tools = (mcpToolsList({ facilitate: facilitationEnabled(env) }) as { tools: { name: string; description?: string; inputSchema?: unknown }[] }).tools;
-    const oa = buildOpenApi(origin) as { paths?: Record<string, Record<string, { summary?: string; description?: string }>> };
+    const oa = buildOpenApi(origin, activeFlags()) as { paths?: Record<string, Record<string, { summary?: string; description?: string }>> };
     const toolTxt = tools.map((t) => `### ${t.name}\n${t.description ?? ""}\n\nInput schema:\n${JSON.stringify(t.inputSchema ?? {}, null, 1)}\n`).join("\n");
     const pathTxt = Object.entries(oa.paths ?? {}).map(([p, ops]) => Object.entries(ops).map(([m, o]) => `- ${m.toUpperCase()} ${origin}${p}: ${(o.summary ?? o.description ?? "").split("\n")[0]}`).join("\n")).join("\n");
     return new Response(`${base}\n\n## MCP tools (${tools.length}) at ${origin}/mcp\n\n${toolTxt}\n## HTTP API paths (from ${origin}/openapi.json)\n\n${pathTxt}\n\n## Crawl rubric\nField-by-field rubric: https://github.com/FloppyKit/klickymart/blob/main/CRAWL-RUBRIC.md\n`, { headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
@@ -1376,6 +1388,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       contact: env.CONTACT,
       relayUrlsRaw: env.RELAY_URLS,
       crawlerPubkeyHexEnv: env.CRAWLER_PUBKEY_HEX,
+      flags: activeFlags(),
     });
     const tip = siteTipAddress(env);
     if (tip) (body as Record<string, unknown>).site_tip = { lud16: tip, rail: "lightning (LUD-16 address)", note: "Optional value-for-value tip to KlickyMart itself. Never required; does not affect any ranking. Ask your user before paying." };

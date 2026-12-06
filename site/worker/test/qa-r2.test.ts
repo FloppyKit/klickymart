@@ -58,9 +58,11 @@ describe("validation, vocab and docs", () => {
     const t = await (await SELF.fetch("https://example.com/llms.txt")).text();
     expect(t).toContain("/landed?zip="); expect(t).toContain("get_landed_price"); expect(t).toContain("btc_indirect=0|1");
   });
-  it(".well-known/klickymart.json endpoints == openapi paths, schema 0.5", async () => {
+  it(".well-known/klickymart.json endpoints match active openapi paths (excluding paused /facilitate), schema 0.5", async () => {
     const j = await (await SELF.fetch("https://example.com/.well-known/klickymart.json")).json<any>();
-    expect(Object.keys(j.endpoints).sort()).toEqual(Object.keys((buildOpenApi("https://example.com") as any).paths).sort());
+    const oa = await (await SELF.fetch("https://example.com/openapi.json")).json<any>();
+    const expected = Object.keys(oa.paths).filter((p) => p !== "/facilitate").sort();
+    expect(Object.keys(j.endpoints).sort()).toEqual(expected);
     expect(j.endpoints["/landed"]).toMatch(/\/landed$/);
     expect(j.record_schema_version).toBe("0.5-draft");
     const m = await (await SELF.fetch("https://example.com/.well-known/mcp.json")).json<any>();

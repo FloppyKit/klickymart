@@ -12,8 +12,18 @@ import { REVIEW_LIMITS } from "./reviews";
  * limits_would_apply object. A test diffs the description against a real dry-run response, field for field. */
 const LIMITS_WOULD_APPLY_DOC = `limits_would_apply {per_key_per_day {limit ${REVIEW_LIMITS.perPubkeyPerDay}, used, would_hit}, per_key_per_merchant_per_day {limit ${REVIEW_LIMITS.perPubkeyPerDomainPerDay}, used, would_hit}, global_per_day {limit ${REVIEW_LIMITS.globalPerDay}, used, would_hit}, per_key_notes_per_day {limit ${REVIEW_LIMITS.perPubkeyPerDay}, used, would_hit}, any_limit_would_hit[] (the entries whose would_hit is true), note} - read-only, a dry run takes nothing`;
 
-export function buildOpenApi(origin: string): Record<string, unknown> {
-  return {
+export interface OpenApiFlags {
+  takedown?: boolean;
+  keyRecords?: boolean;
+  signedResults?: boolean;
+  snapshotDigest?: boolean;
+  checkoutQuotes?: boolean;
+  pendingQueue?: boolean;
+  facilitate?: boolean;
+}
+
+export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<string, unknown> {
+  const spec = {
     openapi: "3.1.0",
     info: {
       title: "KlickyMart Agent API",
@@ -170,6 +180,26 @@ export function buildOpenApi(origin: string): Record<string, unknown> {
       "/docs/relay-filters": { get: { summary: "Relay filter docs (HTML)", responses: { "200": { description: "HTML or text" } } } },
     },
   };
+  if (flags) {
+    const p = spec.paths as Record<string, unknown>;
+    if (!flags.takedown) {
+      delete p["/takedown"];
+      delete p["/takedown.json"];
+    }
+    if (!flags.keyRecords) {
+      delete p["/open-store/keys"];
+    }
+    if (!(flags.signedResults && flags.snapshotDigest)) {
+      delete p["/open-store/proof"];
+    }
+    if (!flags.checkoutQuotes) {
+      delete p["/landed/notes"];
+    }
+    if (!flags.pendingQueue) {
+      delete p["/pending.json"];
+    }
+  }
+  return spec;
 }
 
 export function queryParamsToMcpArgs(args: Record<string, unknown>): URLSearchParams {

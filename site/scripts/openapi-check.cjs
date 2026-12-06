@@ -14,7 +14,7 @@ for (const p of ["/q", "/records/{domain}", "/export.ndjson", "/stats", "/check"
   if (!mcp.includes('"' + p + '"')) fails.push("buildOpenApi is missing path " + p);
 }
 if (!router.includes('path === "/openapi.json"')) fails.push("router does not serve /openapi.json");
-if (!router.includes("buildOpenApi(origin)")) fails.push("router does not call buildOpenApi");
+if (!/buildOpenApi\(origin\b/.test(router)) fails.push("router does not call buildOpenApi");
 
 if (fails.length) {
   for (const f of fails) console.error("openapi-check: " + f);

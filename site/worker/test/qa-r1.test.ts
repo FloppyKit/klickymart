@@ -1,3 +1,4 @@
+import { buildOpenApi } from "../src/mcp";
 /** GO 5.7 round-1 (Deal Hunting) fixes. */
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
@@ -43,15 +44,19 @@ describe("round-1 fixes", () => {
     for (const c of codes) expect((await SELF.fetch(`https://example.com/q?cat=${c}&limit=1`)).status, c).toBe(200);
     expect((await q("cat=btcnative&limit=50")).items.length).toBeGreaterThan(20);
   });
-  it("every router path appears in openapi.json", async () => {
-    const spec = await j("/openapi.json");
-    const paths = new Set(Object.keys(spec.paths));
+  it("every router path appears in full buildOpenApi spec (and live /openapi.json omits off-flag routes)", async () => {
+    const full = buildOpenApi("https://example.com") as { paths: Record<string, unknown> };
+    const fullPaths = new Set(Object.keys(full.paths));
     const routes = [...routerSrc.matchAll(/path === "([^"]+)"/g)].map((m) => m[1]);
     expect(routes.length).toBeGreaterThan(20);
-    const missing = [...new Set(routes)].filter((p) => !paths.has(p));
+    const missing = [...new Set(routes)].filter((p) => !fullPaths.has(p));
     expect(missing).toEqual([]);
     for (const pre of [...routerSrc.matchAll(/path\.startsWith\("(\/[a-z]+\/)"\)/g)].map((m) => m[1]))
-      expect([...paths].some((p) => p.startsWith(pre)), pre).toBe(true);
+      expect([...fullPaths].some((p) => p.startsWith(pre)), pre).toBe(true);
+    const live = await j("/openapi.json");
+    const livePaths = new Set(Object.keys(live.paths));
+    const gatedOffByDefault = new Set(["/takedown", "/takedown.json", "/open-store/keys", "/open-store/proof", "/landed/notes", "/pending.json"]);
+    expect([...new Set(routes)].filter((p) => !gatedOffByDefault.has(p) && !livePaths.has(p))).toEqual([]);
   });
   it("noise-cancelling / ANC / over-ear synonyms match offers and merchants", async () => {
     expect(queryTokens("noise-cancelling over-ear headphones")).toEqual(["anc", "overear", "headphones"].map((w) => w.replace(/s$/, "")));

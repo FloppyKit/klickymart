@@ -1,4 +1,4 @@
-import { buildOpenApi } from "./mcp";
+import { buildOpenApi, type OpenApiFlags } from "./mcp";
 /** Version of the crawl-record schema the embedded data uses (records carry v: "0.5-draft"). */
 export const RECORD_SCHEMA_VERSION = "0.5-draft";
 import { LICENSE_DATA, LICENSE_DATA_URL, LICENSE_CODE, LICENSE_CODE_URL } from "./license-meta";
@@ -25,10 +25,13 @@ export function parseRelayUrls(raw: string | undefined): string[] {
 export function buildKlickymartWellKnown(
   origin: string,
   snap: Snapshot,
-  opts: { contact: string; relayUrlsRaw?: string; crawlerPubkeyHexEnv?: string },
+  opts: { contact: string; relayUrlsRaw?: string; crawlerPubkeyHexEnv?: string; flags?: OpenApiFlags },
 ): Record<string, unknown> {
   const npub = crawlerNpubFromSnapshot(snap, opts.crawlerPubkeyHexEnv);
-  const api = buildOpenApi(origin);
+  const api = buildOpenApi(origin, opts.flags);
+  const endpointPaths = Object.keys(api.paths as Record<string, unknown>).filter(
+    (p) => !(p === "/facilitate" && opts.flags && !opts.flags.facilitate),
+  );
 
   return {
     name: "KlickyMart",
@@ -40,7 +43,7 @@ export function buildKlickymartWellKnown(
     },
     api_version: (api.info as { version: string }).version,
     /** Generated from the same route list as /openapi.json, so the two can't drift. */
-    endpoints: Object.fromEntries(Object.keys(api.paths as Record<string, unknown>).map((p) => [p, `${origin}${p}`])),
+    endpoints: Object.fromEntries(endpointPaths.map((p) => [p, `${origin}${p}`])),
     example_queries: [
       `${origin}/q?btc=2&guest=1&pay=lightning`,
       `${origin}/q?reachable=1&btc_min=3`,
