@@ -19,7 +19,7 @@ describe("GO-KM-STEP5 flag-aware discovery", () => {
     // Default test env has KM_TAKEDOWN/KM_KEY_RECORDS/KM_SIGNED_RESULTS/KM_SNAPSHOT_DIGEST/PENDING_QUEUE_ENABLED off
     const defOa = await (await SELF.fetch(`${O}/openapi.json`)).json<{ paths: Record<string, unknown> }>();
     const defWk = await (await SELF.fetch(`${O}/.well-known/klickymart.json`)).json<{ endpoints: Record<string, string> }>();
-    for (const p of ["/takedown", "/takedown.json", "/open-store/keys", "/open-store/proof"]) {
+    for (const p of ["/takedown", "/takedown.json", "/open-store/keys", "/open-store/head", "/open-store/binding", "/open-store/proof"]) {
       expect(defOa.paths, `default /openapi.json should omit ${p}`).not.toHaveProperty(p);
       expect(defWk.endpoints, `default /.well-known/klickymart.json should omit ${p}`).not.toHaveProperty(p);
     }
@@ -38,7 +38,7 @@ describe("GO-KM-STEP5 flag-aware discovery", () => {
     const wk = await (await call("/.well-known/klickymart.json", allOff)).json<{ endpoints: Record<string, string> }>();
     const lf = await (await call("/llms-full.txt", allOff)).text();
 
-    for (const p of ["/takedown", "/takedown.json", "/open-store/keys", "/open-store/proof", "/landed/notes", "/pending.json"]) {
+    for (const p of ["/takedown", "/takedown.json", "/open-store/keys", "/open-store/head", "/open-store/binding", "/open-store/proof", "/landed/notes", "/pending.json"]) {
       expect(oa.paths, `/openapi.json should omit ${p}`).not.toHaveProperty(p);
       expect(wk.endpoints, `/.well-known/klickymart.json should omit ${p}`).not.toHaveProperty(p);
       expect(lf, `/llms-full.txt should omit ${p}`).not.toContain(`${SITE_O}${p}:`);
@@ -66,7 +66,7 @@ describe("GO-KM-STEP5 flag-aware discovery", () => {
     const wk = await (await call("/.well-known/klickymart.json", allOn)).json<{ endpoints: Record<string, string> }>();
     const lf = await (await call("/llms-full.txt", allOn)).text();
 
-    for (const p of ["/takedown", "/takedown.json", "/open-store/keys", "/open-store/proof", "/landed/notes", "/pending.json", "/facilitate"]) {
+    for (const p of ["/takedown", "/takedown.json", "/open-store/keys", "/open-store/head", "/open-store/binding", "/open-store/proof", "/landed/notes", "/pending.json", "/facilitate"]) {
       expect(oa.paths, `/openapi.json should include ${p} when enabled`).toHaveProperty(p);
       expect(wk.endpoints, `/.well-known/klickymart.json should include ${p} when enabled`).toHaveProperty(p);
       expect(lf, `/llms-full.txt should include ${p} when enabled`).toContain(`${SITE_O}${p}:`);

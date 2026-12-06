@@ -131,6 +131,8 @@ export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<strin
             "503": { description: "storage not ready" } } },
       },
       "/summary.json": { get: { summary: "Counts by status and BTC grade", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
+      "/open-store/head": { get: { summary: "M2 signed snapshot head for the current catalog; 404 unless KM_SIGNED_RESULTS is on", responses: { "200": { description: "JSON signed head" }, "404": { description: "disabled" }, "503": { description: "no key or fresh head" } } } },
+      "/open-store/binding": { get: { summary: "M2 signed binding for a pubkey + nonce under the current head; 404 unless KM_SIGNED_RESULTS is on", parameters: [{ name: "pubkey", in: "query", required: true, schema: { type: "string" } }, { name: "nonce", in: "query", required: true, schema: { type: "string" } }], responses: { "200": { description: "JSON signed binding" }, "400": { description: "bad param" }, "404": { description: "disabled" }, "503": { description: "no key or fresh head" } } } },
       "/open-store/proof": { get: { summary: "M4 Merkle inclusion proof for one store record under the current signed head; 404 unless KM_SNAPSHOT_DIGEST (and KM_SIGNED_RESULTS) is on", parameters: [{ name: "d", in: "query", required: true, schema: { type: "string" } }], responses: { "200": { description: "JSON {head, proof}" }, "404": { description: "disabled or not in snapshot" }, "503": { description: "no key or fresh digest head" } } } },
       "/open-store/keys": { get: { summary: "M3 key records (pin/rotate/revoke) for the result-signing key, in order, read-only; 404 unless KM_KEY_RECORDS is on", responses: { "200": { description: "JSON {records, state}" }, "404": { description: "disabled" } } } },
       "/stats/agents.json": { get: { summary: "Agent visit stats", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
@@ -188,6 +190,10 @@ export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<strin
     }
     if (!flags.keyRecords) {
       delete p["/open-store/keys"];
+    }
+    if (!flags.signedResults) {
+      delete p["/open-store/head"];
+      delete p["/open-store/binding"];
     }
     if (!(flags.signedResults && flags.snapshotDigest)) {
       delete p["/open-store/proof"];
