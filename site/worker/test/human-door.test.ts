@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { SELF } from "cloudflare:test";
 import { normalizeMetro, resolveCityOrMetro, zipToNearestMetro } from "../src/areas";
 import { renderLandedGoods } from "../src/render/pages";
-import { validZip, zipToState } from "../src/landed";
+import { policyShip, validZip, zipToState } from "../src/landed";
 
 const O = "https://example.com";
 
@@ -229,7 +229,9 @@ describe("goods plus US city or ZIP", () => {
     }
   });
 
-  it("accepts USPS military (AE/AA/AP) and Pacific territory (969) ZIPs on /landed without inventing state tax", async () => {
+  it("accepts USPS military (AE/AA/AP) and Pacific territory (969) ZIPs on /landed without inventing state tax or contiguous-US shipping", async () => {
+    const contigPolicy = { rules: [{ type: "free" as const, region: "contiguous-US" }] };
+    expect(policyShip(contigPolicy, "NY", 50)?.usd).toBe(0);
     const cases: Array<[string, string, string]> = [
       ["09001", "AE", "new-york"],
       ["09901", "AE", "new-york"],
@@ -241,16 +243,25 @@ describe("goods plus US city or ZIP", () => {
     for (const [zip, expectedState, expectedMetro] of cases) {
       expect(validZip(zip), `${zip} must pass validZip`).toBe(zip);
       expect(zipToState(zip), `${zip} state`).toBe(expectedState);
+      expect(policyShip(contigPolicy, expectedState, 50), `${expectedState} must not match contiguous-US shipping`).toBeNull();
       const r = await SELF.fetch(`${O}/landed?zip=${zip}&q=headphones&format=json`);
       expect(r.status, `/landed?zip=${zip}`).toBe(200);
-      const j = (await r.json()) as { zip: string; state: string; city: string; items: Array<{ est_tax?: number | null; est_total?: number | null; tax?: unknown }> };
+      const j = (await r.json()) as {
+        zip: string;
+        state: string;
+        city: string;
+        items: Array<{ landed?: { state?: string; tax?: unknown; est_tax?: number | null; est_total?: number | null } }>;
+      };
       expect(j.zip).toBe(zip);
       expect(j.state).toBe(expectedState);
       expect(j.city).toBe(expectedMetro);
+      expect(j.items.length, `/landed?zip=${zip}&q=headphones must return items`).toBeGreaterThan(0);
       for (const item of j.items) {
-        // Military/Pacific territories have no US state sales tax entry: never invent FL/CA/NY tax
-        expect(item.est_tax ?? null, `${zip} must not invent est_tax`).toBeNull();
-        expect(item.est_total ?? null, `${zip} must not invent est_total`).toBeNull();
+        expect(item.landed, `${zip} item must carry landed object`).toBeTruthy();
+        expect(item.landed!.state).toBe(expectedState);
+        expect(item.landed!.tax).toBeNull();
+        expect(item.landed!.est_tax).toBeNull();
+        expect(item.landed!.est_total).toBeNull();
       }
     }
   });
