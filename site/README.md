@@ -11,7 +11,7 @@ node scripts/embed-fixtures.js
 npm run dev
 ```
 
-Open http://127.0.0.1:8787. Fixtures (sample + synthetic) are embedded for local dev; production loads from D1/KV after ingest.
+Open http://127.0.0.1:8787. `node scripts/embed-fixtures.js` verifies all Nostr Schnorr signatures in `data/` at build time and writes gitignored static catalog files under `site/public/_catalog/` (`events.ndjson`, `agent-native.ndjson`, `offers.ndjson`, `manifest.json`) served via `env.ASSETS` (keeping the Worker bundle under 300 KiB gzipped); only synthetic `*.example` preview fixtures remain inlined for `PREVIEW_DATA = "1"`. Production relay ingest uses `wss://relay.klickymart.com` as primary in `RELAY_URLS` with daily cron catch-up (`LIVE_INGEST` off).
 
 ## Ingest
 
@@ -20,7 +20,7 @@ npm run ingest -- --file fixtures/records.sample.ndjson
 npm run ingest -- --file fixtures/records.synthetic.ndjson --allow-synthetic
 ```
 
-Production ingest uses D1 + KV (`--remote` prints a stub; Matt runs `scripts/deploy.sh`).
+Production ingest uses D1 + KV; Matt runs `scripts/km-deploy.sh` (from repo root) after CI and Verify pass.
 
 ## Tests
 

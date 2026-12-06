@@ -16,13 +16,13 @@ Opt out: `User-agent: FloppyKitMapBot` / `Disallow: /` — details at https://kl
 - NIP draft for directory and payment handshake kinds (`NIP-DRAFT.md`)
 - Crawl rubric and record schema (`CRAWL-RUBRIC.md`)
 - Playwright crawler with robots, ToS check, and tests (`crawler/`)
-- Site Worker, agent API, MCP endpoint (`site/`)
+- Site Worker, agent API, MCP endpoint (`site/`), serving Schnorr-verified static catalog assets (`site/public/_catalog/` via `env.ASSETS`) built from CC0-1.0 `data/`
 - Dual license: MIT software, CC0 published records
 
 ## Open
 
 - Watch items (`watch_item` is a draft template; watches are not served yet)
-- A non-null live crawl dump in git (records stay on the API, CC0)
+- Merchant-signed catalog self-updates for claimed domains (mechanism design proposal pending sign-off)
 - Optional Web Bot Auth signing
 
 See [README.md](README.md) and [crawler/KNOWN-LIMITATIONS.md](crawler/KNOWN-LIMITATIONS.md).

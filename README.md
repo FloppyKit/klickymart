@@ -2,7 +2,7 @@
 
 KlickyMart is a public, signed map of online stores for software agents: whether an agent can reach a store, how checkout works, and which payment methods the store accepts, with attention to Bitcoin and privacy-respecting Bitcoin options. Records are published as Nostr events (see `NIP-DRAFT.md`). A FloppyKit project.
 
-Status: live map at [klickymart.com](https://klickymart.com). This repository holds the crawler, the site Worker, and the NIP draft. Published records are served by the API (CC0). They are not committed here as a dump.
+Status: live map at [klickymart.com](https://klickymart.com). This repository holds the crawler, the site Worker, the NIP draft, and the signed CC0-1.0 catalog data in `data/` (`data/events.ndjson`, `data/records.ndjson`, `data/offers.ndjson`). At build time, `site/scripts/embed-fixtures.js` verifies Nostr Schnorr signatures and emits gitignored static assets under `site/public/_catalog/` served by the Worker via `env.ASSETS`.
 
 ## Contents
 - `NIP-DRAFT.md`: draft event kinds for the directory and payment handshakes.
@@ -18,7 +18,7 @@ Status: live map at [klickymart.com](https://klickymart.com). This repository ho
 Agents should start at https://klickymart.com/llms.txt, the agent start file (endpoints, record schema, tool parameters). MCP endpoint: `https://klickymart.com/mcp`. It uses a minimal, stateless Streamable HTTP transport: one JSON-RPC message per POST, answered with a single `application/json` body. It negotiates protocol versions 2024-11-05, 2025-03-26 or 2025-06-18 (tools only). There is no SSE stream and no session ID, and `GET /mcp` returns 405. No key needed. `tools/list` returns these 15 tools:
 
 - `search_merchants`, `get_record`, `check_domain`
-- `find_offers`, `get_landed_price`: prices carry `checked_at` and are what KlickyBot observed on store pages (JSON-LD / Shopify JSON); that observation can be old (some records say 2026-10-30), and an old `checked_at` is not a sale. Pass `live=true` to query today's Shopify Catalog instead: those results are uncached (not stored) and are today's listing, not a KlickyMart-observed quote.
+- `find_offers`, `get_landed_price`: prices carry `checked_at` and are what KlickyBot observed on store pages (JSON-LD / Shopify JSON); that observation can be old, and an old `checked_at` is not a sale. On the web UI (`/landed`), goods search defaults to a US city (40 metros) with an optional 5-digit US ZIP for shipping and tax estimates (tax/shipping are never guessed for a city without a ZIP). Pass `live=true` to query today's Shopify Catalog instead: those results are uncached (not stored) and clearly badged as live listings, not KlickyMart-observed quotes.
 - `find_alternatives`, `find_agent_native`
 - `get_checkout_map`, `recheck_domain`
 - `get_reviews`, `submit_review`, `build_experience_note`
