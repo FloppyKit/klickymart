@@ -54,14 +54,14 @@ export function relayList(raw: string | undefined): string[] {
   return (raw ?? "").replace(/[\\[\\]"]/g, "").split(",").map((x) => x.trim()).filter((x) => /^wss?:\/\//.test(x));
 }
 
-/** REQ filters for one relay. */
+/** REQ filters for one relay.
+ *  GO-KM-RELAY-REQ-FIX: Kinds 420/421/422 are requested by kind+since only (O(1) frame size regardless of catalog size);
+ *  validateRelayEvent() and eventDomain() enforce indexed-domain membership locally on every received event. */
 export function buildFilters(ctx: IngestCtx, since: number, fulfillmentIds: string[] = [], noteAuthors: string[] = []): Record<string, unknown>[] {
-  const domains = [...ctx.domains].sort();
   const f: Record<string, unknown>[] = [
     { kinds: [NOSTR_KIND_CRAWL_RECORD], since },
-    { kinds: [NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE], "#r": domains, since },
+    { kinds: [NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE], since },
   ];
-  if (ctx.ourPubkey) f.push({ kinds: [NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE], "#a": domains.map((d) => `${NOSTR_KIND_CRAWL_RECORD}:${ctx.ourPubkey}:${d}`), since });
   // Zap receipts on known 421s (payment proof) and on known 422/kind-1 notes (tips; see tips.ts).
   if (fulfillmentIds.length) f.push({ kinds: [ZAP_RECEIPT_KIND], "#e": fulfillmentIds.slice(0, 400) });
   // Cashu nutzaps (NIP-61) on the same notes: display only, never ranking weight (tip-rails.ts).

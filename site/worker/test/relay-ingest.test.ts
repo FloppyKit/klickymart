@@ -221,11 +221,33 @@ describe("integration: catch-up against a local fake relay", () => {
     expect(html).toContain("What agents report");
     expect(html).toContain("KlickyMart crawl");
   }, 20_000);
-  it("filters ask for 31420 (all authors), 420/421/422 by r and by our a-tags", () => {
-    const f = buildFilters(ctx(), 100);
+  it("filters ask for 31420 and 420/421/422 in O(1) size even with 5,000+ domains, while local ingest still rejects unindexed domains", async () => {
+    const bigDomains = new Set<string>([DOM]);
+    for (let i = 0; i < 5000; i++) bigDomains.add(`shop${i}.example`);
+    const fulIds = Array.from({ length: 500 }, (_, i) => i.toString(16).padStart(64, "a"));
+    const authors = Array.from({ length: 300 }, (_, i) => i.toString(16).padStart(64, "b"));
+    const f = buildFilters({ ...ctx(), domains: bigDomains }, 100, fulIds, authors);
     expect(f[0]).toEqual({ kinds: [31420], since: 100 });
-    expect((f[1] as { "#r": string[] })["#r"]).toContain(DOM);
-    expect((f[2] as { "#a": string[] })["#a"]).toContain(`31420:${OUR}:${DOM}`);
+    expect(f[1]).toEqual({ kinds: [420, 421, 422], since: 100 });
+    for (let i = 0; i < f.length; i++) {
+      const filt = f[i]!;
+      expect(filt).not.toHaveProperty("#r");
+      expect(filt).not.toHaveProperty("#a");
+      const frameBytes = new TextEncoder().encode(JSON.stringify(["REQ", `km-cu-${i}`, filt])).byteLength;
+      expect(frameBytes).toBeLessThan(65536);
+      for (const v of Object.values(filt)) {
+        if (Array.isArray(v)) expect(v.length).toBeLessThanOrEqual(400);
+      }
+    }
+    // Local validation still accepts indexed r-tag and a-tag 420/422 events and rejects unindexed domains
+    const k = key();
+    const okR = sign(k, 420, [["r", DOM]], "need item");
+    const okA = sign(k, 422, [["a", `31420:${OUR}:${DOM}`], ["rating", "5"]], "great");
+    const badDom = sign(k, 420, [["r", "not-in-index.example"]], "spam");
+    const res = await ingestEvents(env.DB, [{ ev: okR, relay: R1 }, { ev: okA, relay: R1 }, { ev: badDom, relay: R1 }], ctx());
+    expect(res.accepted).toBe(2);
+    expect(res.rejected).toBe(1);
+    expect(Object.keys(res.reasons).some((r) => r.includes("indexed merchant"))).toBe(true);
   });
   it("timeout path records an error instead of hanging", async () => {
     const hang: Connect = async () => { const p = new WebSocketPair(); const [c, s] = Object.values(p) as [WebSocket, WebSocket]; s.accept(); c.accept(); return c as never; };
