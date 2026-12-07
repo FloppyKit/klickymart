@@ -239,14 +239,32 @@ describe("integration: catch-up against a local fake relay", () => {
         if (Array.isArray(v)) expect(v.length).toBeLessThanOrEqual(400);
       }
     }
-    // Local validation still accepts indexed r-tag and a-tag 420/422 events and rejects unindexed domains
+    // Local validation accepts both r-tag and a-tag across ALL kinds 420/421/422 for indexed domains
+    // and rejects both r-tag and a-tag across ALL kinds 420/421/422 for unindexed domains
     const k = key();
-    const okR = sign(k, 420, [["r", DOM]], "need item");
-    const okA = sign(k, 422, [["a", `31420:${OUR}:${DOM}`], ["rating", "5"]], "great");
-    const badDom = sign(k, 420, [["r", "not-in-index.example"]], "spam");
-    const res = await ingestEvents(env.DB, [{ ev: okR, relay: R1 }, { ev: okA, relay: R1 }, { ev: badDom, relay: R1 }], ctx());
-    expect(res.accepted).toBe(2);
-    expect(res.rejected).toBe(1);
+    const okEvents = [
+      sign(k, 420, [["r", DOM]], "need r"),
+      sign(k, 420, [["a", `31420:${OUR}:${DOM}`]], "need a"),
+      sign(k, 421, [["r", DOM]], "fulfill r"),
+      sign(k, 421, [["a", `31420:${OUR}:${DOM}`]], "fulfill a"),
+      sign(k, 422, [["r", DOM], ["rating", "5"]], "accept r"),
+      sign(k, 422, [["a", `31420:${OUR}:${DOM}`], ["rating", "5"]], "accept a"),
+    ];
+    const badEvents = [
+      sign(k, 420, [["r", "not-in-index.example"]], "spam 420 r"),
+      sign(k, 420, [["a", `31420:${OUR}:not-in-index.example`]], "spam 420 a"),
+      sign(k, 421, [["r", "not-in-index.example"]], "spam 421 r"),
+      sign(k, 421, [["a", `31420:${OUR}:not-in-index.example`]], "spam 421 a"),
+      sign(k, 422, [["r", "not-in-index.example"], ["rating", "5"]], "spam 422 r"),
+      sign(k, 422, [["a", `31420:${OUR}:not-in-index.example`], ["rating", "5"]], "spam 422 a"),
+    ];
+    const res = await ingestEvents(
+      env.DB,
+      [...okEvents, ...badEvents].map((ev) => ({ ev, relay: R1 })),
+      ctx(),
+    );
+    expect(res.accepted).toBe(6);
+    expect(res.rejected).toBe(6);
     expect(Object.keys(res.reasons).some((r) => r.includes("indexed merchant"))).toBe(true);
   });
   it("timeout path records an error instead of hanging", async () => {
