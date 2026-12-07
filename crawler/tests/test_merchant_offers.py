@@ -4,15 +4,16 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 import urllib.error
-import urllib.robotparser
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import merchant_offers
+from offers import load_state
 from ua import UA
 
 
@@ -63,73 +64,143 @@ class MerchantOffersFetcherTests(unittest.TestCase):
             ],
         }
 
-    def test_conditional_etag_304_and_404_auto_revocation(self):
-        state = {}
+    def test_default_robots_fetch_etag_last_modified_304_and_durable_404_410_revocation(self):
         manifest = self._sample_manifest(15.5)
+        lm = "Sun, 06 Dec 2026 12:00:00 GMT"
         mode = {"step": 1}
 
         def handler(req):
             self.assertEqual(req.get_header("User-agent"), UA)
+            if req.full_url.endswith("/robots.txt"):
+                return _FakeResp(200, "User-agent: *\nAllow: /\n")
             if mode["step"] == 1:
                 self.assertIsNone(req.get_header("If-none-match"))
-                return _FakeResp(200, json.dumps(manifest), {"ETag": '"m1"'})
+                self.assertIsNone(req.get_header("If-modified-since"))
+                return _FakeResp(200, json.dumps(manifest), {"ETag": '"m1"', "Last-Modified": lm})
             if mode["step"] == 2:
                 self.assertEqual(req.get_header("If-none-match"), '"m1"')
+                self.assertEqual(req.get_header("If-modified-since"), lm)
                 raise _http_err(req.full_url, 304, {"ETag": '"m1"'})
-            raise _http_err(req.full_url, 404)
+            if mode["step"] == 3:
+                raise _http_err(req.full_url, 404)
+            if mode["step"] == 4:
+                return _FakeResp(200, json.dumps(manifest), {"Last-Modified": lm})
+            raise _http_err(req.full_url, 410)
 
-        opener = _FakeOpener(handler)
-        r1 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state=state, opener=opener, now_fn=lambda: "2026-12-06T12:00:00Z")
-        self.assertEqual(r1["status"], "new")
-        self.assertEqual(r1["etag"], '"m1"')
-        self.assertEqual(len(r1["payload_sha256"]), 64)
+        with tempfile.TemporaryDirectory() as td:
+            state_path = os.path.join(td, "merchant-offers-state.json")
+            opener = _FakeOpener(handler)
 
-        mode["step"] = 2
-        r2 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state=state, opener=opener, now_fn=lambda: "2026-12-07T12:00:00Z")
-        self.assertEqual(r2["status"], "unchanged-304")
-        self.assertEqual(r2["manifest"]["offers"][0]["price"], 15.5)
-        self.assertEqual(state[r1["url"]]["unchanged_streak"], 1)
+            # Pass 1: fetches robots.txt automatically (rp=None), then manifest, persists state to disk
+            r1 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state_path=state_path, opener=opener, now_fn=lambda: "2026-12-06T12:00:00Z")
+            self.assertEqual(r1["status"], "new")
+            self.assertEqual(r1["etag"], '"m1"')
+            self.assertEqual(r1["last_modified"], lm)
+            self.assertEqual(opener.requests[0].full_url, "https://roastco.com/robots.txt")
+            self.assertIn(r1["url"], load_state(state_path))
 
-        # File removed (404) -> clears cached override immediately
-        mode["step"] = 3
-        r3 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state=state, opener=opener, now_fn=lambda: "2026-12-08T12:00:00Z")
-        self.assertEqual(r3["status"], "revoked-404")
-        self.assertIsNone(r3["manifest"])
-        self.assertNotIn(r1["url"], state)
+            # Pass 2: reloads from state_path, sends both If-None-Match and If-Modified-Since, receives 304
+            mode["step"] = 2
+            r2 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state_path=state_path, opener=opener, now_fn=lambda: "2026-12-07T12:00:00Z")
+            self.assertEqual(r2["status"], "unchanged-304")
+            self.assertEqual(load_state(state_path)[r1["url"]]["unchanged_streak"], 1)
 
-    def test_refuses_redirect_robots_oversized_and_unsolicited_304(self):
-        rp = urllib.robotparser.RobotFileParser()
-        rp.parse(["User-agent: *", "Disallow: /.well-known/"])
-        opener = _FakeOpener(lambda req: self.fail("should not fetch when robots disallows"))
-        r_rob = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state={}, opener=opener, rp=rp)
-        self.assertEqual(r_rob["status"], "robots-skip")
+            # Pass 3: 404 revokes and durably removes entry from disk
+            mode["step"] = 3
+            r3 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state_path=state_path, opener=opener, now_fn=lambda: "2026-12-08T12:00:00Z")
+            self.assertEqual(r3["status"], "revoked-404")
+            self.assertNotIn(r1["url"], load_state(state_path))
+
+            # Pass 4 + 5: re-populate with Last-Modified only, then 410 Gone durably removes entry from disk
+            mode["step"] = 4
+            r4 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state_path=state_path, opener=opener, now_fn=lambda: "2026-12-09T12:00:00Z")
+            self.assertEqual(r4["status"], "new")
+            self.assertIn(r4["url"], load_state(state_path))
+
+            mode["step"] = 5
+            r5 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state_path=state_path, opener=opener, now_fn=lambda: "2026-12-10T12:00:00Z")
+            self.assertEqual(r5["status"], "revoked-410")
+            self.assertIsNone(r5["manifest"])
+            self.assertNotIn(r4["url"], load_state(state_path))
+
+    def test_robots_disallow_robots_403_redirect_oversized_and_unsolicited_304(self):
+        # Default rp=None enforces robots.txt Disallow: /.well-known/
+        def dis_handler(req):
+            if req.full_url.endswith("/robots.txt"):
+                return _FakeResp(200, "User-agent: *\nDisallow: /.well-known/\n")
+            self.fail("must not fetch manifest when robots.txt disallows")
+
+        r_dis = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state={}, opener=_FakeOpener(dis_handler))
+        self.assertEqual(r_dis["status"], "robots-skip")
+
+        # Default rp=None fails closed when robots.txt returns 403
+        def r403_handler(req):
+            if req.full_url.endswith("/robots.txt"):
+                raise _http_err(req.full_url, 403)
+            self.fail("must fail closed on robots 403")
+
+        r_403 = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state={}, opener=_FakeOpener(r403_handler))
+        self.assertEqual(r_403["status"], "robots-skip")
+
+        def allow_robots_then(fn):
+            def _h(req):
+                if req.full_url.endswith("/robots.txt"):
+                    return _FakeResp(200, "User-agent: *\nAllow: /\n")
+                return fn(req)
+            return _FakeOpener(_h)
 
         # Redirect refused
-        redir = _FakeOpener(lambda req: (_ for _ in ()).throw(_http_err(req.full_url, 302, {"Location": "https://evil.example/offers.json"})))
-        r_red = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state={}, opener=redir)
+        r_red = merchant_offers.fetch_merchant_offers_manifest(
+            "roastco.com",
+            state={},
+            opener=allow_robots_then(lambda req: (_ for _ in ()).throw(_http_err(req.full_url, 302, {"Location": "https://evil.example/offers.json"}))),
+        )
         self.assertEqual(r_red["status"], "redirect-refused")
 
         # Oversized payload refused
-        big = _FakeOpener(lambda req: _FakeResp(200, "x" * (merchant_offers.MAX_MANIFEST_BYTES + 10)))
-        r_big = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state={}, opener=big)
+        r_big = merchant_offers.fetch_merchant_offers_manifest(
+            "roastco.com",
+            state={},
+            opener=allow_robots_then(lambda req: _FakeResp(200, "x" * (merchant_offers.MAX_MANIFEST_BYTES + 10))),
+        )
         self.assertEqual(r_big["status"], "too-large")
 
         # Unsolicited 304 without stored validator fails closed
         state = {"https://roastco.com/.well-known/klickymart-offers.json": {"manifest": self._sample_manifest(), "etag": None, "last_modified": None}}
-        unsol = _FakeOpener(lambda req: (_ for _ in ()).throw(_http_err(req.full_url, 304)))
-        r_u = merchant_offers.fetch_merchant_offers_manifest("roastco.com", state=state, opener=unsol)
+        r_u = merchant_offers.fetch_merchant_offers_manifest(
+            "roastco.com",
+            state=state,
+            opener=allow_robots_then(lambda req: (_ for _ in ()).throw(_http_err(req.full_url, 304))),
+        )
         self.assertEqual(r_u["status"], "304-without-validator")
         self.assertIsNone(r_u["manifest"])
 
-
-    def test_canonical_hash_matches_worker_vector(self):
-        vec = {
+    def test_canonical_hash_matches_worker_vector_across_numeric_forms(self):
+        vec_int = {
             "schema": "klickymart-offers/1",
             "domain": "roastco.com",
             "updated_at": "2026-12-06T12:00:00Z",
-            "offers": [{"url": "https://roastco.com/p/esp", "price": 15.5, "name": "House Espresso", "currency": "USD"}],
+            "offers": [
+                {"url": "https://roastco.com/p/1", "price": 15, "name": "Int Price", "currency": "USD"},
+                {"url": "https://roastco.com/p/2", "price": 15.5, "name": "Half Price", "currency": "USD"},
+                {"url": "https://roastco.com/p/3", "price": 0.01, "name": "Penny Price", "currency": "USD"},
+                {"url": "https://roastco.com/p/4", "price": 1234.56, "name": "Large Price", "currency": "USD"},
+            ],
         }
-        self.assertEqual(merchant_offers.canonical_offers_payload_hash(vec), "2acb87b055cbb7e1c2f8b4bb3bf9af268decb3d52a7959a0ff79823abe8b361e")  # secret-scan: allow (test vector sha256)
+        vec_flt = {
+            "schema": "klickymart-offers/1",
+            "domain": "roastco.com",
+            "updated_at": "2026-12-06T12:00:00Z",
+            "offers": [
+                {"currency": "USD", "name": "Int Price", "price": 15.0, "url": "https://roastco.com/p/1"},
+                {"currency": "USD", "name": "Half Price", "price": 15.50, "url": "https://roastco.com/p/2"},
+                {"currency": "USD", "name": "Penny Price", "price": 0.01, "url": "https://roastco.com/p/3"},
+                {"currency": "USD", "name": "Large Price", "price": 1234.56, "url": "https://roastco.com/p/4"},
+            ],
+        }
+        expected = "f317423a1719f7e4f5435603954b862b82d010e4e54b0febfd99d721825e33fd"  # secret-scan: allow (test vector sha256)
+        self.assertEqual(merchant_offers.canonical_offers_payload_hash(vec_int), expected)
+        self.assertEqual(merchant_offers.canonical_offers_payload_hash(vec_flt), expected)
 
 
 if __name__ == "__main__":

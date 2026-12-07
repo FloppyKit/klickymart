@@ -21,6 +21,7 @@ const TEMPLATE_HELP = {
 };
 import { flagSummary, readFlagCache, refreshFlagCache, buildFlagStatic, FLAG_RULES, submitReport, inStoreOnly } from "./flags";
 import { loadCatalogEventsText, loadCatalogAgentNativeText, loadCatalogOffers, resetCatalogAssetsCache } from "./catalog-assets";
+import { applyMerchantOfferOverrides } from "./merchant-offers";
 import { facilitate, facilitationEnabled, revokeFacilitated, FACILITATION_PAUSED_BODY, markFacilitatedHistory, FACILITATE_LIMITS, FACILITATE_NOTE, FACILITATOR_NPUB, FACILITATOR_PUBKEY, type FacilitateInput } from "./facilitate";
 import { curators, loadTips, perReviewer, summarize, TIP_BONUS_RULES } from "./tips";
 import { mcpToolsList } from "./mcp";
@@ -890,7 +891,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
    * findOffers ranks and pages them, so count, total and items all describe the filtered set, and both routes share this
    * one code path. Without pay= nothing about the response changes. */
   const offersFor = async (q: OfferQuery, live: boolean, pay?: unknown) => {
-    const allOffers = await loadCatalogOffers(env);
+    const allOffers = await applyMerchantOfferOverrides(await loadCatalogOffers(env), env);
     addKnownBrands(allOffers.map((o) => (o.b ?? "").split(/\s+/)[0] ?? "").filter((w) => w.length >= 3 && !/gift|card|the/i.test(w)));
     const tiers = await loadTiers(env, Math.floor(Date.now() / 1000)); // M4 S4: null unless KM_TRUST_LABELS is on
     const policies = await loadShipPolicies(env, Math.floor(Date.now() / 1000)); // M4 S5: null unless KM_DELIVERED_PRICE is on
