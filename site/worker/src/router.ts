@@ -21,7 +21,7 @@ const TEMPLATE_HELP = {
 };
 import { flagSummary, readFlagCache, refreshFlagCache, buildFlagStatic, FLAG_RULES, submitReport, inStoreOnly } from "./flags";
 import { loadCatalogEventsText, loadCatalogAgentNativeText, loadCatalogOffers, resetCatalogAssetsCache } from "./catalog-assets";
-import { applyMerchantOfferOverrides } from "./merchant-offers";
+import { applyMerchantOfferOverrides, handleMerchantOffersIngest, MERCHANT_OFFER_LIMITS } from "./merchant-offers";
 import { facilitate, facilitationEnabled, revokeFacilitated, FACILITATION_PAUSED_BODY, markFacilitatedHistory, FACILITATE_LIMITS, FACILITATE_NOTE, FACILITATOR_NPUB, FACILITATOR_PUBKEY, type FacilitateInput } from "./facilitate";
 import { curators, loadTips, perReviewer, summarize, TIP_BONUS_RULES } from "./tips";
 import { mcpToolsList } from "./mcp";
@@ -891,7 +891,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
    * findOffers ranks and pages them, so count, total and items all describe the filtered set, and both routes share this
    * one code path. Without pay= nothing about the response changes. */
   const offersFor = async (q: OfferQuery, live: boolean, pay?: unknown) => {
-    const allOffers = await applyMerchantOfferOverrides(await loadCatalogOffers(env), env);
+    const allOffers = await applyMerchantOfferOverrides(await loadCatalogOffers(env), env, { domain: q.domain });
     addKnownBrands(allOffers.map((o) => (o.b ?? "").split(/\s+/)[0] ?? "").filter((w) => w.length >= 3 && !/gift|card|the/i.test(w)));
     const tiers = await loadTiers(env, Math.floor(Date.now() / 1000)); // M4 S4: null unless KM_TRUST_LABELS is on
     const policies = await loadShipPolicies(env, Math.floor(Date.now() / 1000)); // M4 S5: null unless KM_DELIVERED_PRICE is on
@@ -1564,6 +1564,23 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const ids = b.ids ? cand.filter((id) => (b.ids as string[]).includes(id)) : cand;
     if (b.dry_run === true) return Response.json({ ok: true, dry_run: true, would_revoke: ids });
     return Response.json({ ok: true, ids, ...(await revokeFacilitated(env.DB, { ids, reason: "admin" })) });
+  }
+
+  if (path === "/_ingest/merchant-offers" && request.method === "POST") {
+    if (!env.INGEST_TOKEN || !env.DB || !env.KV) return new Response("disabled", { status: 404 });
+    if (request.headers.get("Authorization") !== `Bearer ${env.INGEST_TOKEN}`) return new Response("unauthorized", { status: 401 });
+    const rawBody = await request.text();
+    if (new TextEncoder().encode(rawBody).byteLength > MERCHANT_OFFER_LIMITS.maxBytes + 8192) {
+      return Response.json({ ok: false, error: { code: "too_large", message: "ingest payload exceeds cap" } }, { status: 413 });
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return Response.json({ ok: false, error: { code: "bad_json", message: "invalid JSON body" } }, { status: 400 });
+    }
+    const res = await handleMerchantOffersIngest(parsed, { DB: env.DB, KV: env.KV });
+    return Response.json(res.body, { status: res.status });
   }
 
   if (path === "/_ingest" && request.method === "POST") {

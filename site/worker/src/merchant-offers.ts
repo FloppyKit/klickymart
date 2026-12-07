@@ -5,7 +5,7 @@
  * 1. Active verified domain claim (store_claims.status = 'active') required for exact registrable domain.
  * 2. Signed by that claimed BIP-340 Nostr pubkey via kind 30421 event committing to canonical SHA-256 of payload.
  * 3. Every offer URL must be HTTPS on that exact registrable domain (no off-domain / affiliate / credentials / IP / private hosts).
- * 4. Strict size (<= 512 KiB), count (<= 500 offers/domain), price ([0.01, 1_000_000]), and timestamp bounds ([-90d, +600s]).
+ * 4. Strict size (<= 512 KiB), count (<= 500 offers/domain), positive finite price, and timestamp bounds ([-90d, +600s]).
  * 5. Overrides crawled offers for that domain ONLY; never modifies ag/co/tos/ar/guest/btc and grants zero rank lift.
  * 6. Revoked / dns-removed / page-removed / missing claims immediately fall back to KlickyBot crawled offers.
  */
@@ -23,8 +23,6 @@ export const MERCHANT_OFFERS_KV_PREFIX = "merchant-offers:";
 export const MERCHANT_OFFER_LIMITS = {
   maxBytes: 512 * 1024,
   maxOffers: 500,
-  minPrice: 0.01,
-  maxPrice: 1_000_000,
   maxNameLen: 200,
   maxUrlLen: 500,
   maxBrandLen: 120,
@@ -63,26 +61,21 @@ export type VerifyManifestResult =
   | { ok: true; domain: string; pubkey: string; updated_at: string; payload_sha256: string; offers: Offer[] }
   | { ok: false; code: string; message: string };
 
-/** Format any finite numeric price to an exact 2-decimal string so Python and JS hash identically for every valid price. */
-export function canonicalPriceString(price: number): string {
-  return (Math.round(price * 100) / 100).toFixed(2);
+/** RFC 8785 (JCS) / ECMAScript Number::toString canonical number formatting (matches Python canonical_number byte-for-byte). */
+export function canonicalNumber(value: number): string {
+  if (!Number.isFinite(value)) return "null";
+  return Object.is(value, -0) || value === 0 ? "0" : String(value);
 }
 
-/** Deterministic JSON serialization (keys sorted recursively, compact, UTF-8).
- *  Any finite number is formatted via canonicalPriceString if under key "price" (or fixed-precision for floats) so
- *  Python and JS never diverge on 15 vs 15.0 or scientific notation. */
-export function canonicalJson(value: unknown, parentKey?: string): string {
+/** Deterministic RFC 8785-style canonical JSON serialization (keys sorted recursively, compact, UTF-8). */
+export function canonicalJson(value: unknown): string {
   if (value === null || value === undefined) return "null";
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return "null";
-    if (parentKey === "price") return JSON.stringify(canonicalPriceString(value));
-    return Number.isInteger(value) ? String(value) : JSON.stringify(value.toFixed(6));
-  }
+  if (typeof value === "number") return canonicalNumber(value);
   if (typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(",")}]`;
   const obj = value as Record<string, unknown>;
   const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k], k)}`).join(",")}}`;
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
 }
 
 export function canonicalOffersPayloadHash(manifest: Pick<MerchantOffersManifest, "schema" | "domain" | "updated_at" | "offers">): string {
@@ -237,13 +230,8 @@ export function verifyMerchantOffersManifest(
     const row = raw as Record<string, unknown>;
     const name = optCleanStr(row.name, MERCHANT_OFFER_LIMITS.maxNameLen);
     if (!name) return fail("bad_offer", `offer[${i}].name must be a non-empty string`);
-    if (
-      typeof row.price !== "number" ||
-      !Number.isFinite(row.price) ||
-      row.price < MERCHANT_OFFER_LIMITS.minPrice ||
-      row.price > MERCHANT_OFFER_LIMITS.maxPrice
-    ) {
-      return fail("bad_offer", `offer[${i}].price must be a finite number in [${MERCHANT_OFFER_LIMITS.minPrice}, ${MERCHANT_OFFER_LIMITS.maxPrice}]`);
+    if (typeof row.price !== "number" || !Number.isFinite(row.price) || row.price <= 0) {
+      return fail("bad_offer", `offer[${i}].price must be a positive finite number`);
     }
     const cur = typeof row.currency === "string" ? row.currency.trim().toUpperCase() : "";
     if (!CURRENCY_RE.test(cur)) {
@@ -385,29 +373,70 @@ export async function loadActiveClaimsByDomain(
   return out;
 }
 
-/** Production request-path loader: checks KV for cached merchant-signed manifests (0 D1 reads when empty),
- *  verifies every manifest against active D1 store_claims fail-closed, and merges overrides into crawled offers. */
+const MAX_KV_LIST_PAGES = 10;
+const KV_FETCH_CONCURRENCY = 20;
+
+async function listAllMerchantOfferDomains(kv: KVNamespace): Promise<string[]> {
+  const domainSet = new Set<string>();
+  let cursor: string | undefined;
+  let pages = 0;
+  do {
+    const page = await kv.list({ prefix: MERCHANT_OFFERS_KV_PREFIX, limit: 1000, ...(cursor ? { cursor } : {}) });
+    for (const k of page.keys ?? []) {
+      const rawDom = k.name.slice(MERCHANT_OFFERS_KV_PREFIX.length);
+      const norm = normalizeSubmitDomain(rawDom);
+      if (norm.ok) domainSet.add(norm.domain);
+    }
+    pages++;
+    cursor = !page.list_complete && "cursor" in page && typeof page.cursor === "string" ? page.cursor : undefined;
+  } while (cursor && pages < MAX_KV_LIST_PAGES);
+  return Array.from(domainSet);
+}
+
+/** Production request-path loader:
+ *  - Domain-scoped queries bypass KV.list completely (single KV.get + 0 D1 reads when absent, 1-domain D1 lookup when present).
+ *  - Broad queries paginate KV.list across all cursor pages (0 D1 reads when empty), batch D1 store_claims lookups (50/query),
+ *    and fetch KV manifests only for active claimed domains in bounded concurrent batches.
+ *  - Verifies every manifest fail-closed against live active D1 claims so revocation takes effect immediately. */
 export async function applyMerchantOfferOverrides(
   crawledOffers: readonly Offer[],
   env: { DB?: D1Database; KV?: KVNamespace },
-  nowMs = Date.now(),
+  opts?: number | { domain?: string | null; nowMs?: number },
 ): Promise<Offer[]> {
   if (!env.KV || !env.DB) return [...crawledOffers];
-  let keys: { name: string }[] = [];
+  const nowMs = typeof opts === "number" ? opts : (opts?.nowMs ?? Date.now());
+  const scopedRaw = typeof opts === "object" && opts?.domain ? opts.domain : null;
+
+  if (scopedRaw) {
+    const norm = normalizeSubmitDomain(scopedRaw);
+    if (!norm.ok) return [...crawledOffers];
+    const d = norm.domain;
+    let raw: string | null = null;
+    try {
+      raw = await env.KV.get(`${MERCHANT_OFFERS_KV_PREFIX}${d}`);
+    } catch {
+      return [...crawledOffers];
+    }
+    if (!raw) return [...crawledOffers];
+    let activeClaims: Map<string, Set<string>>;
+    try {
+      activeClaims = await loadActiveClaimsByDomain(env.DB, [d]);
+    } catch {
+      return [...crawledOffers];
+    }
+    const pubkeys = activeClaims.get(d);
+    if (!pubkeys || pubkeys.size === 0) return [...crawledOffers];
+    const v = verifyMerchantOffersManifest(raw, d, pubkeys, nowMs);
+    if (!v.ok) return [...crawledOffers];
+    return mergeMerchantOffers(crawledOffers, new Map([[d, v.offers]]), activeClaims);
+  }
+
+  let domains: string[] = [];
   try {
-    keys = (await env.KV.list({ prefix: MERCHANT_OFFERS_KV_PREFIX, limit: 100 })).keys ?? [];
+    domains = await listAllMerchantOfferDomains(env.KV);
   } catch {
     return [...crawledOffers];
   }
-  if (keys.length === 0) return [...crawledOffers];
-
-  const domainSet = new Set<string>();
-  for (const k of keys) {
-    const rawDom = k.name.slice(MERCHANT_OFFERS_KV_PREFIX.length);
-    const norm = normalizeSubmitDomain(rawDom);
-    if (norm.ok) domainSet.add(norm.domain);
-  }
-  const domains = Array.from(domainSet);
   if (domains.length === 0) return [...crawledOffers];
 
   let activeClaims: Map<string, Set<string>>;
@@ -418,18 +447,81 @@ export async function applyMerchantOfferOverrides(
   }
   if (activeClaims.size === 0) return [...crawledOffers];
 
+  const claimedDomains = domains.filter((d) => (activeClaims.get(d)?.size ?? 0) > 0);
   const verifiedByDomain = new Map<string, Offer[]>();
-  for (const d of domains) {
-    const pubkeys = activeClaims.get(d);
-    if (!pubkeys || pubkeys.size === 0) continue;
-    try {
-      const raw = await env.KV.get(`${MERCHANT_OFFERS_KV_PREFIX}${d}`);
-      if (!raw) continue;
-      const v = verifyMerchantOffersManifest(raw, d, pubkeys, nowMs);
-      if (v.ok) verifiedByDomain.set(d, v.offers);
-    } catch {
-      /* fail closed for this domain */
-    }
+  for (let i = 0; i < claimedDomains.length; i += KV_FETCH_CONCURRENCY) {
+    const batch = claimedDomains.slice(i, i + KV_FETCH_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (d) => {
+        const pubkeys = activeClaims.get(d);
+        if (!pubkeys || pubkeys.size === 0) return;
+        try {
+          const raw = await env.KV!.get(`${MERCHANT_OFFERS_KV_PREFIX}${d}`);
+          if (!raw) return;
+          const v = verifyMerchantOffersManifest(raw, d, pubkeys, nowMs);
+          if (v.ok) verifiedByDomain.set(d, v.offers);
+        } catch {
+          /* fail closed for this domain */
+        }
+      }),
+    );
   }
   return mergeMerchantOffers(crawledOffers, verifiedByDomain, activeClaims);
+}
+
+/** Production ingest/revocation handler for POST /_ingest/merchant-offers (guarded by INGEST_TOKEN in router.ts).
+ *  Verifies manifests fail-closed against live D1 active store_claims before writing to KV; deletes KV on action="delete". */
+export async function handleMerchantOffersIngest(
+  body: unknown,
+  env: { DB: D1Database; KV: KVNamespace },
+  nowMs = Date.now(),
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { status: 400, body: { ok: false, error: { code: "bad_body", message: "JSON object body required" } } };
+  }
+  const req = body as { action?: unknown; domain?: unknown; manifest?: unknown };
+  const action = typeof req.action === "string" ? req.action.trim().toLowerCase() : "";
+  if (action !== "put" && action !== "delete") {
+    return { status: 400, body: { ok: false, error: { code: "bad_action", message: "action must be put or delete" } } };
+  }
+  const domNorm = normalizeSubmitDomain(typeof req.domain === "string" ? req.domain : "");
+  if (!domNorm.ok) {
+    return { status: 400, body: { ok: false, error: { code: "bad_domain", message: "valid registrable domain required" } } };
+  }
+  const kvKey = `${MERCHANT_OFFERS_KV_PREFIX}${domNorm.domain}`;
+
+  if (action === "delete") {
+    await env.KV.delete(kvKey);
+    return { status: 200, body: { ok: true, action: "deleted", domain: domNorm.domain } };
+  }
+
+  const rawManifest =
+    typeof req.manifest === "string"
+      ? req.manifest
+      : req.manifest && typeof req.manifest === "object"
+        ? JSON.stringify(req.manifest)
+        : "";
+  if (!rawManifest) {
+    return { status: 400, body: { ok: false, error: { code: "missing_manifest", message: "manifest string or object required for put" } } };
+  }
+
+  const activeClaims = await loadActiveClaimsByDomain(env.DB, [domNorm.domain]);
+  const pubkeys = activeClaims.get(domNorm.domain) ?? new Set<string>();
+  const verified = verifyMerchantOffersManifest(rawManifest, domNorm.domain, pubkeys, nowMs);
+  if (!verified.ok) {
+    return { status: 422, body: { ok: false, error: { code: verified.code, message: verified.message } } };
+  }
+
+  await env.KV.put(kvKey, rawManifest);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      action: "stored",
+      domain: domNorm.domain,
+      count: verified.offers.length,
+      signed_by: verified.pubkey,
+      payload_sha256: verified.payload_sha256,
+    },
+  };
 }

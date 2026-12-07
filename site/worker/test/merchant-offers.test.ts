@@ -9,6 +9,7 @@ import {
   MERCHANT_OFFERS_KV_PREFIX,
   MERCHANT_OFFERS_SCHEMA,
   MERCHANT_OFFER_LIMITS,
+  applyMerchantOfferOverrides,
   canonicalOffersPayloadHash,
   loadActiveClaimsByDomain,
   mergeMerchantOffers,
@@ -211,15 +212,26 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
     expect(tampered.ok).toBe(false);
     if (!tampered.ok) expect(tampered.code).toBe("hash_mismatch");
 
-    // Sub-penny price (< 0.01) rejected
-    const tinyPrice = verifyMerchantOffersManifest(
-      buildSignedManifest("roastco.com", [{ name: "Dust", price: 1e-7, currency: "USD", url: "https://roastco.com/p" }], ownerKey),
-      "roastco.com",
-      new Set([ownerKey.pubkey]),
-      NOW_MS,
-    );
-    expect(tinyPrice.ok).toBe(false);
-    if (!tinyPrice.ok) expect(tinyPrice.code).toBe("bad_offer");
+    // Positive finite prices including 2.675 and 1e-7 are accepted; <= 0 rejected
+    for (const okPrice of [2.675, 1e-7]) {
+      const okRes = verifyMerchantOffersManifest(
+        buildSignedManifest("roastco.com", [{ name: "Valid", price: okPrice, currency: "USD", url: "https://roastco.com/p" }], ownerKey),
+        "roastco.com",
+        new Set([ownerKey.pubkey]),
+        NOW_MS,
+      );
+      expect(okRes.ok, `price ${okPrice} must be accepted`).toBe(true);
+    }
+    for (const badPrice of [0, -5]) {
+      const badRes = verifyMerchantOffersManifest(
+        buildSignedManifest("roastco.com", [{ name: "Invalid", price: badPrice, currency: "USD", url: "https://roastco.com/p" }], ownerKey),
+        "roastco.com",
+        new Set([ownerKey.pubkey]),
+        NOW_MS,
+      );
+      expect(badRes.ok).toBe(false);
+      if (!badRes.ok) expect(badRes.code).toBe("bad_offer");
+    }
 
     // Over 500 offers cap
     const tooManyList: MerchantOfferInput[] = Array.from({ length: MERCHANT_OFFER_LIMITS.maxOffers + 1 }, (_, i) => ({
@@ -243,39 +255,59 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
     expect(tooBig.ok).toBe(false);
     if (!tooBig.ok) expect(tooBig.code).toBe("too_large");
 
-    // Future (>600s) and stale (>90d) timestamps refused
-    const future = verifyMerchantOffersManifest(
-      buildSignedManifest("roastco.com", [{ name: "Beans", price: 15, currency: "USD", url: "https://roastco.com/p" }], ownerKey, { created_at: NOW_S + 3600 }),
+    // Exact timestamp boundaries: +600s and -90d accepted; +601s and -90d-1s refused
+    const atFutureEdge = verifyMerchantOffersManifest(
+      buildSignedManifest("roastco.com", [{ name: "Beans", price: 15, currency: "USD", url: "https://roastco.com/p" }], ownerKey, { created_at: NOW_S + MERCHANT_OFFER_LIMITS.maxSkewFutureS }),
       "roastco.com",
       new Set([ownerKey.pubkey]),
       NOW_MS,
     );
-    expect(future.ok).toBe(false);
-    if (!future.ok) expect(future.code).toBe("bad_time");
+    expect(atFutureEdge.ok).toBe(true);
 
-    const stale = verifyMerchantOffersManifest(
-      buildSignedManifest("roastco.com", [{ name: "Beans", price: 15, currency: "USD", url: "https://roastco.com/p" }], ownerKey, { created_at: NOW_S - MERCHANT_OFFER_LIMITS.maxAgeS - 60 }),
+    const pastFutureEdge = verifyMerchantOffersManifest(
+      buildSignedManifest("roastco.com", [{ name: "Beans", price: 15, currency: "USD", url: "https://roastco.com/p" }], ownerKey, { created_at: NOW_S + MERCHANT_OFFER_LIMITS.maxSkewFutureS + 1 }),
       "roastco.com",
       new Set([ownerKey.pubkey]),
       NOW_MS,
     );
-    expect(stale.ok).toBe(false);
-    if (!stale.ok) expect(stale.code).toBe("stale_event");
+    expect(pastFutureEdge.ok).toBe(false);
+    if (!pastFutureEdge.ok) expect(pastFutureEdge.code).toBe("bad_time");
+
+    const atStaleEdge = verifyMerchantOffersManifest(
+      buildSignedManifest("roastco.com", [{ name: "Beans", price: 15, currency: "USD", url: "https://roastco.com/p" }], ownerKey, { created_at: NOW_S - MERCHANT_OFFER_LIMITS.maxAgeS }),
+      "roastco.com",
+      new Set([ownerKey.pubkey]),
+      NOW_MS,
+    );
+    expect(atStaleEdge.ok).toBe(true);
+
+    const pastStaleEdge = verifyMerchantOffersManifest(
+      buildSignedManifest("roastco.com", [{ name: "Beans", price: 15, currency: "USD", url: "https://roastco.com/p" }], ownerKey, { created_at: NOW_S - MERCHANT_OFFER_LIMITS.maxAgeS - 1 }),
+      "roastco.com",
+      new Set([ownerKey.pubkey]),
+      NOW_MS,
+    );
+    expect(pastStaleEdge.ok).toBe(false);
+    if (!pastStaleEdge.ok) expect(pastStaleEdge.code).toBe("stale_event");
   });
 
-  it("matches Python canonical_offers_payload_hash byte-for-byte across integer, float, penny, and large prices", () => {
+  it("matches Python canonical_offers_payload_hash byte-for-byte across RFC 8785 numbers including 2.675 and 1e-7", () => {
     const h = canonicalOffersPayloadHash({
       schema: "klickymart-offers/1",
       domain: "roastco.com",
-      updated_at: "2026-12-06T12:00:00Z",
+      updated_at: "2026-12-06T00:00:00Z",
       offers: [
-        { url: "https://roastco.com/p/1", price: 15, name: "Int Price", currency: "USD" },
-        { url: "https://roastco.com/p/2", price: 15.5, name: "Half Price", currency: "USD" },
-        { url: "https://roastco.com/p/3", price: 0.01, name: "Penny Price", currency: "USD" },
-        { url: "https://roastco.com/p/4", price: 1234.56, name: "Large Price", currency: "USD" },
+        { url: "https://roastco.com/p/1", price: 15, name: "Whole", currency: "USD" },
+        { url: "https://roastco.com/p/2", price: 15.5, name: "Half", currency: "USD" },
+        { url: "https://roastco.com/p/3", price: 2.675, name: "HalfEvenTrap", currency: "USD" },
+        { url: "https://roastco.com/p/4", price: 2.685, name: "HalfOddTrap", currency: "USD" },
+        { url: "https://roastco.com/p/5", price: 0.01, name: "Penny", currency: "USD" },
+        { url: "https://roastco.com/p/6", price: 1e-5, name: "Micro5", currency: "USD" },
+        { url: "https://roastco.com/p/7", price: 1e-7, name: "Micro7", currency: "USD" },
+        { url: "https://roastco.com/p/8", price: 1234.56, name: "Large", currency: "USD" },
       ],
     });
-    expect(h).toBe("f317423a1719f7e4f5435603954b862b82d010e4e54b0febfd99d721825e33fd"); // secret-scan: allow (test vector sha256)
+    expect(h).toBe("119b26699a80d30abf8064a9865a56ba64d155ba53d00f8a6e0d7426c027f912"); // secret-scan: allow (test vector sha256)
   });
 
   it("renders an explicit Merchant-signed (domain claimed) badge on /landed HTML cards", () => {
@@ -337,7 +369,7 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
     expect(out.body.items[1]!.domain).toBe("blockedroast.com");
   });
 
-  it("production router serves verified KV merchant-signed offers for active D1 claims and falls back immediately on revocation", async () => {
+  it("production router ingests/deletes via /_ingest/merchant-offers, serves verified overrides, and falls back on delete or D1 revocation", async () => {
     const boseKey = makeKey(88);
     const kvKey = `${MERCHANT_OFFERS_KV_PREFIX}bose.com`;
     const manifest = buildSignedManifest(
@@ -356,16 +388,47 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
       ],
       boseKey,
     );
-    const testEnv = { ...env, KM_EDGE_CACHE: "0" } as never;
+    const ingestToken = "test-merchant-offers-token";
+    const envNoToken = { ...env, KM_EDGE_CACHE: "0", INGEST_TOKEN: undefined } as never;
+    const testEnv = { ...env, KM_EDGE_CACHE: "0", INGEST_TOKEN: ingestToken } as never;
+    const postIngest = (body: unknown, token?: string, targetEnv = testEnv) =>
+      handleRequest(
+        new Request("https://klickymart.com/_ingest/merchant-offers", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify(body),
+        }),
+        targetEnv,
+      );
+
     try {
+      // 0. Disabled without INGEST_TOKEN (404) & unauthorized with bad token (401)
+      expect((await postIngest({ action: "put", domain: "bose.com", manifest }, ingestToken, envNoToken)).status).toBe(404);
+      expect((await postIngest({ action: "put", domain: "bose.com", manifest }, "wrong-token")).status).toBe(401);
+
+      // 1. Unclaimed domain rejected on ingest (422) and KV stays empty
+      const rUnclaimed = await postIngest({ action: "put", domain: "bose.com", manifest }, ingestToken);
+      expect(rUnclaimed.status).toBe(422);
+      expect(await env.KV.get(kvKey)).toBeNull();
+
+      // 2. Activate D1 claim -> POST action=put succeeds (200) and stores verified manifest in KV
       await env.DB.prepare(
         "INSERT OR REPLACE INTO store_claims (domain, pubkey, method, status, txt, event_id, claimed_at, checked_at) VALUES (?, ?, 'dns', 'active', ?, ?, ?, ?)",
       )
         .bind("bose.com", boseKey.pubkey, "klickymart-verify=test", "e".repeat(64), NOW_S, NOW_S)
         .run();
-      await env.KV.put(kvKey, manifest);
 
-      // 1. Live /offers serves the merchant-signed override with explicit badge
+      const rPut = await postIngest({ action: "put", domain: "bose.com", manifest }, ingestToken);
+      expect(rPut.status).toBe(200);
+      const jPut = (await rPut.json()) as { ok: boolean; action: string; count: number };
+      expect(jPut.ok).toBe(true);
+      expect(jPut.action).toBe("stored");
+      expect(jPut.count).toBe(1);
+
+      // 3. Live /offers serves the merchant-signed override with explicit badge
       const r1 = await handleRequest(new Request("https://klickymart.com/offers?domain=bose.com"), testEnv);
       expect(r1.status).toBe(200);
       const j1 = (await r1.json()) as { items: Array<Record<string, unknown>> };
@@ -375,7 +438,7 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
       expect(j1.items[0]!.source_label).toBe("Merchant-signed (domain claimed)");
       expect(j1.items[0]!.signed_by).toBe(boseKey.pubkey);
 
-      // 2. Live /landed HTML renders the Merchant-signed badge
+      // 4. Live /landed HTML renders the Merchant-signed badge
       const h1 = await (
         await handleRequest(
           new Request("https://klickymart.com/landed?city=new-york&q=quietcomfort&format=html", { headers: { accept: "text/html" } }),
@@ -385,7 +448,17 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
       expect(h1).toContain("Merchant-signed (domain claimed)");
       expect(h1).toContain("Merchant-Signed QuietComfort Studio Headphones");
 
-      // 3. Revoke the claim in D1 -> router immediately falls back to crawled Bose offers
+      // 5. Crawler 404/410 revocation via POST action=delete deletes KV -> immediate fallback to crawled Bose offers
+      const rDel = await postIngest({ action: "delete", domain: "bose.com" }, ingestToken);
+      expect(rDel.status).toBe(200);
+      expect(await env.KV.get(kvKey)).toBeNull();
+      const rAfterDel = await handleRequest(new Request("https://klickymart.com/offers?domain=bose.com"), testEnv);
+      const jAfterDel = (await rAfterDel.json()) as { items: Array<Record<string, unknown>> };
+      expect(jAfterDel.items.length).toBeGreaterThan(0);
+      expect(jAfterDel.items.some((x) => x.source === "merchant-signed")).toBe(false);
+
+      // 6. Re-ingest then revoke claim directly in D1 -> immediate fallback even while KV entry remains
+      expect((await postIngest({ action: "put", domain: "bose.com", manifest }, ingestToken)).status).toBe(200);
       await env.DB.prepare("UPDATE store_claims SET status = 'revoked' WHERE domain = ? AND pubkey = ?")
         .bind("bose.com", boseKey.pubkey)
         .run();
@@ -397,5 +470,78 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
       await env.KV.delete(kvKey);
       await env.DB.prepare("DELETE FROM store_claims WHERE domain = ? AND pubkey = ?").bind("bose.com", boseKey.pubkey).run();
     }
+  });
+
+  it("paginates KV.list cursors without 100-key truncation and uses 0-list targeted reads when domain is scoped", async () => {
+    const k1 = makeKey(91);
+    const k2 = makeKey(92);
+    const m1 = buildSignedManifest("pageone.com", [{ name: "Page One Coffee", price: 14, currency: "USD", url: "https://pageone.com/p/1" }], k1);
+    const m2 = buildSignedManifest("pagetwo.com", [{ name: "Page Two Coffee", price: 16, currency: "USD", url: "https://pagetwo.com/p/2" }], k2);
+    const store = new Map<string, string>([
+      [`${MERCHANT_OFFERS_KV_PREFIX}pageone.com`, m1],
+      [`${MERCHANT_OFFERS_KV_PREFIX}pagetwo.com`, m2],
+    ]);
+
+    let listCalls = 0;
+    const getKeys: string[] = [];
+    const mockKv = {
+      async list(opts?: { cursor?: string }) {
+        listCalls++;
+        if (!opts?.cursor) {
+          return { keys: [{ name: `${MERCHANT_OFFERS_KV_PREFIX}pageone.com` }], list_complete: false, cursor: "page-2" };
+        }
+        return { keys: [{ name: `${MERCHANT_OFFERS_KV_PREFIX}pagetwo.com` }], list_complete: true };
+      },
+      async get(key: string) {
+        getKeys.push(key);
+        return store.get(key) ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    const d1BoundDomains: string[][] = [];
+    const mockDb = {
+      prepare() {
+        return {
+          bind(...vals: string[]) {
+            d1BoundDomains.push(vals);
+            return {
+              async all() {
+                const rows = [];
+                if (vals.includes("pageone.com")) rows.push({ domain: "pageone.com", pubkey: k1.pubkey });
+                if (vals.includes("pagetwo.com")) rows.push({ domain: "pagetwo.com", pubkey: k2.pubkey });
+                return { results: rows };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    // 1. Broad lookup paginates across both KV cursor pages and loads BOTH pageone.com and pagetwo.com
+    const broad = await applyMerchantOfferOverrides([], { DB: mockDb, KV: mockKv }, { nowMs: NOW_MS });
+    expect(listCalls).toBe(2);
+    expect(broad.map((o) => o.d).sort()).toEqual(["pageone.com", "pagetwo.com"]);
+    expect(d1BoundDomains.length).toBe(1);
+    expect(d1BoundDomains[0]!.sort()).toEqual(["pageone.com", "pagetwo.com"]);
+
+    // 2. Domain-scoped lookup bypasses KV.list (0 list calls) and reads ONLY pagetwo.com from KV & D1
+    listCalls = 0;
+    getKeys.length = 0;
+    d1BoundDomains.length = 0;
+    const scoped = await applyMerchantOfferOverrides([], { DB: mockDb, KV: mockKv }, { domain: "pagetwo.com", nowMs: NOW_MS });
+    expect(listCalls).toBe(0);
+    expect(getKeys).toEqual([`${MERCHANT_OFFERS_KV_PREFIX}pagetwo.com`]);
+    expect(d1BoundDomains).toEqual([["pagetwo.com"]]);
+    expect(scoped.map((o) => o.d)).toEqual(["pagetwo.com"]);
+
+    // 3. Domain-scoped lookup for a domain with no KV manifest does 0 KV.list and 0 D1 reads
+    listCalls = 0;
+    getKeys.length = 0;
+    d1BoundDomains.length = 0;
+    const miss = await applyMerchantOfferOverrides([], { DB: mockDb, KV: mockKv }, { domain: "unclaimed.com", nowMs: NOW_MS });
+    expect(listCalls).toBe(0);
+    expect(getKeys).toEqual([`${MERCHANT_OFFERS_KV_PREFIX}unclaimed.com`]);
+    expect(d1BoundDomains.length).toBe(0);
+    expect(miss).toEqual([]);
   });
 });
