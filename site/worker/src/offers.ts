@@ -22,7 +22,7 @@ export function rowShipping(landed: Record<string, any> | undefined, sh: Offer["
   return sh ? { usd: sh.usd, label: "observed", source: { method: sh.me ?? "jsonld-shippingDetails", src: sh.src ?? null, note: sh.note ?? null } } : { usd: null, label: "unknown", note: "give zip= for shipping from the store's policy" };
 }
 
-export interface Offer { d: string; n: string; b?: string | null; g?: string | null; m?: string | null; s?: string | null; p: number; c: string; st?: string | null; cd?: string | null; sl?: string | null; u: string; me: string; src: string; t: string; sh?: import("./landed").OfferShip | null; dn?: { face_usd: number; range?: (number | null)[]; count?: number | null; fee?: number | null; fee_pct?: number | null; price_usd?: number | null; fee_src?: string; fee_checked_at?: string; note?: string } | null }
+export interface Offer { d: string; n: string; b?: string | null; g?: string | null; m?: string | null; s?: string | null; p: number; c: string; st?: string | null; cd?: string | null; sl?: string | null; u: string; me: string; src: string; t: string; signed_by?: string | null; sh?: import("./landed").OfferShip | null; dn?: { face_usd: number; range?: (number | null)[]; count?: number | null; fee?: number | null; fee_pct?: number | null; price_usd?: number | null; fee_src?: string; fee_checked_at?: string; note?: string } | null }
 let parsedFrom: string | null = null; let parsed: Offer[] = [];
 export function parseOffers(ndjson: string): Offer[] {
   if (parsedFrom === ndjson) return parsed;
@@ -74,6 +74,7 @@ export function findOffers(offers: Offer[], snap: Snapshot, origin: string, qy: 
       domain: o.d, name: o.n, brand: o.b ?? null, gtin: o.g ?? null, mpn: o.m ?? null, sku: o.s ?? null,
       price: o.dn?.price_usd ?? o.p, currency: o.c, stock: o.st ?? null, condition: o.cd ?? null, seller: o.sl ?? null, url: o.u,
       method: o.me, src: o.src, checked_at: o.t, match: { how, conf },
+      ...(o.me === "merchant-signed" ? { source: "merchant-signed", source_label: "Merchant-signed (domain claimed)", signed_by: o.signed_by ?? null } : {}),
       ...(tiers ? { trust: trustOf(o.d) ?? DEFAULT_TRUST(Math.floor(Date.now() / 1000)) } : {}),
       ...(policies ? { delivered: deliveredField(landed, zip) } : {}),
       ...(o.dn ? { denomination: o.dn, ...giftCardPrice(o) } : {}),

@@ -738,9 +738,12 @@ function landedCard(it: Record<string, unknown>, hasZip: boolean): string {
   const url = typeof it.url === "string" && /^https?:\/\//.test(it.url) ? it.url : "";
   const checked = typeof it.checked_at === "string" ? it.checked_at : "";
   const isLiveRow = it.source === "shopify-catalog-live";
+  const isMerchantSigned = it.source === "merchant-signed" || it.method === "merchant-signed";
   const sourceBadge = isLiveRow
     ? "Live Shopify Catalog (uncached — confirm on store page)"
-    : `Observed by KlickyMart${checked ? ` · seen ${seenDay(checked)}` : ""}`;
+    : isMerchantSigned
+      ? `Merchant-signed (domain claimed)${checked ? ` · updated ${seenDay(checked)}` : ""}`
+      : `Observed by KlickyMart${checked ? ` · seen ${seenDay(checked)}` : ""}`;
   const open = url
     ? `<a class="km-btn" data-testid="goods-open" href="${esc(url)}" rel="noopener">Open store</a>`
     : `<span class="km-muted">No store link on file</span>`;
