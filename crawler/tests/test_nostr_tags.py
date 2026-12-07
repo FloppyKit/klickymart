@@ -88,7 +88,8 @@ class Constants(unittest.TestCase):
         self.assertTrue(30000 <= kinds.KIND_SITE < 40000)
     def test_accepted_kind_numbers(self):
         # Matt accepted these on 2026-12-02; they must match site/worker/src/nostr-kinds.ts.
-        self.assertEqual((kinds.KIND_SUGGEST, kinds.KIND_CLAIM, kinds.KIND_STALL, kinds.KIND_OFFER), (1420, 1423, 30420, 30421))
+        self.assertEqual((kinds.KIND_SUGGEST, kinds.KIND_CLAIM, kinds.KIND_STALL, kinds.KIND_OFFER, kinds.KIND_ENDPOINT_BINDING, kinds.KIND_MERCHANT_OFFERS), (1420, 1423, 30420, 30421, 30422, 30423))
+        self.assertEqual(kinds.NS, "klickymart")
     def test_sign_events_uses_constant(self):
         src = open(os.path.join(os.path.dirname(HERE), "sign_events.py")).read()
         self.assertNotIn("31420", src)
@@ -97,9 +98,10 @@ if __name__ == "__main__": unittest.main()
 
 
 def test_v3_tags_sub_policy_ship():
+    import kinds
     from nostr_tags import tags_for
     r = {"d": "example.com", "v": "0.4-draft", "ts": 1, "status": "crawled", "sub": ["audio"],
          "agent_policy": {"v": "restricts-agents"}, "ship": {"pre_pay": True, "ships_us": None}}
     t = tags_for(r)
-    assert ["l", "sub:audio", "nip-xx"] in t and ["l", "agentpolicy:restricts-agents", "nip-xx"] in t
-    assert ["l", "shippre:yes", "nip-xx"] in t and not any(x[1].startswith("shipsus") for x in t if x[0] == "l")
+    assert ["l", "sub:audio", kinds.NS] in t and ["l", "agentpolicy:restricts-agents", kinds.NS] in t
+    assert ["l", "shippre:yes", kinds.NS] in t and not any(x[1].startswith("shipsus") for x in t if x[0] == "l")

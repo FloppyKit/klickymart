@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klickymart.com/schemas/30423-merchant-offers-manifest.schema.json",
+  "title": "KlickyMart Domain-Hosted Merchant Offers Manifest (klickymart-offers/1, Kind 30423)",
+  "description": "Signed /.well-known/klickymart-offers.json manifest committed via kind 30423 event over RFC 8785 canonical payload SHA-256.",
+  "type": "object",
+  "required": [
+    "schema",
+    "domain",
+    "updated_at",
+    "offers",
+    "event"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "klickymart-offers/1"
+    },
+    "domain": {
+      "type": "string",
+      "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "offers": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "price",
+          "currency",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "price": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://",
+            "maxLength": 500
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64
+          },
+          "gtin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64
+          },
+          "mpn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64
+          },
+          "brand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 120
+          },
+          "stock": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "in",
+              "out",
+              "preorder",
+              "backorder",
+              null
+            ]
+          },
+          "condition": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "new",
+              "used",
+              "refurb",
+              null
+            ]
+          }
+        }
+      }
+    },
+    "event": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://klickymart.com/schemas/30423.schema.json",
+      "title": "Merchant Offers Commitment Event (Kind 30423)",
+      "description": "Empty-content kind 30423 event carrying d=offers:<domain>, r=<domain>, schema=klickymart-offers/1, sha256=<64-hex>.",
+      "type": "object",
+      "required": [
+        "id",
+        "pubkey",
+        "created_at",
+        "kind",
+        "tags",
+        "content",
+        "sig"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "pubkey": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "integer",
+          "const": 30423
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "type": "string",
+          "const": ""
+        },
+        "sig": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      }
+    }
+  }
+}

@@ -60,7 +60,9 @@ describe("agent routes (worker integration)", () => {
     const html = await res.text();
     expect(html).toContain("Relay REQ filters");
     expect(html).toContain("status:crawled");
-    expect(html).toContain("pay:ln");
+    expect(html).toContain("pay:lightning");
+    expect(html).toContain("guest:yes");
+    expect(html).toContain("klickymart");
     expect(html).toContain(String(NOSTR_KIND_CRAWL_RECORD));
   });
 

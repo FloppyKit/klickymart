@@ -1,0 +1,19 @@
+{
+  "name": "@klickymart/protocol",
+  "version": "0.1.0",
+  "description": "Zero-Cloudflare KlickyMart Nostr protocol constants, RFC 8785 canonicalizer, BIP-340 event verifiers, O(1) REQ filters, JSON Schemas, and golden test vectors.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./kinds": "./src/kinds.ts",
+    "./canonical": "./src/canonical.ts",
+    "./verify": "./src/verify.ts",
+    "./filters": "./src/filters.ts",
+    "./vectors": "./vectors/golden-vectors.json"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@noble/secp256k1": "^3.2.0"
+  }
+}

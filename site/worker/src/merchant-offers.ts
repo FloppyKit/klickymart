@@ -3,7 +3,7 @@
  *
  * Mechanism-design guardrails (fail-closed):
  * 1. Active verified domain claim (store_claims.status = 'active') required for exact registrable domain.
- * 2. Signed by that claimed BIP-340 Nostr pubkey via kind 30421 event committing to canonical SHA-256 of payload.
+ * 2. Signed by that claimed BIP-340 Nostr pubkey via kind 30423 event committing to canonical SHA-256 of payload.
  * 3. Every offer URL must be HTTPS on that exact registrable domain (no off-domain / affiliate / credentials / IP / private hosts).
  * 4. Strict size (<= 512 KiB), count (<= 500 offers/domain), positive finite price, and timestamp bounds ([-90d, +600s]).
  * 5. Overrides crawled offers for that domain ONLY; never modifies ag/co/tos/ar/guest/btc and grants zero rank lift.
@@ -12,24 +12,14 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { verifyNostrEvent } from "./nostr-verify";
-import { NOSTR_KIND_OFFER } from "./nostr-kinds";
+import { MERCHANT_OFFERS_PATH, MERCHANT_OFFERS_SCHEMA, MERCHANT_OFFER_LIMITS, NOSTR_KIND_MERCHANT_OFFERS } from "./nostr-kinds";
+import { canonicalJson, canonicalNumber } from "../../../packages/protocol/src/canonical-json";
 import type { NostrEventLine } from "./nostr-record-source";
 import { normalizeSubmitDomain } from "./submissions";
 import type { Offer } from "./offers";
 
-export const MERCHANT_OFFERS_SCHEMA = "klickymart-offers/1";
-export const MERCHANT_OFFERS_PATH = "/.well-known/klickymart-offers.json";
+export { MERCHANT_OFFERS_SCHEMA, MERCHANT_OFFERS_PATH, MERCHANT_OFFER_LIMITS, canonicalNumber, canonicalJson };
 export const MERCHANT_OFFERS_KV_PREFIX = "merchant-offers:";
-export const MERCHANT_OFFER_LIMITS = {
-  maxBytes: 512 * 1024,
-  maxOffers: 500,
-  maxNameLen: 200,
-  maxUrlLen: 500,
-  maxBrandLen: 120,
-  maxCodeLen: 64,
-  maxSkewFutureS: 600,
-  maxAgeS: 90 * 86400,
-} as const;
 
 const ALLOWED_STOCK = new Set(["in", "out", "preorder", "backorder"]);
 const ALLOWED_COND = new Set(["new", "used", "refurb"]);
@@ -61,22 +51,7 @@ export type VerifyManifestResult =
   | { ok: true; domain: string; pubkey: string; updated_at: string; payload_sha256: string; offers: Offer[] }
   | { ok: false; code: string; message: string };
 
-/** RFC 8785 (JCS) / ECMAScript Number::toString canonical number formatting (matches Python canonical_number byte-for-byte). */
-export function canonicalNumber(value: number): string {
-  if (!Number.isFinite(value)) return "null";
-  return Object.is(value, -0) || value === 0 ? "0" : String(value);
-}
 
-/** Deterministic RFC 8785-style canonical JSON serialization (keys sorted recursively, compact, UTF-8). */
-export function canonicalJson(value: unknown): string {
-  if (value === null || value === undefined) return "null";
-  if (typeof value === "number") return canonicalNumber(value);
-  if (typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(",")}]`;
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
-}
 
 export function canonicalOffersPayloadHash(manifest: Pick<MerchantOffersManifest, "schema" | "domain" | "updated_at" | "offers">): string {
   const payload = {
@@ -176,7 +151,7 @@ export function verifyMerchantOffersManifest(
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
     return fail("missing_event", "manifest.event (signed kind 30421) is required");
   }
-  const sigCheck = verifyNostrEvent(ev, NOSTR_KIND_OFFER);
+  const sigCheck = verifyNostrEvent(ev, NOSTR_KIND_MERCHANT_OFFERS);
   if (!sigCheck.ok) {
     return fail("bad_signature", sigCheck.reason);
   }

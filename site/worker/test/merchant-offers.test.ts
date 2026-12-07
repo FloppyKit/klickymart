@@ -4,7 +4,7 @@ import { env } from "cloudflare:test";
 import * as secp from "@noble/secp256k1";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { nostrEventId } from "../src/nostr-verify";
-import { NOSTR_KIND_OFFER } from "../src/nostr-kinds";
+import { NOSTR_KIND_MERCHANT_OFFERS, NOSTR_KIND_OFFER } from "../src/nostr-kinds";
 import {
   MERCHANT_OFFERS_KV_PREFIX,
   MERCHANT_OFFERS_SCHEMA,
@@ -42,6 +42,7 @@ function buildSignedManifest(
     created_at?: number;
     tags?: string[][];
     tamperPrice?: number;
+    kind?: number;
   } = {},
 ) {
   const base = {
@@ -54,7 +55,7 @@ function buildSignedManifest(
   const evBase = {
     pubkey: key.pubkey,
     created_at: overrides.created_at ?? NOW_S - 60,
-    kind: NOSTR_KIND_OFFER,
+    kind: overrides.kind ?? NOSTR_KIND_MERCHANT_OFFERS,
     tags: overrides.tags ?? [
       ["d", `klickymart-offers:${domain}`],
       ["r", domain],
@@ -201,6 +202,16 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
       expect(r.ok, `URL ${badUrl} must be rejected`).toBe(false);
       if (!r.ok) expect(r.code).toBe("off_domain_url");
     }
+
+    // Wrong kind (30421 stall-offer kind instead of 30423 merchant-offers kind) -> rejected
+    const wrongKind = verifyMerchantOffersManifest(
+      buildSignedManifest("roastco.com", [{ name: "Beans", price: 15, currency: "USD", url: "https://roastco.com/p" }], ownerKey, { kind: NOSTR_KIND_OFFER }),
+      "roastco.com",
+      new Set([ownerKey.pubkey]),
+      NOW_MS,
+    );
+    expect(wrongKind.ok).toBe(false);
+    if (!wrongKind.ok) expect(wrongKind.code).toBe("bad_signature");
 
     // Tampered price after signing -> hash_mismatch
     const tampered = verifyMerchantOffersManifest(

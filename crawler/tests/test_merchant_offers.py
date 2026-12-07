@@ -68,7 +68,7 @@ def _manifest(domain="roastco.com", price=15):
                 "url": f"https://{domain}/p/espresso",
             }
         ],
-        "event": {"id": "0" * 64, "pubkey": "1" * 64, "created_at": 1796515200, "kind": 30421, "tags": [], "content": "", "sig": "2" * 128},
+        "event": {"id": "0" * 64, "pubkey": "1" * 64, "created_at": 1796515200, "kind": 30423, "tags": [], "content": "", "sig": "2" * 128},
     }
 
 

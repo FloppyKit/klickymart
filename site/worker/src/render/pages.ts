@@ -614,15 +614,15 @@ export function renderDocsRelayFilters(origin: string, shell: PageShell): string
 <tr><td>Crawl error</td><td><code>status:error</code></td></tr>
 <tr><td>Agent access ≥ 2</td><td><code>ag:2</code> (also <code>ag:3</code>)</td></tr>
 <tr><td>BTC privacy grade 3</td><td><code>btc:3</code></td></tr>
-<tr><td>Accepts Lightning (tag)</td><td><code>pay:ln</code></td></tr>
-<tr><td>Guest checkout</td><td><code>guest:1</code></td></tr>
+<tr><td>Accepts Lightning (tag)</td><td><code>pay:lightning</code></td></tr>
+<tr><td>Guest checkout</td><td><code>guest:yes</code></td></tr>
 </tbody>
 </table>
 <h2>Example: Lightning + guest + BTC grade 2</h2>
 <pre class="km-raw">{
   "kinds": [${NOSTR_KIND_CRAWL_RECORD}],
   "#L": ["${esc(ns)}"],
-  "#l": ["status:crawled", "pay:ln", "guest:1", "btc:2"]
+  "#l": ["status:crawled", "pay:lightning", "guest:yes", "btc:2"]
 }</pre>
 <h2>Author key</h2>
 <p>Trust official map events from the crawler: NIP-05 <code>bot@klickymart.com</code> via <a href="/.well-known/nostr.json">/.well-known/nostr.json</a>; npub in <a href="/.well-known/klickymart.json">/.well-known/klickymart.json</a> (<code>crawler.npub</code> only).</p>

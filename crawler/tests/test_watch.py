@@ -22,7 +22,7 @@ class T(unittest.TestCase):
         def counted(d, g): self.calls += 1; return recheck(d, g)
         self.srv = WatchServer(recheck=counted, sign=signer(self.server_key), publish=self.relay.append)
     def need(self, price="199.00", exp=NOW + 3600, key=None):
-        return signer(key or self.shopper)({"kind": 420, "created_at": NOW, "content": "", "tags": [["t", "watch"], ["l", "gtin:0840268906138", "nip-xx"], ["r", "example.com"], ["cond", "price<", price, "USD"], ["expiration", str(exp)]]})
+        return signer(key or self.shopper)({"kind": 420, "created_at": NOW, "content": "", "tags": [["t", "watch"], ["l", "gtin:0840268906138", watch.NS], ["r", "example.com"], ["cond", "price<", price, "USD"], ["expiration", str(exp)]]})
     def test_vector_parse(self):
         w, why = parse_watch(self.need(), NOW); self.assertIsNotNone(w); self.assertEqual(w.price_lt, 199.0)
         self.assertEqual(parse_watch(self.need(exp=NOW - 1), NOW)[1], "missing or past expiration")

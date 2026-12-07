@@ -2,7 +2,7 @@ import { buildOpenApi, type OpenApiFlags } from "./mcp";
 /** Version of the crawl-record schema the embedded data uses (records carry v: "0.5-draft"). */
 export const RECORD_SCHEMA_VERSION = "0.5-draft";
 import { LICENSE_DATA, LICENSE_DATA_URL, LICENSE_CODE, LICENSE_CODE_URL } from "./license-meta";
-import { NOSTR_KIND_CRAWL_RECORD } from "./nostr-kinds";
+import { KLICKYMART_NOSTR_KINDS, NIP_CRAWL_NAMESPACE } from "./nostr-kinds";
 import type { Snapshot } from "./index-mem";
 import { crawlerNpubFromSnapshot, crawlerPubkeyHexFromSnapshot } from "./crawler-pubkey";
 
@@ -38,9 +38,8 @@ export function buildKlickymartWellKnown(
     description: "Signed map of where software agents can shop (Nostr kind 31420 crawl records).",
     site: origin,
     record_schema_version: RECORD_SCHEMA_VERSION,
-    nostr_kinds: {
-      crawl_record: NOSTR_KIND_CRAWL_RECORD,
-    },
+    label_namespace: NIP_CRAWL_NAMESPACE,
+    nostr_kinds: { ...KLICKYMART_NOSTR_KINDS },
     api_version: (api.info as { version: string }).version,
     /** Generated from the same route list as /openapi.json, so the two can't drift. */
     endpoints: Object.fromEntries(endpointPaths.map((p) => [p, `${origin}${p}`])),

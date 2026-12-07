@@ -1,15 +1,15 @@
 # Relay REQ filters (kind 31420)
 
-KlickyMart crawl records are **Nostr kind 31420** events. Filterable facts are duplicated as NIP-32 **`l`** tags with shape `key:value` and label namespace **`L` = `nip-xx`** (placeholder until the crawl NIP is assigned).
+KlickyMart crawl records are **Nostr kind 31420** events. Filterable facts are duplicated as NIP-32 **`l`** tags with shape `key:value` and label namespace **`L` = `klickymart`** (legacy `nip-xx` events remain readable during Phase 2 re-signing).
 
-Replace `nip-xx` with the namespace from [`nostr-kinds.ts`](../worker/src/nostr-kinds.ts) when it changes.
+Replace `klickymart` with the namespace from [`nostr-kinds.ts`](../worker/src/nostr-kinds.ts) when it changes.
 
 ## Minimal REQ skeleton
 
 ```json
 {
   "kinds": [31420],
-  "#L": ["nip-xx"],
+  "#L": ["klickymart"],
   "#t": ["shopping"]
 }
 ```
@@ -28,17 +28,17 @@ Add **`#l`** filters for each fact you care about (all values are lowercase).
 | ToS bans automation | `tos:bans-automation` |
 | Agent access ≥ 2 | `ag:2` (also try `ag:3`) |
 | BTC privacy grade 3 | `btc:3` |
-| Accepts Lightning (tag) | `pay:ln` |
+| Accepts Lightning (tag) | `pay:lightning` |
 | Accepts on-chain BTC (tag) | `pay:btc` |
-| Guest checkout | `guest:1` |
+| Guest checkout | `guest:yes` |
 
 ### Example: Lightning + guest + BTC grade 2
 
 ```json
 {
   "kinds": [31420],
-  "#L": ["nip-xx"],
-  "#l": ["status:crawled", "pay:ln", "guest:1", "btc:2"]
+  "#L": ["klickymart"],
+  "#l": ["status:crawled", "pay:lightning", "guest:yes", "btc:2"]
 }
 ```
 
@@ -49,12 +49,12 @@ Use several REQ subscriptions or a single relay that supports OR semantics; most
 ```json
 {
   "kinds": [31420],
-  "#L": ["nip-xx"],
+  "#L": ["klickymart"],
   "#l": ["status:crawled", "pay:btc"]
 }
 ```
 
-Also subscribe with `"#l": ["pay:ln"]` and merge client-side.
+Also subscribe with `"#l": ["pay:lightning"]` and merge client-side.
 
 ## Author key
 

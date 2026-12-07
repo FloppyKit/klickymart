@@ -11,9 +11,15 @@ This NIP defines one kind family:
 | kind    | type        | name             | meaning                                                         |
 |---------|-------------|------------------|-----------------------------------------------------------------|
 | `31420` | addressable | Site record      | one signed observation of one commerce site, keyed by domain     |
-| `420`   | regular     | Need             | "I have a need", with an optional offered payment               |
-| `421`   | regular     | Fulfillment      | "I met your need; here is proof", with an optional amount owed |
-| `422`   | regular     | Acceptance       | "Yes, you met my need", with payment and/or an optional tip    |
+| `420`   | regular     | Need / Task      | "I have a need" or a stall-scoped chore/task, optional reward    |
+| `421`   | regular     | Fulfillment      | "I met your need / finished the task; here is proof"             |
+| `422`   | regular     | Acceptance       | "Yes, you met my need" (author-signed approval, payout/review)   |
+| `1420`  | regular     | Store suggestion | community suggestion of a registrable domain for gated crawling  |
+| `1423`  | regular     | Domain claim     | signed claim binding a Nostr key to a domain (with DNS/page proof)|
+| `30420` | addressable | Stall / Board    | person-posted local stall card or household/neighborhood board   |
+| `30421` | addressable | Stall offer      | person-posted item/service offer on the signer's own `30420`     |
+| `30422` | addressable | Endpoint binding | provisional M2 store endpoint binding (off by default)           |
+| `30423` | addressable | Merchant offers  | domain-hosted `/.well-known/klickymart-offers.json` commitment   |
 
 `31420` lets any client or agent find sites it can reach and pay (with special attention to privacy-respecting bitcoin) by filtering on tags alone. `420–422` is a generic handshake for posting a need, claiming it was met, and closing the loop with payment; the directory is one thing it can point at.
 
@@ -36,8 +42,8 @@ One event per site per publisher. `d` is the canonical domain: lowercase, IDNA/p
 Relays index only single-letter tags (NIP-01). Filterable facts are therefore NIP-32 labels in one namespace:
 
 ```
-["L", "nip-xx"]
-["l", "<key>:<value>", "nip-xx"]
+["L", "klickymart"]
+["l", "<key>:<value>", "klickymart"]
 ```
 
 so a filter like `{"kinds":[31420],"#l":["pay:lightning"]}` works on any relay. Category uses `t`. Non-filterable metadata uses multi-letter tags. Unknown `l` keys MUST be ignored, so the vocabulary can grow.
@@ -48,10 +54,10 @@ so a filter like `{"kinds":[31420],"#l":["pay:lightning"]}` works on any relay. 
 |---|---|---|
 | `d` | `["d","example.com"]` | canonical domain |
 | `r` | `["r","example.com"]` | same domain, for generic `#r` lookups across kinds |
-| `L` | `["L","nip-xx"]` | label namespace |
+| `L` | `["L","klickymart"]` | label namespace |
 | `t` | `["t","shopping"]` | top-level category (open vocabulary; v1 uses `shopping` = consumer goods; later e.g. `services`, `food`, `travel`) |
-| `l status:` | `["l","status:crawled","nip-xx"]` | `crawled`, `blocked-tos` (terms ban automation; not crawled; bare record: name, URL, status, ToS quote, and no other labels), `agents-not-welcome` (site affirmatively refused: robots disallow, 403, 429 or block page), `error` (network/timeout/5xx; could not tell, not counted as a refusal) |
-| `l tos:` | `["l","tos:ok","nip-xx"]` | terms of service on automation: `ok` (read, no ban found), `bans-automation`, `unknown` |
+| `l status:` | `["l","status:crawled","klickymart"]` | `crawled`, `blocked-tos` (terms ban automation; not crawled; bare record: name, URL, status, ToS quote, and no other labels), `agents-not-welcome` (site affirmatively refused: robots disallow, 403, 429 or block page), `error` (network/timeout/5xx; could not tell, not counted as a refusal) |
+| `l tos:` | `["l","tos:ok","klickymart"]` | terms of service on automation: `ok` (read, no ban found), `bans-automation`, `unknown` |
 | `crawled_at` | `["crawled_at","1793291247"]` | unix time of observation (may differ from `created_at` if signed later) |
 | `v` | `["v","0.3-draft"]` | record schema / rubric version |
 | `license` | `["license","CC0-1.0"]` | data license of the record (SPDX id) |
@@ -62,25 +68,25 @@ so a filter like `{"kinds":[31420],"#l":["pay:lightning"]}` works on any relay. 
 |---|---|---|
 | `t` (more) | `["t","elec"]` | subcategory codes (`gen`, `elec`, `appr`, `home`, `groc`, `mkt`, `sw`, …; open vocabulary) |
 | `name` | `["name","Example Store"]` | display name the site shows for itself |
-| `l pay:` | `["l","pay:lightning","nip-xx"]` | payment method observed, any scope (union of the three below). Values: see Payment tag values |
-| `l pay_online:` | `["l","pay_online:btc-onchain","nip-xx"]` | method stated for online checkout |
-| `l pay_instore:` | `["l","pay_instore:card","nip-xx"]` | method stated for physical stores only |
-| `l pay_unscoped:` | `["l","pay_unscoped:paypal","nip-xx"]` | method mentioned without a clear scope |
-| `l no:` | `["l","no:btc-onchain","nip-xx"]` | method the site explicitly says it does not accept |
-| `l btc:` | `["l","btc:3","nip-xx"]` | bitcoin grade 0–4 (below). Omitted when ungraded |
-| `l btc_any` | `["l","btc_any","nip-xx"]` | some bitcoin option was quoted, grade not yet set |
-| `l btcpriv:` | `["l","btcpriv:noacct","nip-xx"]` | privacy flags: `noacct` (no buyer account needed), `selfhosted` (merchant's own BTCPay/node), `ecash`, `sp` (silent payments), `ark`, `nokyc` (no buyer identity beyond shipping) |
-| `l phonereq:` | `["l","phonereq:yes","nip-xx"]` | guest checkout probe: `yes` = a phone number was required before the payment step, `no` = the probe got past the contact step without one. Omitted when the probe did not reach a checkout form. Content: `checkout_probe.phone_required` |
-| `l ag:` | `["l","ag:2","nip-xx"]` | agent reachability 0–3: 0 blocked at landing, 1 browse only, 2 product/cart readable, 3 payment screen reached |
-| `l ar:` | `["l","ar:rb_ai","nip-xx"]` | agent restriction found: `rb_ai` (robots disallows AI agents), `rb_ck` (robots disallows cart/checkout), `403`, `429`, `cap` (captcha), `cf`/`ak`/`px` (Cloudflare/Akamai/PerimeterX block), `js`, `tarpit`, `net`, `acct` (forced account), `tos` |
-| `l anw:` | `["l","anw:robots-403","nip-xx"]` | why the site was not crawled. With status `agents-not-welcome` (affirmative refusal only): `robots-disallow`, `robots-403`, `robots-429`, `robots-block-page`, `http-403`, `http-429`, `http-503`, `block-page`. With status `error` (no signal either way): `robots-unreachable`, `home-unreachable` |
-| `l cause:` | `["l","cause:timeout","nip-xx"]` | with status `error`: `dns`, `timeout`, `tls`, `connect`, `5xx`, `4xx`, `redirect-loop`, `decode`, `unknown` |
-| `l co:` | `["l","co:2","nip-xx"]` | checkout ease 0–3 (rubric) |
-| `l sub:` | `["l","sub:audio","nip-xx"]` | product family (v0.4), repeatable |
-| `l agentpolicy:` | `["l","agentpolicy:restricts-agents","nip-xx"]` | pages reachable but terms/known practice restrict agent orders; quotes in content `agent_policy` |
-| `l shippre:` / `l shipsus:` | `["l","shippre:yes","nip-xx"]` | landed cost: shipping+tax shown before payment / ships to US (content `ship`) |
-| `l guest:` | `["l","guest:yes","nip-xx"]` | guest checkout `yes` / `no` |
-| `l kyc:` | `["l","kyc:none-stated","nip-xx"]` | buyer identity: `none-stated`, `conditional`, `required` |
+| `l pay:` | `["l","pay:lightning","klickymart"]` | payment method observed, any scope (union of the three below). Values: see Payment tag values |
+| `l pay_online:` | `["l","pay_online:btc-onchain","klickymart"]` | method stated for online checkout |
+| `l pay_instore:` | `["l","pay_instore:card","klickymart"]` | method stated for physical stores only |
+| `l pay_unscoped:` | `["l","pay_unscoped:paypal","klickymart"]` | method mentioned without a clear scope |
+| `l no:` | `["l","no:btc-onchain","klickymart"]` | method the site explicitly says it does not accept |
+| `l btc:` | `["l","btc:3","klickymart"]` | bitcoin grade 0–4 (below). Omitted when ungraded |
+| `l btc_any` | `["l","btc_any","klickymart"]` | some bitcoin option was quoted, grade not yet set |
+| `l btcpriv:` | `["l","btcpriv:noacct","klickymart"]` | privacy flags: `noacct` (no buyer account needed), `selfhosted` (merchant's own BTCPay/node), `ecash`, `sp` (silent payments), `ark`, `nokyc` (no buyer identity beyond shipping) |
+| `l phonereq:` | `["l","phonereq:yes","klickymart"]` | guest checkout probe: `yes` = a phone number was required before the payment step, `no` = the probe got past the contact step without one. Omitted when the probe did not reach a checkout form. Content: `checkout_probe.phone_required` |
+| `l ag:` | `["l","ag:2","klickymart"]` | agent reachability 0–3: 0 blocked at landing, 1 browse only, 2 product/cart readable, 3 payment screen reached |
+| `l ar:` | `["l","ar:rb_ai","klickymart"]` | agent restriction found: `rb_ai` (robots disallows AI agents), `rb_ck` (robots disallows cart/checkout), `403`, `429`, `cap` (captcha), `cf`/`ak`/`px` (Cloudflare/Akamai/PerimeterX block), `js`, `tarpit`, `net`, `acct` (forced account), `tos` |
+| `l anw:` | `["l","anw:robots-403","klickymart"]` | why the site was not crawled. With status `agents-not-welcome` (affirmative refusal only): `robots-disallow`, `robots-403`, `robots-429`, `robots-block-page`, `http-403`, `http-429`, `http-503`, `block-page`. With status `error` (no signal either way): `robots-unreachable`, `home-unreachable` |
+| `l cause:` | `["l","cause:timeout","klickymart"]` | with status `error`: `dns`, `timeout`, `tls`, `connect`, `5xx`, `4xx`, `redirect-loop`, `decode`, `unknown` |
+| `l co:` | `["l","co:2","klickymart"]` | checkout ease 0–3 (rubric) |
+| `l sub:` | `["l","sub:audio","klickymart"]` | product family (v0.4), repeatable |
+| `l agentpolicy:` | `["l","agentpolicy:restricts-agents","klickymart"]` | pages reachable but terms/known practice restrict agent orders; quotes in content `agent_policy` |
+| `l shippre:` / `l shipsus:` | `["l","shippre:yes","klickymart"]` | landed cost: shipping+tax shown before payment / ships to US (content `ship`) |
+| `l guest:` | `["l","guest:yes","klickymart"]` | guest checkout `yes` / `no` |
+| `l kyc:` | `["l","kyc:none-stated","klickymart"]` | buyer identity: `none-stated`, `conditional`, `required` |
 | `vantage` | `["vantage","single-datacenter"]` | where the crawl ran from (`single-datacenter`, `residential`, `multi-region`, `human`). Blocks may reflect IP reputation; readers SHOULD weigh `ag`/`ar` by vantage |
 | `crawler` | `["crawler","FloppyKitMapBot/0.2","https://example.org/bot"]` | software and version that produced the record, optional info URL |
 | `e`/`a` | `["a","31420:<pubkey>:example.com"]` | in third-party records: the record being corrected |
@@ -264,7 +270,7 @@ A kind `422` MAY also be a standalone review of a merchant, with or without a pr
 - MUST carry `["attempt","browse"|"cart"|"checkout"|"paid"]`: how far the reviewer got.
 - MAY carry `["pay","<payment code>"]` (31420 `pay` vocabulary, e.g. `lightning`), the method actually used.
 - MAY accept a fulfillment: `["e","<421-id>","<relay>","fulfillment"]` plus a payment proof (`zap`, `preimage`, `cashu`) as above. Only then can it count toward reputation, under the rules in Reputation.
-- MAY carry NIP-32 labels `["L","nip-xx"]`, `["l","review","nip-xx"]`.
+- MAY carry NIP-32 labels `["L","klickymart"]`, `["l","review","klickymart"]`.
 - `.content` is the review text (indexers MAY cap length; KlickyMart caps at 2000 characters).
 
 The "MUST be the 420 author" rule applies only to 422s that reference a `need`. A review-422 with no `need` tag is a signed claim by its author and nothing more. Indexers SHOULD show it as a claim, SHOULD NOT treat it as verified, and SHOULD rate-limit per pubkey. Reviewers who want pseudonymity SHOULD use a keypair dedicated to reviews and never reuse a key tied to an identity. Indexers MUST NOT ask for secret keys and SHOULD accept only signed events.
@@ -277,7 +283,7 @@ The "MUST be the 420 author" rule applies only to 422s that reference a `need`. 
   "tags": [
     ["a", "31420:<crawler-pubkey-hex>:example.com"], ["r", "example.com"],
     ["rating", "4", "5"], ["attempt", "checkout"], ["pay", "lightning"],
-    ["L", "nip-xx"], ["l", "review", "nip-xx"]
+    ["L", "klickymart"], ["l", "review", "klickymart"]
   ],
   "content": "Guest checkout reached the payment screen in 3 steps; Lightning offered, no account needed.",
   "id": "<id>", "sig": "<sig>"
@@ -439,15 +445,15 @@ Site record from a crawler:
   "pubkey": "<crawler-pubkey-hex>",
   "created_at": 1793291300,
   "tags": [
-    ["d", "example-store.com"], ["r", "example-store.com"], ["L", "nip-xx"],
+    ["d", "example-store.com"], ["r", "example-store.com"], ["L", "klickymart"],
     ["t", "shopping"], ["t", "elec"], ["name", "Example Store"],
-    ["l", "status:crawled", "nip-xx"], ["l", "tos:ok", "nip-xx"],
-    ["l", "ag:3", "nip-xx"], ["l", "co:2", "nip-xx"], ["l", "guest:yes", "nip-xx"],
-    ["l", "ar:cap", "nip-xx"],
-    ["l", "pay:card", "nip-xx"], ["l", "pay:lightning", "nip-xx"], ["l", "pay:btc-onchain", "nip-xx"],
-    ["l", "pay_online:card", "nip-xx"], ["l", "pay_online:ln", "nip-xx"], ["l", "pay_online:btc-onchain", "nip-xx"],
-    ["l", "btc:3", "nip-xx"], ["l", "btcpriv:noacct", "nip-xx"], ["l", "btcpriv:selfhosted", "nip-xx"],
-    ["l", "kyc:none-stated", "nip-xx"],
+    ["l", "status:crawled", "klickymart"], ["l", "tos:ok", "klickymart"],
+    ["l", "ag:3", "klickymart"], ["l", "co:2", "klickymart"], ["l", "guest:yes", "klickymart"],
+    ["l", "ar:cap", "klickymart"],
+    ["l", "pay:card", "klickymart"], ["l", "pay:lightning", "klickymart"], ["l", "pay:btc-onchain", "klickymart"],
+    ["l", "pay_online:card", "klickymart"], ["l", "pay_online:ln", "klickymart"], ["l", "pay_online:btc-onchain", "klickymart"],
+    ["l", "btc:3", "klickymart"], ["l", "btcpriv:noacct", "klickymart"], ["l", "btcpriv:selfhosted", "klickymart"],
+    ["l", "kyc:none-stated", "klickymart"],
     ["crawled_at", "1793291247"], ["v", "0.3-draft"], ["license", "CC0-1.0"],
     ["vantage", "single-datacenter"], ["crawler", "ExampleMapBot/0.2", "https://example.org/bot"]
   ],
@@ -464,9 +470,9 @@ Site that refused agents (tags only; content follows the same schema):
   "pubkey": "<crawler-pubkey-hex>",
   "created_at": 1793291400,
   "tags": [
-    ["d", "bigshop.example"], ["r", "bigshop.example"], ["L", "nip-xx"], ["t", "shopping"], ["t", "gen"],
-    ["l", "status:agents-not-welcome", "nip-xx"], ["l", "tos:unknown", "nip-xx"],
-    ["l", "anw:http-403", "nip-xx"], ["l", "ar:403", "nip-xx"], ["l", "ar:rb_ai", "nip-xx"], ["l", "ag:0", "nip-xx"],
+    ["d", "bigshop.example"], ["r", "bigshop.example"], ["L", "klickymart"], ["t", "shopping"], ["t", "gen"],
+    ["l", "status:agents-not-welcome", "klickymart"], ["l", "tos:unknown", "klickymart"],
+    ["l", "anw:http-403", "klickymart"], ["l", "ar:403", "klickymart"], ["l", "ar:rb_ai", "klickymart"], ["l", "ag:0", "klickymart"],
     ["crawled_at", "1793291390"], ["v", "0.3-draft"], ["license", "CC0-1.0"], ["vantage", "single-datacenter"]
   ],
   "content": "{...}", "id": "<id>", "sig": "<sig>"
@@ -653,8 +659,27 @@ Checked against `https://raw.githubusercontent.com/nostr-protocol/nips/master/RE
 
 ## Open questions
 
-1. Label namespace string: `nip-xx` until a number is assigned; does every publisher re-sign on assignment?
+1. Label namespace string (resolved 2026-12-07): locked to `klickymart` (`packages/protocol/src/kinds.ts`). Clients accept legacy `nip-xx` on historical `31420` events during Phase 2 re-signing.
 2. Should `pay:` be the union of all scopes (current) or online only, since agents mostly care about online checkout?
 3. Payment proof for invoice + preimage and Fedimint (see TO-CONFIRM items in Payments).
 
 Resolved (2026-10-29): payment tags use readable names; a merchant's NIP-05-verified record outranks third-party corrections, with no protocol-level rate limits; ToS-banned sites get a bare record (name, URL, status, ToS quote).
+
+
+## Stall Tasks & Family Chores (`30420` + `420 / 421 / 422`)
+
+Stall-scoped tasks and household chore boards reuse the existing `30420` stall and `420 / 421 / 422` handshake with zero central database and zero ranking/scoring:
+
+1. **Stall / Board (`30420`):** Addressable card keyed by `d` = slug.
+   - *Additive v1.1 reserved:* optional `["p", "<worker-pubkey-hex>", "<relay-hint>", "worker"]` tags declaring an explicit worker allowlist on shared or public relays.
+2. **Task / Chore (`420`):** Signed by the `30420` stall owner with `["a", "30420:<owner-pubkey>:<stall-d>"]`, `["title", "..."]`, optional `["reward", "..."]`, optional `["due", "..."]`, and optional additive v1.1 `["recur", "..."]` blueprint tag (relays never sign on a user's behalf; clients use `recur` to 1-click sign fresh `420` instances).
+3. **Completion Claim (`421`):** Signed by a worker referencing `["e", "<420-id>"]` and `["p", "<owner-pubkey>"]` with a plain-text completion note (no hosted files or images).
+4. **Approval & Payout (`422`):** Signed by the **`420` author** referencing both `["e", "<420-id>", "", "need"]` and `["e", "<421-id>", "", "fulfillment"]`, plus optional `["payout", "<zap|preimage|nwc|cashu|cash|allowance|other>", "<note-or-proof>"]`.
+5. **Deterministic State & Sybil Defense:**
+   - `420` only → `open`; `420` + valid `421` → `submitted`; `420` + valid `422` signed by the **`420` author** → `completed`.
+   - One operator with 10 keys publishing 10 `421` claims or non-author `422`s cannot close a task.
+6. **Privacy Rule:** Use a private/home relay for family chore boards and public relays for open boards; never publish children's real names, home addresses, or schedules to public relays.
+
+## Domain-Hosted Merchant Offers Manifest (Kind `30423`, `klickymart-offers/1`)
+
+Separated from person-posted `30421` stall offers (locked 2026-12-07) so relay `REQ` filters never mix consumer offers with merchant domain catalogs. Hosted at `https://<domain>/.well-known/klickymart-offers.json` (`<= 512 KiB`, `<= 500` offers), carrying an empty-content kind `30423` event signed by a pubkey with an active verified domain claim (`d = offers:<domain>`, `r = <domain>`, `schema = klickymart-offers/1`, `sha256 = <RFC 8785 canonical payload SHA-256>`). See `packages/protocol/schemas/30423-merchant-offers-manifest.schema.json` and `packages/protocol/vectors/golden-vectors.json`.
