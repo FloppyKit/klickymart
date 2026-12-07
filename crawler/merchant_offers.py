@@ -1,12 +1,13 @@
-"""GO-KM-STEP6-MERCHANT-SELF-UPDATES: conditional fetcher and Worker KV sync for /.well-known/klickymart-offers.json.
+"""GO-KM-STEP6-MERCHANT-SELF-UPDATES: conditional fetcher and retry-safe Worker KV sync for /.well-known/klickymart-offers.json.
 
 Guardrails:
 - Honest UA (FloppyKitMapBot), robots.txt fetched first (fail-closed on 3xx/401/403/429/5xx/error; only 200/404/410 proceed),
   no redirects on manifest, <= 512 KiB cap.
 - Sends If-None-Match / If-Modified-Since when validators exist in state; fails closed on unsolicited 304.
 - HTTP 404 or 410 immediately clears any cached override for that domain, persists removal when state_path is given,
-  and deletes the production Worker KV entry when sync is configured.
-- Canonical payload SHA-256 uses RFC 8785 (JCS) number formatting matching site/worker/src/merchant-offers.ts byte-for-byte.
+  and deletes the production Worker KV entry when sync is configured (retrying failed PUT/DELETE on subsequent crawls).
+- Canonical payload SHA-256 follows RFC 8785 (JCS) number formatting and UTF-16 code-unit key ordering,
+  matching site/worker/src/merchant-offers.ts byte-for-byte.
 """
 import copy
 from decimal import Decimal
@@ -62,7 +63,8 @@ def canonical_number(value):
 
 
 def canonical_json(value):
-    """Deterministic RFC 8785-style canonical JSON matching site/worker/src/merchant-offers.ts canonicalJson()."""
+    """Deterministic RFC 8785 (JCS) canonical JSON matching site/worker/src/merchant-offers.ts canonicalJson().
+    Object keys are sorted by UTF-16 code unit order (RFC 8785 section 3.2.3)."""
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -74,7 +76,7 @@ def canonical_json(value):
     if isinstance(value, list):
         return "[" + ",".join(canonical_json(v) for v in value) + "]"
     if isinstance(value, dict):
-        keys = sorted(k for k in value.keys())
+        keys = sorted(value.keys(), key=lambda k: k.encode("utf-16-be"))
         return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{canonical_json(value[k])}" for k in keys) + "}"
     return json.dumps(value, ensure_ascii=False)
 
@@ -149,6 +151,7 @@ def fetch_merchant_offers_manifest(domain, state=None, *, rp=None, opener=None, 
     If `rp` is omitted, fetches https://<domain>/robots.txt fail-closed first.
     If `state_path` is provided, loads state from disk when `state is None` and atomically persists state
     updates (including durable 404/410 removal) on every state-mutating outcome.
+    Tracks `synced_hash` so `sync_merchant_offer_to_worker()` automatically retries failed PUTs on later 304/unchanged crawls.
     """
     dom = _norm_host(domain)
     url = f"https://{dom}{MERCHANT_OFFERS_PATH}"
@@ -177,7 +180,7 @@ def fetch_merchant_offers_manifest(domain, state=None, *, rp=None, opener=None, 
         "Accept": "application/json",
     }
     sent_validator = False
-    if isinstance(prev, dict):
+    if isinstance(prev, dict) and isinstance(prev.get("manifest"), dict):
         if prev.get("etag"):
             headers["If-None-Match"] = prev["etag"]
             sent_validator = True
@@ -204,11 +207,16 @@ def fetch_merchant_offers_manifest(domain, state=None, *, rp=None, opener=None, 
             if sent_validator and isinstance(prev, dict) and isinstance(prev.get("manifest"), dict):
                 etag = _header_ci(hdrs, "ETag") or prev.get("etag")
                 last_modified = _header_ci(hdrs, "Last-Modified") or prev.get("last_modified")
+                payload_hash = prev.get("payload_sha256")
+                synced_hash = prev.get("synced_hash")
+                needs_sync_put = bool(payload_hash) and synced_hash != payload_hash
                 entry = {
                     "etag": etag,
                     "last_modified": last_modified,
-                    "payload_sha256": prev.get("payload_sha256"),
+                    "payload_sha256": payload_hash,
+                    "synced_hash": synced_hash,
                     "manifest": copy.deepcopy(prev["manifest"]),
+                    "manifest_raw": prev.get("manifest_raw"),
                     "last_checked": ts,
                     "last_changed": prev.get("last_changed"),
                     "unchanged_streak": int(prev.get("unchanged_streak", 0)) + 1,
@@ -216,16 +224,20 @@ def fetch_merchant_offers_manifest(domain, state=None, *, rp=None, opener=None, 
                 if isinstance(state, dict):
                     state[url] = entry
                     _persist()
-                return {
+                out = {
                     "domain": dom,
                     "url": url,
                     "status": "not-modified",
                     "manifest": copy.deepcopy(prev["manifest"]),
                     "etag": etag,
                     "last_modified": last_modified,
-                    "payload_sha256": prev.get("payload_sha256"),
+                    "payload_sha256": payload_hash,
+                    "needs_sync_put": needs_sync_put,
                     "checked_at": ts,
                 }
+                if needs_sync_put and prev.get("manifest_raw"):
+                    out["manifest_raw"] = prev["manifest_raw"]
+                return out
             return {"domain": dom, "url": url, "status": "304-without-validator", "manifest": None, "etag": None, "last_modified": None, "payload_sha256": None, "checked_at": ts}
         if code in (404, 410):
             if isinstance(state, dict) and url in state:
@@ -255,11 +267,15 @@ def fetch_merchant_offers_manifest(domain, state=None, *, rp=None, opener=None, 
     etag = _header_ci(hdrs, "ETag")
     last_modified = _header_ci(hdrs, "Last-Modified")
     if prev and prev.get("payload_sha256") == payload_hash and isinstance(prev.get("manifest"), dict):
+        synced_hash = prev.get("synced_hash")
+        needs_sync_put = synced_hash != payload_hash
         entry = {
             "etag": etag,
             "last_modified": last_modified,
             "payload_sha256": payload_hash,
+            "synced_hash": synced_hash,
             "manifest": copy.deepcopy(prev["manifest"]),
+            "manifest_raw": raw_text,
             "last_checked": ts,
             "last_changed": prev.get("last_changed"),
             "unchanged_streak": int(prev.get("unchanged_streak", 0)) + 1,
@@ -267,13 +283,28 @@ def fetch_merchant_offers_manifest(domain, state=None, *, rp=None, opener=None, 
         if isinstance(state, dict):
             state[url] = entry
             _persist()
-        return {"domain": dom, "url": url, "status": "unchanged-hash", "manifest": copy.deepcopy(prev["manifest"]), "etag": etag, "last_modified": last_modified, "payload_sha256": payload_hash, "checked_at": ts}
+        out = {
+            "domain": dom,
+            "url": url,
+            "status": "unchanged-hash",
+            "manifest": copy.deepcopy(prev["manifest"]),
+            "etag": etag,
+            "last_modified": last_modified,
+            "payload_sha256": payload_hash,
+            "needs_sync_put": needs_sync_put,
+            "checked_at": ts,
+        }
+        if needs_sync_put:
+            out["manifest_raw"] = raw_text
+        return out
 
     entry = {
         "etag": etag,
         "last_modified": last_modified,
         "payload_sha256": payload_hash,
+        "synced_hash": None,
         "manifest": copy.deepcopy(manifest),
+        "manifest_raw": raw_text,
         "last_checked": ts,
         "last_changed": ts,
         "unchanged_streak": 0,
@@ -284,30 +315,35 @@ def fetch_merchant_offers_manifest(domain, state=None, *, rp=None, opener=None, 
     return {
         "domain": dom,
         "url": url,
-        "status": "updated" if prev else "new",
+        "status": "updated" if (prev and isinstance(prev.get("manifest"), dict)) else "new",
         "manifest": manifest,
         "manifest_raw": raw_text,
         "etag": etag,
         "last_modified": last_modified,
         "payload_sha256": payload_hash,
+        "needs_sync_put": True,
         "checked_at": ts,
     }
 
 
-def sync_merchant_offer_to_worker(result, *, api_base, token, opener=None, timeout=15):
-    """Push verified/revoked merchant manifest state to POST <api_base>/_ingest/merchant-offers.
+def sync_merchant_offer_to_worker(result, *, api_base, token, opener=None, timeout=15, state=None, state_path=None):
+    """Push verified/revoked merchant manifest state to POST <api_base>/_ingest/merchant-offers (retry-safe).
 
-    - status in ("new", "updated"): POST {action: "put", domain, manifest}
-    - status in ("revoked-404", "revoked-410"): POST {action: "delete", domain}
-    - status in ("not-modified", "unchanged-hash") or errors: no write needed (returns skipped).
+    - status in ("new", "updated") OR (status in ("not-modified", "unchanged-hash") and result.get("needs_sync_put")):
+        POST {action: "put", domain, manifest}; on success records synced_hash in state so subsequent 304s skip sync.
+    - status in ("revoked-404", "revoked-410"):
+        POST {action: "delete", domain}; on success deletes state[url]; on failure records pending_delete so retries continue.
+    - Already-synced not-modified / unchanged-hash or fetch errors: no write needed (returns skipped).
     Never logs or returns `token`.
     """
     st = result.get("status")
     dom = result.get("domain")
+    url = result.get("url")
     if not dom or not api_base or not token:
         return {"synced": False, "action": "skipped", "reason": "missing-config"}
 
-    if st in ("new", "updated"):
+    should_put = st in ("new", "updated") or (st in ("not-modified", "unchanged-hash") and bool(result.get("needs_sync_put")))
+    if should_put:
         raw = result.get("manifest_raw")
         if not raw and isinstance(result.get("manifest"), dict):
             raw = json.dumps(result["manifest"], ensure_ascii=False)
@@ -336,7 +372,7 @@ def sync_merchant_offer_to_worker(result, *, api_base, token, opener=None, timeo
         with op.open(req, timeout=timeout) as resp:
             code = getattr(resp, "status", 200)
             body = json.loads(resp.read(65536).decode("utf-8", "replace"))
-            return {"synced": 200 <= code < 300 and bool(body.get("ok")), "action": payload["action"], "http_status": code, "response": body}
+            out = {"synced": 200 <= code < 300 and bool(body.get("ok")), "action": payload["action"], "http_status": code, "response": body}
     except urllib.error.HTTPError as e:
         code = e.code
         try:
@@ -347,19 +383,45 @@ def sync_merchant_offer_to_worker(result, *, api_base, token, opener=None, timeo
             e.close()
         except Exception:
             pass
-        return {"synced": False, "action": payload["action"], "http_status": code, "response": body}
+        out = {"synced": False, "action": payload["action"], "http_status": code, "response": body}
     except Exception as e:
-        return {"synced": False, "action": payload["action"], "error": type(e).__name__}
+        out = {"synced": False, "action": payload["action"], "error": type(e).__name__}
+
+    if isinstance(state, dict) and url:
+        if payload["action"] == "put" and out["synced"] and isinstance(state.get(url), dict):
+            state[url]["synced_hash"] = result.get("payload_sha256")
+            state[url].pop("pending_delete", None)
+            if state_path:
+                save_state(state_path, state)
+        elif payload["action"] == "delete":
+            if out["synced"]:
+                if url in state:
+                    del state[url]
+                    if state_path:
+                        save_state(state_path, state)
+            else:
+                state[url] = {"pending_delete": True, "last_checked": result.get("checked_at") or iso()}
+                if state_path:
+                    save_state(state_path, state)
+    return out
 
 
 def run_batch(domains, *, state=None, state_path=None, opener=None, api_base=None, token=None, sync_opener=None, timeout=20):
-    """Fetch manifests for `domains` with durable state and optional Worker KV sync/revocation."""
+    """Fetch manifests for `domains` with durable state and retry-safe Worker KV sync/revocation."""
     st = state if isinstance(state, dict) else (load_state(state_path) if state_path else {})
     results = []
     for dom in domains:
         res = fetch_merchant_offers_manifest(dom, state=st, opener=opener, timeout=timeout, state_path=state_path)
         if api_base and token:
-            res["sync"] = sync_merchant_offer_to_worker(res, api_base=api_base, token=token, opener=sync_opener, timeout=timeout)
+            res["sync"] = sync_merchant_offer_to_worker(
+                res,
+                api_base=api_base,
+                token=token,
+                opener=sync_opener,
+                timeout=timeout,
+                state=st,
+                state_path=state_path,
+            )
         results.append(res)
     return results
 

@@ -221,6 +221,7 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
         NOW_MS,
       );
       expect(okRes.ok, `price ${okPrice} must be accepted`).toBe(true);
+      if (okRes.ok) expect(okRes.offers[0]!.p).toBe(okPrice);
     }
     for (const badPrice of [0, -5]) {
       const badRes = verifyMerchantOffersManifest(
@@ -308,6 +309,24 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
       ],
     });
     expect(h).toBe("119b26699a80d30abf8064a9865a56ba64d155ba53d00f8a6e0d7426c027f912"); // secret-scan: allow (test vector sha256)
+
+    // RFC 8785 section 3.2.3 UTF-16 code-unit key order (emoji surrogate pair sorts before U+E000)
+    const hUtf16 = canonicalOffersPayloadHash({
+      schema: "klickymart-offers/1",
+      domain: "roastco.com",
+      updated_at: "2026-12-06T00:00:00Z",
+      offers: [
+        {
+          name: "UnicodeKeyOrder",
+          price: 2.675,
+          currency: "USD",
+          url: "https://roastco.com/p/u",
+          "": "pua",
+          "😀": "emoji",
+        } as MerchantOfferInput,
+      ],
+    });
+    expect(hUtf16).toBe("a2d39468f0c6c5b889a7c0c826face54f8004ad2b391b2e62462bffb242061d7"); // secret-scan: allow (test vector sha256)
   });
 
   it("renders an explicit Merchant-signed (domain claimed) badge on /landed HTML cards", () => {
@@ -472,14 +491,14 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
     }
   });
 
-  it("paginates KV.list cursors without 100-key truncation and uses 0-list targeted reads when domain is scoped", async () => {
+  it("paginates KV.list across >10 cursor pages without truncation and uses 0-list targeted reads when domain is scoped", async () => {
     const k1 = makeKey(91);
-    const k2 = makeKey(92);
+    const k12 = makeKey(92);
     const m1 = buildSignedManifest("pageone.com", [{ name: "Page One Coffee", price: 14, currency: "USD", url: "https://pageone.com/p/1" }], k1);
-    const m2 = buildSignedManifest("pagetwo.com", [{ name: "Page Two Coffee", price: 16, currency: "USD", url: "https://pagetwo.com/p/2" }], k2);
+    const m12 = buildSignedManifest("pagetwelve.com", [{ name: "Page Twelve Coffee", price: 16, currency: "USD", url: "https://pagetwelve.com/p/12" }], k12);
     const store = new Map<string, string>([
       [`${MERCHANT_OFFERS_KV_PREFIX}pageone.com`, m1],
-      [`${MERCHANT_OFFERS_KV_PREFIX}pagetwo.com`, m2],
+      [`${MERCHANT_OFFERS_KV_PREFIX}pagetwelve.com`, m12],
     ]);
 
     let listCalls = 0;
@@ -487,10 +506,14 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
     const mockKv = {
       async list(opts?: { cursor?: string }) {
         listCalls++;
-        if (!opts?.cursor) {
+        const pageNum = opts?.cursor ? Number(opts.cursor.replace("page-", "")) : 1;
+        if (pageNum === 1) {
           return { keys: [{ name: `${MERCHANT_OFFERS_KV_PREFIX}pageone.com` }], list_complete: false, cursor: "page-2" };
         }
-        return { keys: [{ name: `${MERCHANT_OFFERS_KV_PREFIX}pagetwo.com` }], list_complete: true };
+        if (pageNum < 12) {
+          return { keys: [{ name: `${MERCHANT_OFFERS_KV_PREFIX}mid${pageNum}.com` }], list_complete: false, cursor: `page-${pageNum + 1}` };
+        }
+        return { keys: [{ name: `${MERCHANT_OFFERS_KV_PREFIX}pagetwelve.com` }], list_complete: true };
       },
       async get(key: string) {
         getKeys.push(key);
@@ -508,7 +531,7 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
               async all() {
                 const rows = [];
                 if (vals.includes("pageone.com")) rows.push({ domain: "pageone.com", pubkey: k1.pubkey });
-                if (vals.includes("pagetwo.com")) rows.push({ domain: "pagetwo.com", pubkey: k2.pubkey });
+                if (vals.includes("pagetwelve.com")) rows.push({ domain: "pagetwelve.com", pubkey: k12.pubkey });
                 return { results: rows };
               },
             };
@@ -517,22 +540,22 @@ describe("GO-KM-STEP6 merchant-signed /.well-known/klickymart-offers.json", () =
       },
     } as unknown as D1Database;
 
-    // 1. Broad lookup paginates across both KV cursor pages and loads BOTH pageone.com and pagetwo.com
+    // 1. Broad lookup traverses all 12 KV cursor pages with zero truncation and fetches KV only for active claimed domains
     const broad = await applyMerchantOfferOverrides([], { DB: mockDb, KV: mockKv }, { nowMs: NOW_MS });
-    expect(listCalls).toBe(2);
-    expect(broad.map((o) => o.d).sort()).toEqual(["pageone.com", "pagetwo.com"]);
+    expect(listCalls).toBe(12);
+    expect(broad.map((o) => o.d).sort()).toEqual(["pageone.com", "pagetwelve.com"]);
     expect(d1BoundDomains.length).toBe(1);
-    expect(d1BoundDomains[0]!.sort()).toEqual(["pageone.com", "pagetwo.com"]);
+    expect(getKeys.sort()).toEqual([`${MERCHANT_OFFERS_KV_PREFIX}pageone.com`, `${MERCHANT_OFFERS_KV_PREFIX}pagetwelve.com`]);
 
-    // 2. Domain-scoped lookup bypasses KV.list (0 list calls) and reads ONLY pagetwo.com from KV & D1
+    // 2. Domain-scoped lookup bypasses KV.list (0 list calls) and reads ONLY pagetwelve.com from KV & D1
     listCalls = 0;
     getKeys.length = 0;
     d1BoundDomains.length = 0;
-    const scoped = await applyMerchantOfferOverrides([], { DB: mockDb, KV: mockKv }, { domain: "pagetwo.com", nowMs: NOW_MS });
+    const scoped = await applyMerchantOfferOverrides([], { DB: mockDb, KV: mockKv }, { domain: "pagetwelve.com", nowMs: NOW_MS });
     expect(listCalls).toBe(0);
-    expect(getKeys).toEqual([`${MERCHANT_OFFERS_KV_PREFIX}pagetwo.com`]);
-    expect(d1BoundDomains).toEqual([["pagetwo.com"]]);
-    expect(scoped.map((o) => o.d)).toEqual(["pagetwo.com"]);
+    expect(getKeys).toEqual([`${MERCHANT_OFFERS_KV_PREFIX}pagetwelve.com`]);
+    expect(d1BoundDomains).toEqual([["pagetwelve.com"]]);
+    expect(scoped.map((o) => o.d)).toEqual(["pagetwelve.com"]);
 
     // 3. Domain-scoped lookup for a domain with no KV manifest does 0 KV.list and 0 D1 reads
     listCalls = 0;

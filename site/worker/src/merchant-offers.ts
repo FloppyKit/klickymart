@@ -264,7 +264,7 @@ export function verifyMerchantOffersManifest(
       g: gtin,
       m: mpn,
       s: sku,
-      p: Math.round(row.price * 100) / 100,
+      p: row.price,
       c: cur,
       st: stockRaw,
       cd: condRaw,
@@ -373,23 +373,25 @@ export async function loadActiveClaimsByDomain(
   return out;
 }
 
-const MAX_KV_LIST_PAGES = 10;
 const KV_FETCH_CONCURRENCY = 20;
 
 async function listAllMerchantOfferDomains(kv: KVNamespace): Promise<string[]> {
   const domainSet = new Set<string>();
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
-  let pages = 0;
-  do {
+  for (;;) {
     const page = await kv.list({ prefix: MERCHANT_OFFERS_KV_PREFIX, limit: 1000, ...(cursor ? { cursor } : {}) });
     for (const k of page.keys ?? []) {
       const rawDom = k.name.slice(MERCHANT_OFFERS_KV_PREFIX.length);
       const norm = normalizeSubmitDomain(rawDom);
       if (norm.ok) domainSet.add(norm.domain);
     }
-    pages++;
-    cursor = !page.list_complete && "cursor" in page && typeof page.cursor === "string" ? page.cursor : undefined;
-  } while (cursor && pages < MAX_KV_LIST_PAGES);
+    if (page.list_complete) break;
+    const nextCursor = "cursor" in page && typeof page.cursor === "string" && page.cursor.length > 0 ? page.cursor : undefined;
+    if (!nextCursor || seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
   return Array.from(domainSet);
 }
 

@@ -92,6 +92,18 @@ class MerchantOffersFetcherTests(unittest.TestCase):
         self.assertEqual(canonical_offers_payload_hash(m_int), expected)
         self.assertEqual(canonical_offers_payload_hash(m_flt), expected)
 
+        # RFC 8785 section 3.2.3 UTF-16 code-unit key order: U+1F600 (surrogate pair 0xD83D 0xDE00) sorts BEFORE U+E000
+        m_utf16 = {
+            "schema": MERCHANT_OFFERS_SCHEMA,
+            "domain": "roastco.com",
+            "updated_at": "2026-12-06T00:00:00Z",
+            "offers": [
+                {"name": "UnicodeKeyOrder", "price": 2.675, "currency": "USD", "url": "https://roastco.com/p/u", "": "pua", "😀": "emoji"}
+            ],
+        }
+        expected_utf16 = "a2d39468f0c6c5b889a7c0c826face54f8004ad2b391b2e62462bffb242061d7"  # secret-scan: allow (test vector sha256)
+        self.assertEqual(canonical_offers_payload_hash(m_utf16), expected_utf16)
+
     def test_default_robots_fetch_etag_last_modified_304_durable_404_410_and_worker_sync(self):
         m = _manifest("roastco.com", 18.5)
         raw = json.dumps(m).encode("utf-8")
@@ -218,6 +230,74 @@ class MerchantOffersFetcherTests(unittest.TestCase):
         ])
         r_304 = fetch_merchant_offers_manifest("roastco.com", {}, opener=op_304)
         self.assertEqual(r_304["status"], "304-without-validator")
+
+
+    def test_failed_worker_put_and_delete_retry_on_subsequent_304_and_404(self):
+        m = _manifest("roastco.com", 2.675)
+        raw = json.dumps(m).encode("utf-8")
+        robots_allow = b"User-agent: *\nAllow: /\n"
+        url = f"https://roastco.com{MERCHANT_OFFERS_PATH}"
+        ingest_url = "https://klickymart.com/_ingest/merchant-offers"
+
+        with tempfile.TemporaryDirectory() as td:
+            sp = os.path.join(td, "retry-state.json")
+
+            # 1. Initial 200 fetch succeeds, but Worker PUT fails (HTTP 500) -> state saved with synced_hash=None
+            op1 = _ScriptedOpener([_FakeResp(robots_allow, 200), _FakeResp(raw, 200, {"ETag": '"e1"'})])
+            sync1 = _ScriptedOpener([urllib.error.HTTPError(ingest_url, 500, "Internal Error", {}, None)])
+            r1 = run_batch(["roastco.com"], state_path=sp, opener=op1, api_base="https://klickymart.com", token="tok-retry", sync_opener=sync1)[0]
+            self.assertEqual(r1["status"], "new")
+            self.assertEqual(r1["sync"]["synced"], False)
+            self.assertIsNone(load_state(sp)[url]["synced_hash"])
+
+            # 2. Next crawl gets 304 Not Modified -> MUST retry Worker PUT because synced_hash != payload_sha256
+            op2 = _ScriptedOpener([
+                _FakeResp(robots_allow, 200),
+                urllib.error.HTTPError(url, 304, "Not Modified", {"ETag": '"e1"'}, None),
+            ])
+            sync2 = _ScriptedOpener([_FakeResp(json.dumps({"ok": True, "action": "stored"}).encode("utf-8"), 200)])
+            r2 = run_batch(["roastco.com"], state_path=sp, opener=op2, api_base="https://klickymart.com", token="tok-retry", sync_opener=sync2)[0]
+            self.assertEqual(r2["status"], "not-modified")
+            self.assertEqual(r2["sync"]["synced"], True)
+            self.assertEqual(r2["sync"]["action"], "put")
+            self.assertEqual(len(sync2.requests), 1)
+            self.assertEqual(load_state(sp)[url]["synced_hash"], r1["payload_sha256"])
+
+            # 3. Third crawl gets 304 Not Modified -> now synced_hash matches, so ZERO sync requests are sent
+            op3 = _ScriptedOpener([
+                _FakeResp(robots_allow, 200),
+                urllib.error.HTTPError(url, 304, "Not Modified", {"ETag": '"e1"'}, None),
+            ])
+            sync3 = _ScriptedOpener([])
+            r3 = run_batch(["roastco.com"], state_path=sp, opener=op3, api_base="https://klickymart.com", token="tok-retry", sync_opener=sync3)[0]
+            self.assertEqual(r3["status"], "not-modified")
+            self.assertEqual(r3["sync"]["action"], "skipped")
+            self.assertEqual(len(sync3.requests), 0)
+
+            # 4. Merchant removes manifest (404), Worker DELETE fails (503) -> manifest cleared & pending_delete persisted
+            op4 = _ScriptedOpener([
+                _FakeResp(robots_allow, 200),
+                urllib.error.HTTPError(url, 404, "Not Found", {}, None),
+            ])
+            sync4 = _ScriptedOpener([urllib.error.HTTPError(ingest_url, 503, "Unavailable", {}, None)])
+            r4 = run_batch(["roastco.com"], state_path=sp, opener=op4, api_base="https://klickymart.com", token="tok-retry", sync_opener=sync4)[0]
+            self.assertEqual(r4["status"], "revoked-404")
+            self.assertEqual(r4["sync"]["synced"], False)
+            st4 = load_state(sp)
+            self.assertTrue(st4[url].get("pending_delete"))
+            self.assertNotIn("manifest", st4[url])
+
+            # 5. Next crawl sees 404 again -> retries Worker DELETE -> succeeds and removes state entry completely
+            op5 = _ScriptedOpener([
+                _FakeResp(robots_allow, 200),
+                urllib.error.HTTPError(url, 404, "Not Found", {}, None),
+            ])
+            sync5 = _ScriptedOpener([_FakeResp(json.dumps({"ok": True, "action": "deleted"}).encode("utf-8"), 200)])
+            r5 = run_batch(["roastco.com"], state_path=sp, opener=op5, api_base="https://klickymart.com", token="tok-retry", sync_opener=sync5)[0]
+            self.assertEqual(r5["status"], "revoked-404")
+            self.assertEqual(r5["sync"]["synced"], True)
+            self.assertEqual(r5["sync"]["action"], "delete")
+            self.assertNotIn(url, load_state(sp))
 
 
 if __name__ == "__main__":
