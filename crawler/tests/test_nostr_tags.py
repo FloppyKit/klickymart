@@ -91,7 +91,8 @@ class Constants(unittest.TestCase):
         self.assertEqual((kinds.KIND_SUGGEST, kinds.KIND_CLAIM, kinds.KIND_STALL, kinds.KIND_OFFER, kinds.KIND_ENDPOINT_BINDING, kinds.KIND_MERCHANT_OFFERS), (1420, 1423, 30420, 30421, 30422, 30423))
         self.assertEqual(kinds.NS, "klickymart")
     def test_sign_events_uses_constant(self):
-        src = open(os.path.join(os.path.dirname(HERE), "sign_events.py")).read()
+        with open(os.path.join(os.path.dirname(HERE), "sign_events.py"), encoding="utf-8") as fh:
+            src = fh.read()
         self.assertNotIn("31420", src)
 
 if __name__ == "__main__": unittest.main()

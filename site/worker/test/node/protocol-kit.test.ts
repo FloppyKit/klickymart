@@ -38,7 +38,46 @@ const PROTO_ROOT = path.resolve(__dirname, "../../../../packages/protocol");
 const SITE_NM = path.resolve(__dirname, "../../../node_modules");
 const VECTORS = JSON.parse(readFileSync(path.join(PROTO_ROOT, "vectors/golden-vectors.json"), "utf8"));
 
-const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const RFC3339_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))$/;
+const RFC3986_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const RFC3986_CHARS_RE = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/;
+const BAD_PCT_RE = /%(?![0-9A-Fa-f]{2})/;
+
+function isValidRfc3339DateTime(s: string): boolean {
+  const m = RFC3339_RE.exec(s);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const tzH = m[8] !== undefined ? Number(m[8]) : 0;
+  const tzM = m[9] !== undefined ? Number(m[9]) : 0;
+  if (month < 1 || month > 12) return false;
+  const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const maxDay = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+  if (day < 1 || day > maxDay) return false;
+  if (hour > 23 || minute > 59 || second > 60) return false;
+  if (tzH > 23 || tzM > 59) return false;
+  if (second === 60) {
+    const sign = m[7]!.startsWith("-") ? -1 : 1;
+    const offsetMin = m[8] !== undefined ? sign * (tzH * 60 + tzM) : 0;
+    const utcMin = ((hour * 60 + minute - offsetMin) % 1440 + 1440) % 1440;
+    if (utcMin !== 23 * 60 + 59) return false;
+  }
+  return true;
+}
+
+function isValidRfc3986Uri(s: string): boolean {
+  if (!RFC3986_SCHEME_RE.test(s) || !RFC3986_CHARS_RE.test(s) || BAD_PCT_RE.test(s)) return false;
+  try {
+    const u = new URL(s);
+    return Boolean(u.protocol);
+  } catch {
+    return false;
+  }
+}
 
 /** Complete Draft 2020-12 JSON Schema validator for all keywords used in packages/protocol/schemas/*.schema.json
  *  including format (date-time, uri), minContains/maxContains, contentMediaType/contentSchema, and oneOf. */
@@ -76,15 +115,12 @@ function validateSchema(schema: Record<string, any>, data: any, loc = "$"): stri
       errs.push(`${loc}: string does not match /${schema.pattern}/`);
     }
     if (schema.format === "date-time") {
-      if (!RFC3339_RE.test(data) || Number.isNaN(Date.parse(data))) {
+      if (!isValidRfc3339DateTime(data)) {
         errs.push(`${loc}: invalid RFC 3339 date-time format`);
       }
     } else if (schema.format === "uri") {
-      try {
-        const u = new URL(data);
-        if (!u.protocol || /\s/.test(data)) errs.push(`${loc}: invalid uri format`);
-      } catch {
-        errs.push(`${loc}: invalid uri format`);
+      if (!isValidRfc3986Uri(data)) {
+        errs.push(`${loc}: invalid RFC 3986 uri format`);
       }
     }
     if (schema.contentMediaType === "application/json") {
@@ -266,22 +302,36 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(30422)!, K["30422"].invalid).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, K["30423"].invalid_wrong_kind_30421).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(421)!, K["421"].invalid).length).toBeGreaterThan(0);
+    // 422 identical need/fulfillment IDs AND unmarked e tags MUST BOTH fail 422 JSON Schema directly
+    expect(validateSchema(byKind.get(422)!, K["422"].invalid).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(422)!, K["422"].invalid_unmarked_e).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(1420)!, K["1420"].invalid).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(1423)!, K["1423"].invalid).length).toBeGreaterThan(0);
 
-    // Explicit adversarial schema probes: {not-json}, duplicate required tags, bad date-time, bad uri
+    // Explicit adversarial schema probes: {not-json}, duplicate required tags, strict RFC 3339 & RFC 3986 edge cases
     expect(validateSchema(byKind.get(30422)!, { ...K["30422"].valid, content: "{not-json}" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30420)!, { ...K["30420"].valid, content: '{"name":"Missing offer"}' }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30420)!, { ...K["30420"].valid, tags: [...K["30420"].valid.tags, ["d", "dup-slug"]] }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(31420)!, { ...K["31420"].valid, tags: [...K["31420"].valid.tags, ["d", "dup.com"]] }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "not-a-timestamp" }).length).toBeGreaterThan(0);
-    expect(
-      validateSchema(byKind.get(30423)!, {
-        ...K["30423"].valid_manifest,
-        offers: [{ ...K["30423"].valid_manifest.offers[0], url: "https://roastco.com/bad url" }],
-      }).length,
-    ).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-02-29T00:00:00Z" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-04-31T12:00:00Z" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-12-07T12:00:00+25:00" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2024-02-29T23:59:59Z" })).toEqual([]);
+    for (const badUri of [
+      "https://roastco.com/bad url",
+      "https://roastco.com/p/%ZZ",
+      "https://roastco.com/p/%2",
+      "https://roastco.com/p/a<b",
+    ]) {
+      expect(
+        validateSchema(byKind.get(30423)!, {
+          ...K["30423"].valid_manifest,
+          offers: [{ ...K["30423"].valid_manifest.offers[0], url: badUri }],
+        }).length,
+        `expected bad RFC 3986 URI to fail: ${badUri}`,
+      ).toBeGreaterThan(0);
+    }
   });
 
   it("locks namespace to klickymart, separates 30421 from 30423, and aligns d-tag prefix", () => {
