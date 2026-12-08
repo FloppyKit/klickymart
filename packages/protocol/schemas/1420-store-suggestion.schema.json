@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://klickymart.com/schemas/1420.schema.json",
+  "$id": "https://klickymart.com/schemas/1420-store-suggestion.schema.json",
   "title": "KlickyMart Store Suggestion (Kind 1420)",
-  "description": "Regular event suggesting a bare registrable store domain for gated crawling.",
+  "description": "Community store suggestion carrying a bare registrable domain in an r tag.",
   "type": "object",
   "required": [
     "id",
@@ -38,10 +38,29 @@
         "items": {
           "type": "string"
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^r$"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+              }
+            ]
+          }
+        }
+      ]
     },
     "content": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 500
     },
     "sig": {
       "type": "string",

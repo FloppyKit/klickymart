@@ -40,7 +40,7 @@ def canonical_number(value):
         raise TypeError(f"not a number: {type(value).__name__}")
     f = float(value)
     if not math.isfinite(f):
-        return "null"
+        raise ValueError("RFC 8785 forbids non-finite numbers")
     if f == 0.0:
         return "0"
     sign = "-" if f < 0 else ""

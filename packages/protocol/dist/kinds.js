@@ -1,0 +1,54 @@
+/** KlickyMart Nostr protocol constants (single source of truth).
+ *  Zero Cloudflare / platform dependencies — safe in browsers, Workers, Node, Bun, and Deno. */
+/** Addressable crawl observation of one commerce site, keyed by d = canonical domain. */
+export const NOSTR_KIND_CRAWL_RECORD = 31420;
+/** Canonical NIP-32 label namespace for KlickyMart crawl-record tags (locked 2026-12-07). */
+export const NIP_CRAWL_NAMESPACE = "klickymart";
+/** Historical placeholder namespace accepted for read compatibility on pre-migration 31420 events. */
+export const LEGACY_CRAWL_NAMESPACES = ["nip-xx"];
+/** All accepted crawl-record NIP-32 namespaces when reading events from relays. */
+export const ALL_CRAWL_NAMESPACES = [NIP_CRAWL_NAMESPACE, ...LEGACY_CRAWL_NAMESPACES];
+/** Handshake kinds (regular events): need / task (420), fulfillment / claim (421), acceptance / review (422). */
+export const NOSTR_KIND_NEED = 420;
+export const NOSTR_KIND_FULFILLMENT = 421;
+export const NOSTR_KIND_ACCEPTANCE = 422;
+/** Community store suggestion (regular event, one note per suggestion). */
+export const NOSTR_KIND_STORE_SUGGESTION = 1420;
+/** Domain-claim signature (regular event; paired with live DNS TXT or page proof). */
+export const NOSTR_KIND_DOMAIN_CLAIM = 1423;
+/** Addressable person-posted stall card or chore/task board, keyed by d = author slug. */
+export const NOSTR_KIND_STALL = 30420;
+/** Addressable person-posted stall offer on the signer's own 30420 stall card (single purpose only). */
+export const NOSTR_KIND_OFFER = 30421;
+/** Addressable store endpoint binding (M2 provisional, off by default). */
+export const NOSTR_KIND_ENDPOINT_BINDING = 30422;
+/** Addressable domain-hosted merchant catalog manifest commitment (`/.well-known/klickymart-offers.json`).
+ *  Separated from 30421 stall offers (locked 2026-12-07) so relay REQ filters stay unambiguous. */
+export const NOSTR_KIND_MERCHANT_OFFERS = 30423;
+export const RECORD_SCHEMA_VERSION = "0.5-draft";
+export const MERCHANT_OFFERS_SCHEMA = "klickymart-offers/1";
+export const MERCHANT_OFFERS_PATH = "/.well-known/klickymart-offers.json";
+export const MERCHANT_OFFERS_D_PREFIX = "klickymart-offers:";
+export const MERCHANT_OFFER_LIMITS = {
+    maxBytes: 512 * 1024,
+    maxOffers: 500,
+    maxNameLen: 200,
+    maxUrlLen: 500,
+    maxBrandLen: 120,
+    maxCodeLen: 64,
+    maxSkewFutureS: 600,
+    maxAgeS: 90 * 86400,
+};
+/** All active and provisional KlickyMart kinds for discovery docs (`/.well-known/klickymart.json`). */
+export const KLICKYMART_NOSTR_KINDS = {
+    crawl_record: NOSTR_KIND_CRAWL_RECORD,
+    need: NOSTR_KIND_NEED,
+    fulfillment: NOSTR_KIND_FULFILLMENT,
+    acceptance: NOSTR_KIND_ACCEPTANCE,
+    store_suggestion: NOSTR_KIND_STORE_SUGGESTION,
+    domain_claim: NOSTR_KIND_DOMAIN_CLAIM,
+    stall: NOSTR_KIND_STALL,
+    stall_offer: NOSTR_KIND_OFFER,
+    endpoint_binding: NOSTR_KIND_ENDPOINT_BINDING,
+    merchant_offers: NOSTR_KIND_MERCHANT_OFFERS,
+};

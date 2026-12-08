@@ -23,7 +23,8 @@
     },
     "updated_at": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "minLength": 10
     },
     "offers": {
       "type": "array",
@@ -114,9 +115,9 @@
     },
     "event": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$id": "https://klickymart.com/schemas/30423.schema.json",
+      "$id": "https://klickymart.com/schemas/30423-event.schema.json",
       "title": "Merchant Offers Commitment Event (Kind 30423)",
-      "description": "Empty-content kind 30423 event carrying d=offers:<domain>, r=<domain>, schema=klickymart-offers/1, sha256=<64-hex>.",
+      "description": "Empty-content kind 30423 event carrying d=klickymart-offers:<domain>, r=<domain>, and sha256=<64-hex>.",
       "type": "object",
       "required": [
         "id",
@@ -152,7 +153,57 @@
             "items": {
               "type": "string"
             }
-          }
+          },
+          "allOf": [
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "pattern": "^d$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^klickymart-offers:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+                  }
+                ]
+              }
+            },
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "pattern": "^r$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+                  }
+                ]
+              }
+            },
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "pattern": "^sha256$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                ]
+              }
+            }
+          ]
         },
         "content": {
           "type": "string",

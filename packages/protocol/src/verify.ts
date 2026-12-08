@@ -21,8 +21,9 @@ import {
   NOSTR_KIND_OFFER,
   NOSTR_KIND_STALL,
   NOSTR_KIND_STORE_SUGGESTION,
-} from "./kinds";
-import { canonicalOffersPayloadHash } from "./canonical";
+  MERCHANT_OFFERS_D_PREFIX,
+} from "./kinds.js";
+import { canonicalOffersPayloadHash } from "./canonical.js";
 
 export interface NostrEvent {
   id: string;
@@ -185,6 +186,10 @@ export function parseCrawlRecordEvent(
     return { ok: false, code: "bad_status", message: "invalid crawl record status" };
   }
   const labels = e.tags.filter((t) => t[0] === "l" && typeof t[1] === "string" && t[2] === namespace).map((t) => t[1]!);
+  const statusLabels = labels.filter((l) => l.startsWith("status:"));
+  if (statusLabels.length !== 1 || statusLabels[0] !== `status:${rec.status}`) {
+    return { ok: false, code: "status_mismatch", message: `indexed status:* label must match content.status (${rec.status})` };
+  }
   return {
     ok: true,
     value: { id: e.id, pubkey: e.pubkey, created_at: e.created_at, domain, namespace, status: rec.status, labels, record: rec },
@@ -243,9 +248,8 @@ export function parseStallEvent(ev: unknown): ParseResult<ParsedStall> {
 
   const workerSet = new Set<string>();
   for (const t of e.tags) {
-    if (t[0] === "p" && typeof t[1] === "string" && HEX64.test(t[1])) {
-      const role = (t[3] ?? t[2] ?? "").trim().toLowerCase();
-      if (role === "worker") workerSet.add(t[1]);
+    if (t[0] === "p" && t.length >= 4 && typeof t[1] === "string" && HEX64.test(t[1]) && typeof t[2] === "string") {
+      if ((t[3] ?? "").trim().toLowerCase() === "worker") workerSet.add(t[1]);
     }
   }
 
@@ -419,16 +423,13 @@ export function verifyMerchantOffersManifest(
 
   const dTags = tagValues(ev.tags, "d");
   const rTags = tagValues(ev.tags, "r");
-  const sTags = tagValues(ev.tags, "schema");
   const hTags = tagValues(ev.tags, "sha256");
-  if (dTags.length !== 1 || dTags[0] !== `offers:${expectedDomain}`) {
-    return { ok: false, code: "bad_tags", message: `event must carry d=offers:${expectedDomain}` };
+  const expectedD = `${MERCHANT_OFFERS_D_PREFIX}${expectedDomain}`;
+  if (dTags.length !== 1 || dTags[0] !== expectedD) {
+    return { ok: false, code: "bad_tags", message: `event must carry d=${expectedD}` };
   }
-  if (rTags.length !== 1 || rTags[0] !== expectedDomain) {
+  if (rTags.length !== 1 || rTags[0]?.toLowerCase() !== expectedDomain) {
     return { ok: false, code: "bad_tags", message: `event must carry r=${expectedDomain}` };
-  }
-  if (sTags.length !== 1 || sTags[0] !== MERCHANT_OFFERS_SCHEMA) {
-    return { ok: false, code: "bad_tags", message: `event must carry schema=${MERCHANT_OFFERS_SCHEMA}` };
   }
   if (hTags.length !== 1 || !HEX64.test(hTags[0]!.toLowerCase())) {
     return { ok: false, code: "bad_tags", message: "event must carry one 64-hex sha256 tag" };
@@ -579,10 +580,10 @@ export function parseTaskAcceptanceEvent(ev: unknown): ParseResult<ParsedTaskAcc
   if (!v.ok) return { ok: false, code: "bad_sig", message: v.reason };
   const e = ev as NostrEvent;
   const eTags = e.tags.filter((t) => t[0] === "e" && typeof t[1] === "string" && HEX64.test(t[1]));
-  const needTag = eTags.find((t) => t[3] === "need") ?? eTags[0];
-  const fulTag = eTags.find((t) => t[3] === "fulfillment") ?? eTags[1];
+  const needTag = eTags.find((t) => t[3] === "need");
+  const fulTag = eTags.find((t) => t[3] === "fulfillment");
   if (!needTag || !fulTag || needTag[1] === fulTag[1]) {
-    return { ok: false, code: "bad_e", message: "422 task acceptance must reference both 420 need and 421 fulfillment ids" };
+    return { ok: false, code: "bad_e", message: "422 task acceptance must carry explicit e tags with need and fulfillment markers" };
   }
   const payoutTag = e.tags.find((t) => t[0] === "payout" && typeof t[1] === "string");
   let payoutRail: string | null = null;
@@ -643,7 +644,7 @@ export function deriveTaskState(
 
   const fulIds = new Set(matchingFulfillments.map((f) => f.id));
   const ownerAcceptances = acceptances
-    .filter((a) => a.pubkey === need.pubkey && a.need_id === need.id && (fulIds.has(a.fulfillment_id) || !allowed))
+    .filter((a) => a.pubkey === need.pubkey && a.need_id === need.id && fulIds.has(a.fulfillment_id))
     .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
 
   const accepted = ownerAcceptances[0] ?? null;

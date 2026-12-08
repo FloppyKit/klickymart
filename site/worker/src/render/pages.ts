@@ -603,7 +603,7 @@ export function renderDocsRelayFilters(origin: string, shell: PageShell): string
   "#L": ["${esc(ns)}"],
   "#t": ["shopping"]
 }</pre>
-<p>Add <code>#l</code> filters for each fact (values are lowercase).</p>
+<p>Per NIP-01, multiple values inside one <code>#l</code> array are evaluated as <strong>OR</strong> (not AND). Query one selective lowercase label on the relay and filter additional labels client-side.</p>
 <h2>Recipes by <code>#l</code> label</h2>
 <table class="km-table km-table-compact">
 <thead><tr><th>Goal</th><th><code>#l</code> filter</th></tr></thead>
@@ -615,14 +615,16 @@ export function renderDocsRelayFilters(origin: string, shell: PageShell): string
 <tr><td>Agent access ≥ 2</td><td><code>ag:2</code> (also <code>ag:3</code>)</td></tr>
 <tr><td>BTC privacy grade 3</td><td><code>btc:3</code></td></tr>
 <tr><td>Accepts Lightning (tag)</td><td><code>pay:lightning</code></td></tr>
+<tr><td>Accepts on-chain BTC (tag)</td><td><code>pay:btc-onchain</code></td></tr>
 <tr><td>Guest checkout</td><td><code>guest:yes</code></td></tr>
 </tbody>
 </table>
 <h2>Example: Lightning + guest + BTC grade 2</h2>
+<p>Subscribe on the most selective label (<code>pay:lightning</code>), then filter <code>status:crawled</code>, <code>guest:yes</code>, and <code>btc:2</code> client-side (or use <code>GET /q</code> for server-side AND):</p>
 <pre class="km-raw">{
   "kinds": [${NOSTR_KIND_CRAWL_RECORD}],
   "#L": ["${esc(ns)}"],
-  "#l": ["status:crawled", "pay:lightning", "guest:yes", "btc:2"]
+  "#l": ["pay:lightning"]
 }</pre>
 <h2>Author key</h2>
 <p>Trust official map events from the crawler: NIP-05 <code>bot@klickymart.com</code> via <a href="/.well-known/nostr.json">/.well-known/nostr.json</a>; npub in <a href="/.well-known/klickymart.json">/.well-known/klickymart.json</a> (<code>crawler.npub</code> only).</p>

@@ -1,7 +1,7 @@
 /** RFC 8785 (JCS) canonical JSON and SHA-256 payload hash helpers. */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { canonicalJson, canonicalNumber } from "./canonical-json";
+import { canonicalJson, canonicalNumber } from "./canonical-json.js";
 
 export { canonicalJson, canonicalNumber };
 

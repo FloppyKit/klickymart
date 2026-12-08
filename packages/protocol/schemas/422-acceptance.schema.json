@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://klickymart.com/schemas/422.schema.json",
-  "title": "KlickyMart Acceptance / Review / Task Approval (Kind 422)",
-  "description": "Regular event closing a 420->421 handshake (must be signed by the 420 author to mark a task completed/paid) or reviewing a 31420 merchant.",
+  "$id": "https://klickymart.com/schemas/422-acceptance.schema.json",
+  "title": "KlickyMart Task Acceptance / Payout Approval (Kind 422)",
+  "description": "Task-owner approval referencing both the 420 need and 421 fulfillment via explicitly marked e tags.",
   "type": "object",
   "required": [
     "id",
@@ -38,10 +38,61 @@
         "items": {
           "type": "string"
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^e$"
+              },
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^.*$"
+              },
+              {
+                "type": "string",
+                "pattern": "^need$"
+              }
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^e$"
+              },
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^.*$"
+              },
+              {
+                "type": "string",
+                "pattern": "^fulfillment$"
+              }
+            ]
+          }
+        }
+      ]
     },
     "content": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 2000
     },
     "sig": {
       "type": "string",

@@ -149,11 +149,14 @@ export function verifyMerchantOffersManifest(
 
   const ev = m.event as NostrEventLine | undefined;
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
-    return fail("missing_event", "manifest.event (signed kind 30421) is required");
+    return fail("missing_event", "manifest.event (signed kind 30423) is required");
   }
   const sigCheck = verifyNostrEvent(ev, NOSTR_KIND_MERCHANT_OFFERS);
   if (!sigCheck.ok) {
     return fail("bad_signature", sigCheck.reason);
+  }
+  if (ev.content !== "") {
+    return fail("bad_content", "manifest.event content must be empty");
   }
   if (!ev.pubkey || typeof ev.created_at !== "number" || !Array.isArray(ev.tags)) {
     return fail("bad_signature", "malformed event");

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://klickymart.com/schemas/420.schema.json",
+  "$id": "https://klickymart.com/schemas/420-need-task.schema.json",
   "title": "KlickyMart Need / Stall Task (Kind 420)",
-  "description": "Regular event declaring a buyer need or stall-scoped task/chore linked via a=30420:<owner-pubkey>:<stall-d>.",
+  "description": "Stall-scoped need or chore task signed by the 30420 stall owner referencing the stall via an a tag.",
   "type": "object",
   "required": [
     "id",
@@ -38,10 +38,29 @@
         "items": {
           "type": "string"
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^a$"
+              },
+              {
+                "type": "string",
+                "pattern": "^30420:[0-9a-f]{64}:[a-z0-9][a-z0-9-]{0,63}$"
+              }
+            ]
+          }
+        }
+      ]
     },
     "content": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 4000
     },
     "sig": {
       "type": "string",

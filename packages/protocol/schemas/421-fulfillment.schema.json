@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://klickymart.com/schemas/421.schema.json",
-  "title": "KlickyMart Fulfillment / Task Completion Claim (Kind 421)",
-  "description": "Regular event claiming fulfillment of a 420 need/task, referencing e=<420-id> and p=<owner-pubkey>. Plain text only; no hosted files.",
+  "$id": "https://klickymart.com/schemas/421-fulfillment.schema.json",
+  "title": "KlickyMart Task Fulfillment Claim (Kind 421)",
+  "description": "Completion claim referencing the 420 task via e tag and the task owner via p tag.",
   "type": "object",
   "required": [
     "id",
@@ -38,10 +38,45 @@
         "items": {
           "type": "string"
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^e$"
+              },
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^p$"
+              },
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            ]
+          }
+        }
+      ]
     },
     "content": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 2000
     },
     "sig": {
       "type": "string",

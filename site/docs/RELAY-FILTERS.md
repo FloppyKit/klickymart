@@ -14,7 +14,7 @@ Replace `klickymart` with the namespace from [`nostr-kinds.ts`](../worker/src/no
 }
 ```
 
-Add **`#l`** filters for each fact you care about (all values are lowercase).
+Add **`#l`** for one selective fact (all values are lowercase). Per NIP-01, multiple values inside the same `"#l"` array are evaluated as **OR** (not AND), so query your most selective label on the relay and filter additional labels client-side.
 
 ## Recipes by `#l` label
 
@@ -29,32 +29,32 @@ Add **`#l`** filters for each fact you care about (all values are lowercase).
 | Agent access ≥ 2 | `ag:2` (also try `ag:3`) |
 | BTC privacy grade 3 | `btc:3` |
 | Accepts Lightning (tag) | `pay:lightning` |
-| Accepts on-chain BTC (tag) | `pay:btc` |
+| Accepts on-chain BTC (tag) | `pay:btc-onchain` |
 | Guest checkout | `guest:yes` |
 
-### Example: Lightning + guest + BTC grade 2
+### Example: Lightning + guest + BTC grade 2 (AND via client-side filtering)
+
+Query the most selective label (`pay:lightning`) on the relay, then check `status:crawled`, `guest:yes`, and `btc:2` on the returned events client-side:
 
 ```json
 {
   "kinds": [31420],
   "#L": ["klickymart"],
-  "#l": ["status:crawled", "pay:lightning", "guest:yes", "btc:2"]
+  "#l": ["pay:lightning"]
 }
 ```
 
-### Example: Bitcoin-accepting (any pay tag)
+### Example: Bitcoin-accepting (Lightning OR on-chain BTC)
 
-Use several REQ subscriptions or a single relay that supports OR semantics; most relays treat multiple `#l` as AND:
+Because NIP-01 evaluates multiple values inside `"#l"` as **OR**, one subscription matches either rail (then filter `status:crawled` client-side):
 
 ```json
 {
   "kinds": [31420],
   "#L": ["klickymart"],
-  "#l": ["status:crawled", "pay:btc"]
+  "#l": ["pay:lightning", "pay:btc-onchain"]
 }
 ```
-
-Also subscribe with `"#l": ["pay:lightning"]` and merge client-side.
 
 ## Author key
 
@@ -65,7 +65,7 @@ Only events signed by the KlickyMart crawler should be trusted for the official 
 
 ## HTTP mirror
 
-Same filters exist on **`GET /q`** (JSON and HTML). Example:
+Server-side AND filters exist on **`GET /q`** (JSON and HTML). Example:
 
 `/q?btc=2&guest=1&pay=lightning`
 

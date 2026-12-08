@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://klickymart.com/schemas/31420.schema.json",
-  "title": "KlickyMart Crawl Record (Kind 31420)",
-  "description": "Addressable observation of one commerce site keyed by d = canonical lowercase domain, with NIP-32 namespace L = klickymart (legacy nip-xx read-compatible).",
+  "$id": "https://klickymart.com/schemas/31420-crawl-record.schema.json",
+  "title": "KlickyMart Store Crawl Record (Kind 31420)",
+  "description": "Addressable store crawl record with NIP-32 namespace L=klickymart (legacy nip-xx accepted on read during migration) and matching status:* label.",
   "type": "object",
   "required": [
     "id",
@@ -38,10 +38,65 @@
         "items": {
           "type": "string"
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^d$"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+              }
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^L$"
+              },
+              {
+                "type": "string",
+                "pattern": "^(klickymart|nip-xx)$"
+              }
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^l$"
+              },
+              {
+                "type": "string",
+                "pattern": "^status:(crawled|blocked-tos|agents-not-welcome|error)$"
+              },
+              {
+                "type": "string",
+                "pattern": "^(klickymart|nip-xx)$"
+              }
+            ]
+          }
+        }
+      ]
     },
     "content": {
-      "type": "string"
+      "type": "string",
+      "pattern": "^\\s*\\{[\\s\\S]*\\}\\s*$"
     },
     "sig": {
       "type": "string",

@@ -4,12 +4,36 @@
   "description": "Zero-Cloudflare KlickyMart Nostr protocol constants, RFC 8785 canonicalizer, BIP-340 event verifiers, O(1) REQ filters, JSON Schemas, and golden test vectors.",
   "license": "MIT",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
   "exports": {
-    ".": "./src/index.ts",
-    "./kinds": "./src/kinds.ts",
-    "./canonical": "./src/canonical.ts",
-    "./verify": "./src/verify.ts",
-    "./filters": "./src/filters.ts",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./kinds": {
+      "types": "./dist/kinds.d.ts",
+      "default": "./dist/kinds.js"
+    },
+    "./canonical-json": {
+      "types": "./dist/canonical-json.d.ts",
+      "default": "./dist/canonical-json.js"
+    },
+    "./canonical": {
+      "types": "./dist/canonical.d.ts",
+      "default": "./dist/canonical.js"
+    },
+    "./verify": {
+      "types": "./dist/verify.d.ts",
+      "default": "./dist/verify.js"
+    },
+    "./filters": {
+      "types": "./dist/filters.d.ts",
+      "default": "./dist/filters.js"
+    },
     "./vectors": "./vectors/golden-vectors.json"
   },
   "dependencies": {

@@ -1,6 +1,6 @@
 import type { RawRecord } from "./normalize";
 import type { RecordSource } from "./ingest";
-import { NOSTR_KIND_CRAWL_RECORD } from "./nostr-kinds";
+import { ALL_CRAWL_NAMESPACES, NOSTR_KIND_CRAWL_RECORD } from "./nostr-kinds";
 
 export interface NostrEventLine {
   id?: string;
@@ -39,6 +39,12 @@ export function parseRecordLine(line: string): RawRecordWithNostr | null {
     }
     if (typeof ev.content !== "string" || !ev.content.trim()) {
       throw new Error("kind 31420 event missing content");
+    }
+    const lNamespaces = (ev.tags ?? [])
+      .filter((t) => Array.isArray(t) && t[0] === "L" && typeof t[1] === "string")
+      .map((t) => t[1]!);
+    if (lNamespaces.length > 0 && !lNamespaces.some((ns) => (ALL_CRAWL_NAMESPACES as readonly string[]).includes(ns))) {
+      throw new Error(`unsupported NIP-32 L namespace: ${lNamespaces.join(",")}`);
     }
     const record = JSON.parse(ev.content) as RawRecord;
     const dTag = tagValue(ev.tags, "d");

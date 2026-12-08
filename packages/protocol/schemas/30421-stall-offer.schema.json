@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://klickymart.com/schemas/30421.schema.json",
+  "$id": "https://klickymart.com/schemas/30421-stall-offer.schema.json",
   "title": "KlickyMart Person-Posted Stall Offer (Kind 30421)",
-  "description": "Addressable item/service offer on the signer's own 30420 stall card (single purpose only; merchant domain manifests use kind 30423).",
+  "description": "Addressable person-posted item/service offer bound to the signer's own 30420 stall (distinct from kind 30423 merchant offers manifests).",
   "type": "object",
   "required": [
     "id",
@@ -38,10 +38,45 @@
         "items": {
           "type": "string"
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^d$"
+              },
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+              }
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^a$"
+              },
+              {
+                "type": "string",
+                "pattern": "^30420:[0-9a-f]{64}:[a-z0-9][a-z0-9-]{0,63}$"
+              }
+            ]
+          }
+        }
+      ]
     },
     "content": {
-      "type": "string"
+      "type": "string",
+      "pattern": "^\\s*\\{[\\s\\S]*\\}\\s*$"
     },
     "sig": {
       "type": "string",

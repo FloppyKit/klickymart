@@ -1,6 +1,9 @@
-/** Zero-dependency RFC 8785 (JCS) canonical JSON formatter (ECMAScript numbers + UTF-16 code-unit key order). */
+/** Zero-dependency RFC 8785 (JCS) canonical JSON formatter (ECMAScript numbers + UTF-16 code-unit key order).
+ *  Per RFC 8785 section 3.2.2.3, non-finite numbers (NaN, Infinity, -Infinity) are strictly rejected. */
 export function canonicalNumber(value: number): string {
-  if (!Number.isFinite(value)) return "null";
+  if (!Number.isFinite(value)) {
+    throw new RangeError("RFC 8785 forbids non-finite numbers");
+  }
   return Object.is(value, -0) || value === 0 ? "0" : String(value);
 }
 

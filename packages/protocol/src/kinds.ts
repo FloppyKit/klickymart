@@ -40,6 +40,7 @@ export const NOSTR_KIND_MERCHANT_OFFERS = 30423;
 export const RECORD_SCHEMA_VERSION = "0.5-draft";
 export const MERCHANT_OFFERS_SCHEMA = "klickymart-offers/1";
 export const MERCHANT_OFFERS_PATH = "/.well-known/klickymart-offers.json";
+export const MERCHANT_OFFERS_D_PREFIX = "klickymart-offers:";
 
 export const MERCHANT_OFFER_LIMITS = {
   maxBytes: 512 * 1024,

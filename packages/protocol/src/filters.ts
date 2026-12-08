@@ -1,6 +1,7 @@
 /** O(1)-size Nostr REQ filter builders (zero unbounded #r/#a domain arrays; safe under strfry 128 KiB / 500-item caps). */
 import {
   ALL_CRAWL_NAMESPACES,
+  MERCHANT_OFFERS_D_PREFIX,
   NIP_CRAWL_NAMESPACE,
   NOSTR_KIND_ACCEPTANCE,
   NOSTR_KIND_CRAWL_RECORD,
@@ -11,7 +12,7 @@ import {
   NOSTR_KIND_OFFER,
   NOSTR_KIND_STALL,
   NOSTR_KIND_STORE_SUGGESTION,
-} from "./kinds";
+} from "./kinds.js";
 
 export interface NostrFilter {
   kinds?: number[];
@@ -22,12 +23,12 @@ export interface NostrFilter {
   [tagFilter: `#${string}`]: string[] | undefined;
 }
 
-/** Query crawl records (31420) by optional canonical labels (e.g. "status:crawled", "pay:lightning", "guest:yes"),
- *  trusted crawler pubkeys, domain, and namespace (defaults to canonical + legacy during migration). */
+/** Query crawl records (31420). Note: Nostr relays evaluate multiple values inside one "#l" array as OR,
+ *  so pass at most one selective label in `label` and filter any additional labels client-side. */
 export function buildCrawlRecordFilter(opts: {
   domain?: string;
   authors?: string[];
-  labels?: string[];
+  label?: string;
   tags?: string[];
   includeLegacyNamespace?: boolean;
   since?: number;
@@ -39,14 +40,15 @@ export function buildCrawlRecordFilter(opts: {
   };
   if (opts.domain) f["#d"] = [opts.domain.trim().toLowerCase()];
   if (opts.authors?.length) f.authors = opts.authors.slice(0, 200);
-  if (opts.labels?.length) f["#l"] = opts.labels.slice(0, 50);
+  if (opts.label) f["#l"] = [opts.label.trim().toLowerCase()];
   if (opts.tags?.length) f["#t"] = opts.tags.slice(0, 50);
   if (typeof opts.since === "number") f.since = opts.since;
   if (typeof opts.limit === "number") f.limit = opts.limit;
   return f;
 }
 
-/** Query a stall/chore board (30420) together with its person offers (30421) and stall tasks (420) + responses (421/422). */
+/** Query a stall/chore board (30420) together with its person offers (30421), stall tasks (420),
+ *  and 421/422 responses referencing the board owner (does not require optional #a on 421/422). */
 export function buildStallBoardFilters(opts: {
   ownerPubkey: string;
   stallSlug: string;
@@ -63,8 +65,23 @@ export function buildStallBoardFilters(opts: {
     { kinds: [NOSTR_KIND_STALL], authors: [owner], "#d": [slug], ...base },
     { kinds: [NOSTR_KIND_OFFER], authors: [owner], "#a": [coord], ...base },
     { kinds: [NOSTR_KIND_NEED], authors: [owner], "#a": [coord], ...base },
-    { kinds: [NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE], "#a": [coord], ...base },
+    { kinds: [NOSTR_KIND_FULFILLMENT], "#p": [owner], ...base },
+    { kinds: [NOSTR_KIND_ACCEPTANCE], authors: [owner], ...base },
   ];
+}
+
+/** Query 421 fulfillments and 422 acceptances directly by 420 need event IDs (#e), without requiring #a tags. */
+export function buildTaskResponsesFilter(
+  needIds: readonly string[],
+  opts: { since?: number; limit?: number } = {},
+): NostrFilter {
+  const f: NostrFilter = {
+    kinds: [NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE],
+    "#e": needIds.slice(0, 400).map((x) => x.trim().toLowerCase()),
+  };
+  if (typeof opts.since === "number") f.since = opts.since;
+  if (typeof opts.limit === "number") f.limit = opts.limit;
+  return f;
 }
 
 /** Query domain-hosted merchant offers manifests (kind 30423) for one domain or trusted pubkeys. */
@@ -75,7 +92,7 @@ export function buildMerchantOffersFilter(opts: {
   limit?: number;
 } = {}): NostrFilter {
   const f: NostrFilter = { kinds: [NOSTR_KIND_MERCHANT_OFFERS] };
-  if (opts.domain) f["#d"] = [`offers:${opts.domain.trim().toLowerCase()}`];
+  if (opts.domain) f["#d"] = [`${MERCHANT_OFFERS_D_PREFIX}${opts.domain.trim().toLowerCase()}`];
   if (opts.authors?.length) f.authors = opts.authors.slice(0, 200);
   if (typeof opts.since === "number") f.since = opts.since;
   if (typeof opts.limit === "number") f.limit = opts.limit;

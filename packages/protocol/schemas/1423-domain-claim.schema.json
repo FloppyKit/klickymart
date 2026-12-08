@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://klickymart.com/schemas/1423.schema.json",
+  "$id": "https://klickymart.com/schemas/1423-domain-claim.schema.json",
   "title": "KlickyMart Domain Claim Signature (Kind 1423)",
-  "description": "Regular event binding a Nostr pubkey to a store domain, verified alongside a live DNS TXT or well-known page proof.",
+  "description": "Domain ownership claim signature carrying a bare registrable domain in a claim tag.",
   "type": "object",
   "required": [
     "id",
@@ -38,10 +38,29 @@
         "items": {
           "type": "string"
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "pattern": "^claim$"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+              }
+            ]
+          }
+        }
+      ]
     },
     "content": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 500
     },
     "sig": {
       "type": "string",
