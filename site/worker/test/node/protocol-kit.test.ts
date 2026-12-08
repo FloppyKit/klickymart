@@ -54,7 +54,7 @@ function daysInGregorianMonth(year: number, month: number): number {
 }
 
 function isValidRfc3339DateTime(s: string): boolean {
-  if (/[\r\n]/.test(s)) return false;
+  if (!/^[\x21-\x7E]+$/.test(s)) return false;
   const m = RFC3339_RE.exec(s);
   if (!m) return false;
   const year = Number(m[1]);
@@ -84,7 +84,7 @@ function isValidRfc3339DateTime(s: string): boolean {
 }
 
 function isValidRfc3986Uri(s: string): boolean {
-  if (/[\r\n]/.test(s)) return false;
+  if (!/^[\x21-\x7E]+$/.test(s)) return false;
   let rest = s;
   const hashIdx = rest.indexOf("#");
   if (hashIdx !== -1) {
@@ -370,6 +370,7 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-12-07T12:00:00+25:00" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-01-15T23:59:60Z" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-12-07T12:00:00Z\n" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-12-07T12:00:00Z\u2028" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-06-30T23:59:60Z" })).toEqual([]);
     expect(
       validateSchema(byKind.get(30423)!, {
@@ -393,6 +394,7 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
       "https://roast[co.com/p/1",
       "https://roastco.com:abc/p/1",
       "https://roastco.com/p/1\n",
+      "https://roastco.com/p/1\u2029",
       "https://[:::]/p/1",
       "https://[1:2:3:4:5:6:7:8:9]/p/1",
     ]) {
