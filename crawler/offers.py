@@ -155,6 +155,14 @@ class Site:
     def get_conditional(s, url, state_entry=None, n=4_000_000):
         """Fetch URL respecting robots.txt, MAX_REQ, >=2s pace, honest UA, and optional HTTP validators.
         Returns (status, body_text, response_headers_dict)."""
+        try:
+            parsed = urlparse(url)
+            invalid = parsed.scheme not in ("http", "https") or not parsed.hostname
+        except Exception:
+            invalid = True
+        if invalid:
+            s.log.append((url, "invalid-url"))
+            return None, "", {}
         if s.n >= MAX_REQ:
             return None, "", {}
         if s.rp is not None and not s.rp.can_fetch(UA_TOKEN, url):
@@ -173,8 +181,8 @@ class Site:
                 headers["If-None-Match"] = str(state_entry["etag"])
             if state_entry.get("last_modified"):
                 headers["If-Modified-Since"] = str(state_entry["last_modified"])
-        req = urllib.request.Request(url, headers=headers)
         try:
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=25) as r:
                 b = r.read(n)
                 if url.endswith(".gz") or b[:2] == b"\x1f\x8b":
@@ -312,6 +320,77 @@ def offers_from_shopify(js, base, d, src):
 FOREIGN = re.compile(r"/(?!en-us/|en/|us/)[a-z]{2}[-_][a-z]{2}/|/(de|fr|es|it|nl|ja|jp|ko|zh|pt|no|sv|da|fi|pl|uk|gb|ca|au|en-gb|en-ca|en-au)/", re.I)
 LOC_RX = re.compile(r"<loc>\s*(.*?)\s*</loc>", re.I)
 PRODUCT_URL = re.compile(r"/(product|products|p|dp|item|ip|itm|shop/[^/]+)/|/p/|\.html?$|-p-\d|/pd/|/sku", re.I)
+_STATIC_ASSET_EXTS = (
+    ".css", ".js", ".mjs", ".cjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif",
+    ".svg", ".ico", ".woff", ".woff2", ".ttf", ".eot", ".otf", ".pdf", ".mp4", ".webm", ".mp3",
+    ".wav", ".zip", ".gz", ".webmanifest", ".json", ".xml",
+)
+_ANCHOR_HREF = re.compile(r'<a\b[^>]*\bhref\s*=\s*["\']([^"\'#]+)["\']', re.I)
+
+
+def _same_domain(host, domain):
+    h = (host or "").lower()
+    base_d = (domain or "").lower()
+    if h.startswith("www."):
+        h = h[4:]
+    if base_d.startswith("www."):
+        base_d = base_d[4:]
+    return bool(h and base_d and (h == base_d or h.endswith("." + base_d)))
+
+
+def _is_static_asset(url):
+    path = (urlparse(url).path or "").lower()
+    if "/cdn/shop/" in path:
+        return True
+    return any(path.endswith(ext) for ext in _STATIC_ASSET_EXTS)
+
+
+def _normalize_site_url(raw_url, base, domain, *, allow_xml=False):
+    """Resolve a same-site http(s) URL, or None if it must not be fetched.
+
+    allow_xml=True rewrites broken single-segment sitemap typos like //sitemap.xml
+    to a site-relative path before urljoin (Request would otherwise raise ValueError).
+    """
+    if raw_url is None:
+        return None
+    raw = str(raw_url).strip()
+    if not raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        return None
+    if allow_xml and raw.startswith("//"):
+        rest = raw[2:]
+        if "/" not in rest and (rest.lower().endswith(".xml") or rest.lower().endswith(".xml.gz")):
+            raw = "/" + raw.lstrip("/")
+    try:
+        parsed_raw = urlparse(raw)
+    except Exception:
+        return None
+    if parsed_raw.scheme and parsed_raw.scheme.lower() not in ("http", "https"):
+        return None
+    try:
+        resolved = urljoin((base or "") + "/", raw)
+        parsed = urlparse(resolved)
+    except Exception:
+        return None
+    if parsed.scheme not in ("http", "https") or not _same_domain(parsed.hostname, domain):
+        return None
+    if not allow_xml and _is_static_asset(resolved):
+        return None
+    return resolved
+
+
+def _locs(xml_text, base, domain, *, allow_xml):
+    out = []
+    seen = set()
+    for raw in LOC_RX.findall(xml_text or ""):
+        raw = html.unescape(raw).strip()
+        if not raw or FOREIGN.search(raw):
+            continue
+        nu = _normalize_site_url(raw, base, domain, allow_xml=allow_xml)
+        if not nu or nu in seen or FOREIGN.search(nu):
+            continue
+        seen.add(nu)
+        out.append(nu)
+    return out
 
 
 def crawl(rec, state=None, sleep_fn=time.sleep, now_fn=iso):
@@ -371,7 +450,17 @@ def crawl(rec, state=None, sleep_fn=time.sleep, now_fn=iso):
         return res
 
     if not res["offers"]:
-        sm = [l.split(":", 1)[1].strip() for l in txt.splitlines() if l.lower().startswith("sitemap:")][:3] or [base + "/sitemap.xml"]
+        sm = []
+        for l in txt.splitlines():
+            if not l.lower().startswith("sitemap:"):
+                continue
+            nu = _normalize_site_url(l.split(":", 1)[1].strip(), base, d, allow_xml=True)
+            if nu and nu not in sm:
+                sm.append(nu)
+            if len(sm) >= 3:
+                break
+        if not sm:
+            sm = [base + "/sitemap.xml"]
         urls = []
         for u in sm:
             if len(urls) >= 6 or s.n >= 5:
@@ -379,21 +468,30 @@ def crawl(rec, state=None, sleep_fn=time.sleep, now_fn=iso):
             st, x = s.get(u, 8_000_000)
             if st != 200:
                 continue
-            locs = [l for l in LOC_RX.findall(x) if not FOREIGN.search(l)]
+            locs = _locs(x, base, d, allow_xml=True)
             subs = [l for l in locs if re.search(r"\.xml(\.gz)?$", l, re.I)]
             if subs and not any(PRODUCT_URL.search(l) for l in locs if l not in subs):
                 prod = [l for l in subs if re.search(r"product|pdp|item|sku|shop", l, re.I)]
                 if not prod:
                     continue
-                st, x = s.get(prod[0], 8_000_000)
-                locs = [l for l in LOC_RX.findall(x) if not FOREIGN.search(l)] if st == 200 else []
-            urls += [html.unescape(l) for l in locs if PRODUCT_URL.search(l) and not l.endswith((".xml", ".gz"))][:8]
+                st, subx = s.get(prod[0], 8_000_000)
+                product_locs = _locs(subx, base, d, allow_xml=False) if st == 200 else []
+            else:
+                product_locs = _locs(x, base, d, allow_xml=False)
+            urls += [l for l in product_locs if PRODUCT_URL.search(l) and not l.endswith((".xml", ".gz"))][:8]
         if len(urls) < 3 and s.n < MAX_REQ - 2:
             st, hp = s.get(base + "/")
             if st == 200:
                 res["offers"] += offers_from_jsonld(hp, base + "/", d)
-                hrefs = [urljoin(base + "/", html.unescape(h)) for h in re.findall(r'href="([^"#]+)"', hp)]
-                hrefs = [h for h in dict.fromkeys(hrefs) if urlparse(h).hostname and urlparse(h).hostname.removeprefix("www.").endswith(d.removeprefix("www.")) and PRODUCT_URL.search(urlparse(h).path) and not FOREIGN.search(h)]
+                hrefs, seen_h = [], set()
+                for h in _ANCHOR_HREF.findall(hp or ""):
+                    nu = _normalize_site_url(html.unescape(h), base, d, allow_xml=False)
+                    if not nu or nu in seen_h:
+                        continue
+                    if not PRODUCT_URL.search(urlparse(nu).path) or FOREIGN.search(nu):
+                        continue
+                    seen_h.add(nu)
+                    hrefs.append(nu)
                 urls += hrefs[:6]
         for u in urls[:MAX_REQ]:
             if s.n >= MAX_REQ:
@@ -429,6 +527,33 @@ def crawl(rec, state=None, sleep_fn=time.sleep, now_fn=iso):
     return res
 
 
+def crawl_safe(rec, state=None, sleep_fn=time.sleep, now_fn=iso, crawl_fn=crawl):
+    """Run one store. Unexpected exceptions become an error record so the batch continues."""
+    try:
+        return crawl_fn(rec, state=state, sleep_fn=sleep_fn, now_fn=now_fn)
+    except Exception as e:
+        domain = (rec.get("d") or rec.get("domain")) if isinstance(rec, dict) else None
+        try:
+            checked = now_fn()
+        except Exception:
+            checked = iso()
+        return {"domain": domain, "offers": [], "why": f"error-{type(e).__name__}", "checked_at": checked, "log": []}
+
+
+def run_batch(recs, out_path, state_path=None, max_workers=16, crawl_fn=crawl):
+    """Crawl recs concurrently. Collected validator state is always saved, including on error."""
+    state = load_state(state_path) if state_path else None
+    try:
+        with cf.ThreadPoolExecutor(max_workers) as ex, open(out_path, "w") as f:
+            for r in ex.map(lambda rec: crawl_safe(rec, state=state, crawl_fn=crawl_fn), recs):
+                f.write(json.dumps(r) + "\n")
+                f.flush()
+                print(r["domain"], len(r["offers"]), r["why"], flush=True)
+    finally:
+        if state_path and state is not None:
+            save_state(state_path, state)
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     state_path = None
@@ -442,11 +567,4 @@ if __name__ == "__main__":
         recs = [r for r in recs if r["d"] in set(open(args[2][1:]).read().split())]
     elif len(args) > 2:
         recs = [r for r in recs if r["d"] in set(args[2].split(","))]
-    state = load_state(state_path) if state_path else None
-    with cf.ThreadPoolExecutor(16) as ex, open(args[1], "w") as f:
-        for r in ex.map(lambda rec: crawl(rec, state=state), recs):
-            f.write(json.dumps(r) + "\n")
-            f.flush()
-            print(r["domain"], len(r["offers"]), r["why"], flush=True)
-    if state_path and state is not None:
-        save_state(state_path, state)
+    run_batch(recs, args[1], state_path=state_path)

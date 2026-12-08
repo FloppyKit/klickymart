@@ -246,5 +246,170 @@ class EnrichNamesTests(unittest.TestCase):
         self.assertEqual(filled["name_src"], "title")
 
 
+class OffersUrlAndBatchTests(unittest.TestCase):
+    def test_normalize_sitemap_and_reject_cross_domain_and_bad_schemes(self):
+        base, domain = "https://shop.example", "shop.example"
+        self.assertEqual(offers._normalize_site_url("//sitemap.xml", base, domain, allow_xml=True), "https://shop.example/sitemap.xml")
+        self.assertEqual(offers._normalize_site_url("//sitemap_index.xml.gz", base, domain, allow_xml=True), "https://shop.example/sitemap_index.xml.gz")
+        self.assertEqual(offers._normalize_site_url("/sitemap.xml", base, domain, allow_xml=True), "https://shop.example/sitemap.xml")
+        self.assertEqual(
+            offers._normalize_site_url("//www.shop.example/sitemap.xml", base, domain, allow_xml=True),
+            "https://www.shop.example/sitemap.xml",
+        )
+        self.assertIsNone(offers._normalize_site_url("https://evil.example/sitemap.xml", base, domain, allow_xml=True))
+        self.assertIsNone(offers._normalize_site_url("//evil-shop.example/sitemap.xml", base, domain, allow_xml=True))
+        self.assertIsNone(offers._normalize_site_url("javascript:alert(1)", base, domain, allow_xml=True))
+        self.assertIsNone(offers._normalize_site_url("mailto:hi@shop.example", base, domain, allow_xml=False))
+        self.assertIsNone(offers._normalize_site_url("data:text/html,hi", base, domain, allow_xml=False))
+        self.assertIsNone(offers._normalize_site_url("ftp://shop.example/sitemap.xml", base, domain, allow_xml=True))
+        self.assertIsNone(offers._normalize_site_url("//site\nmap.xml", base, domain, allow_xml=True))
+        self.assertIsNone(offers._normalize_site_url("", base, domain, allow_xml=True))
+        self.assertIsNone(offers._normalize_site_url("https://shop.example/cdn/shop/t/theme.css", base, domain, allow_xml=False))
+        self.assertFalse(offers._same_domain("evil-shop.example", "shop.example"))
+        self.assertFalse(offers._same_domain("shop.example.evil.com", "shop.example"))
+        self.assertTrue(offers._same_domain("WWW.Shop.Example", "shop.example"))
+        self.assertTrue(offers._same_domain("cdn.shop.example", "www.shop.example"))
+
+    def test_get_conditional_invalid_url_does_not_raise_or_spend_budget(self):
+        sleeps = []
+        site = offers.Site("shop.example", "https://shop.example", sleep_fn=sleeps.append)
+        with mock.patch("urllib.request.urlopen") as mopen:
+            for bad in ("//sitemap.xml", "http://[", "javascript:alert(1)", "ftp://shop.example/x", "", "https://"):
+                st, body, hdrs = site.get_conditional(bad)
+                self.assertIsNone(st)
+                self.assertEqual(body, "")
+                self.assertEqual(hdrs, {})
+            self.assertEqual(site.n, 0)
+            self.assertEqual(sleeps, [])
+            mopen.assert_not_called()
+            self.assertTrue(site.log and all(code == "invalid-url" for _, code in site.log))
+
+    def test_crawl_normalizes_sitemaps_and_skips_cross_domain_locs(self):
+        fetched = []
+
+        def fake_urlopen(req, timeout=25):
+            fetched.append(req.full_url)
+            url = req.full_url
+            if url.endswith("/robots.txt"):
+                return _FakeResponse(200, "\n".join([
+                    "User-agent: *",
+                    "Allow: /",
+                    "Sitemap: //sitemap_index.xml.gz",
+                    "Sitemap: /sitemap.xml",
+                    "Sitemap: //www.shop.example/sitemap.xml",
+                    "Sitemap: https://evil.example/sitemap.xml",
+                    "Sitemap: //evil-shop.example/sitemap.xml",
+                ]))
+            if "/products.json" in url:
+                return _FakeResponse(404, "no")
+            if url == "https://shop.example/sitemap_index.xml.gz":
+                return _FakeResponse(200, "<sitemapindex><loc>//sitemap_products.xml</loc><loc>https://evil.example/products.xml</loc></sitemapindex>")
+            if url == "https://shop.example/sitemap_products.xml":
+                return _FakeResponse(200, "<urlset><loc>//www.shop.example/products/mug</loc><loc>https://evil-shop.example/products/spoof</loc><loc>https://shop.example/cdn/shop/files/a.png</loc></urlset>")
+            if url == "https://www.shop.example/products/mug":
+                return _FakeResponse(200, "<html><title>Mug</title></html>")
+            raise _http_error(url, 404)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = offers.crawl({"d": "shop.example", "base": "https://shop.example"}, sleep_fn=lambda *_: None, now_fn=lambda: "2026-12-06T00:00:00Z")
+        self.assertIn("https://shop.example/sitemap_index.xml.gz", fetched)
+        self.assertIn("https://shop.example/sitemap_products.xml", fetched)
+        self.assertIn("https://www.shop.example/products/mug", fetched)
+        self.assertNotIn("https://evil.example/sitemap.xml", fetched)
+        self.assertNotIn("https://evil.example/products.xml", fetched)
+        self.assertFalse(any("evil-shop.example" in u for u in fetched))
+        self.assertFalse(any(u.endswith(".png") or "/cdn/shop/" in u for u in fetched))
+        self.assertEqual(res["why"], "no-structured-offers")
+
+    def test_invalid_sitemap_lines_fall_back_without_raising(self):
+        fetched = []
+
+        def fake_urlopen(req, timeout=25):
+            fetched.append(req.full_url)
+            if req.full_url.endswith("/robots.txt"):
+                return _FakeResponse(200, "User-agent: *\nAllow: /\nSitemap: https://evil.example/sitemap.xml\nSitemap: //evil-shop.example/sitemap.xml\n")
+            if "/products.json" in req.full_url or req.full_url.endswith("/sitemap.xml"):
+                return _FakeResponse(404, "")
+            raise _http_error(req.full_url, 404)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = offers.crawl({"d": "shop.example", "base": "https://shop.example"}, sleep_fn=lambda *_: None, now_fn=lambda: "2026-12-06T00:00:00Z")
+        self.assertIn("https://shop.example/sitemap.xml", fetched)
+        self.assertFalse(any("evil.example" in u or "evil-shop.example" in u for u in fetched))
+        self.assertEqual(res["why"], "no-structured-offers")
+
+    def test_homepage_picker_skips_link_tags_assets_and_suffix_hosts(self):
+        fetched = []
+        html_page = """<html><head>
+<link rel="stylesheet" href="/cdn/shop/t/1/assets/theme.css">
+<link rel="icon" href="/cdn/shop/files/icon.png">
+<link rel="preload" href="/fonts/a.woff2" as="font">
+<link href="/products/from-link-tag">
+</head><body>
+<a href="/products/real-mug">Mug</a>
+<a href="https://evil-shop.example/products/spoof">Spoof</a>
+<a href="https://notshop.example/products/suffix">Suffix</a>
+<a href="/products/photo.png">png</a>
+<a href="/products/theme.css">css</a>
+<a href="/cdn/shop/products/x">cdn</a>
+<a href="/fonts/a.woff2">font</a>
+<a HREF='/products/good-item'>Good</a>
+<a href="javascript:alert(1)">js</a>
+</body></html>"""
+
+        def fake_urlopen(req, timeout=25):
+            fetched.append(req.full_url)
+            url = req.full_url
+            if url.endswith("/robots.txt"):
+                return _FakeResponse(200, "User-agent: *\nAllow: /\n")
+            if "/products.json" in url or url.endswith("/sitemap.xml"):
+                return _FakeResponse(404, "")
+            if url.endswith("/") and "/products/" not in url:
+                return _FakeResponse(200, html_page)
+            if url in ("https://shop.example/products/real-mug", "https://shop.example/products/good-item"):
+                return _FakeResponse(200, "<html></html>")
+            raise _http_error(url, 404)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            offers.crawl({"d": "shop.example", "base": "https://shop.example"}, sleep_fn=lambda *_: None, now_fn=lambda: "2026-12-06T00:00:00Z")
+        self.assertIn("https://shop.example/products/real-mug", fetched)
+        self.assertIn("https://shop.example/products/good-item", fetched)
+        banned = ("from-link-tag", "evil-shop.example", "notshop.example", "photo.png", "theme.css", ".woff2", "/cdn/shop/", "javascript:")
+        self.assertFalse(any(any(b in u for b in banned) for u in fetched), fetched)
+
+    def test_run_batch_isolates_store_exception_and_finally_saves_state(self):
+        def crawl_fn(rec, state=None, sleep_fn=offers.time.sleep, now_fn=offers.iso):
+            state[rec["d"]] = {"etag": rec["d"]}
+            if rec["d"] == "bad.example":
+                raise RuntimeError("boom")
+            return {"domain": rec["d"], "offers": [], "why": None}
+
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "out.ndjson")
+            state_path = os.path.join(td, "offers-state.json")
+            offers.run_batch(
+                [{"d": "ok.example"}, {"d": "bad.example"}, {"d": "ok2.example"}],
+                out,
+                state_path=state_path,
+                max_workers=1,
+                crawl_fn=crawl_fn,
+            )
+            rows = [json.loads(l) for l in open(out)]
+            self.assertEqual([r["domain"] for r in rows], ["ok.example", "bad.example", "ok2.example"])
+            self.assertEqual(rows[1]["why"], "error-RuntimeError")
+            self.assertEqual(rows[1]["offers"], [])
+            saved = json.load(open(state_path))
+            self.assertEqual(set(saved), {"ok.example", "bad.example", "ok2.example"})
+
+            def bad_write(rec, state=None, sleep_fn=offers.time.sleep, now_fn=offers.iso):
+                state["kept"] = {"ok": True}
+                return {"domain": rec["d"], "offers": [{"bad": {1}}], "why": None}
+
+            state_path2 = os.path.join(td, "offers-state-2.json")
+            with self.assertRaises(TypeError):
+                offers.run_batch([{"d": "ok.example"}], os.path.join(td, "out2.ndjson"), state_path=state_path2, max_workers=1, crawl_fn=bad_write)
+            self.assertEqual(json.load(open(state_path2)), {"kept": {"ok": True}})
+
+
 if __name__ == "__main__":
     unittest.main()

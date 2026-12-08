@@ -16,6 +16,7 @@ import glob, ipaddress, json, os, re, socket, threading, time, urllib.parse, url
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 O = lambda *p: os.path.join(HERE, "out", *p)
+DATA_RECORDS = os.path.join(os.path.dirname(HERE), "data", "records.ndjson")
 UA_TOKEN = "FloppyKitMapBot"
 # P1-1: exact non-store API hosts, https only (no prefix/suffix matching). Callers: llm.py (openrouter.ai),
 # pending_sites.py / ucp quote / submit queue (klickymart.com, www. is stripped by host_of), trust.py (rdap.org, whose IANA
@@ -47,33 +48,68 @@ def host_of(url):
     h = (urllib.parse.urlsplit(url).hostname or "").lower()
     return h[4:] if h.startswith("www.") else h
 
+def _norm_domain(domain):
+    """Consistent verdict key: strip, lowercase, drop a single leading www."""
+    d = (domain or "").strip().lower()
+    return d[4:] if d.startswith("www.") else d
+
+def _is_refusal(status, tos):
+    return bool(status in REFUSE_STATUS or tos in REFUSE_TOS)
+
 def _load():
-    """Latest verdict per domain. Later sources override earlier ones; the blocklist always wins."""
+    """Latest verdict per domain. Fail-closed precedence: tracked data/records.ndjson, then the latest local
+    records.v*.jsonl, then tos.jsonl. A non-refusal never downgrades an existing refusal. The blocklist always wins."""
     v = {}
+    # 1. Tracked baseline. Later lines may replace earlier ones, but never downgrade a refusal to a non-refusal.
+    if os.path.exists(DATA_RECORDS):
+        for l in open(DATA_RECORDS):
+            if not l.strip(): continue
+            r = json.loads(l)
+            d = _norm_domain(r.get("d") or r.get("domain"))
+            if not d: continue
+            entry = {"status": r.get("status"), "tos": r.get("tos"), "src": "data/records.ndjson"}
+            cur = v.get(d)
+            if cur and _is_refusal(cur.get("status"), cur.get("tos")) and not _is_refusal(entry["status"], entry["tos"]): continue
+            v[d] = entry
+    # 2. Latest local crawl records. A non-refusal must not clear a tracked (or earlier) refusal.
     recs = sorted(glob.glob(O("records.v*.jsonl")), key=lambda p: int(re.search(r"records\.v(\d+)", p).group(1)))
     for p in recs[-1:]:
         for l in open(p):
-            if l.strip():
-                r = json.loads(l); v[r["d"]] = {"status": r.get("status"), "tos": r.get("tos"), "src": os.path.basename(p)}
+            if not l.strip(): continue
+            r = json.loads(l)
+            d = _norm_domain(r.get("d") or r.get("domain"))
+            if not d: continue
+            entry = {"status": r.get("status"), "tos": r.get("tos"), "src": os.path.basename(p)}
+            cur = v.get(d)
+            if cur and _is_refusal(cur.get("status"), cur.get("tos")) and not _is_refusal(entry["status"], entry["tos"]): continue
+            v[d] = entry
+    # 3. Local ToS overrides. Keep the previous rule, but never downgrade a hard refusal status or
+    # non-unknown REFUSE_TOS (bans-automation, error) to "ok".
     for p in sorted(glob.glob(O("*", "tos.jsonl"))):
         for l in open(p):
             if not l.strip(): continue
-            t = json.loads(l); d = t.get("d") or t.get("domain")
+            t = json.loads(l)
+            d = _norm_domain(t.get("d") or t.get("domain"))
             if not d or not t.get("tos"): continue
             cur = v.setdefault(d, {"status": None, "tos": None, "src": None})
-            if cur.get("tos") in (None, "unknown") or t["tos"] in REFUSE_TOS: cur.update(tos=t["tos"], src=os.path.relpath(p, HERE))
+            new_tos = t["tos"]
+            if cur.get("tos") in (None, "unknown") or new_tos in REFUSE_TOS:
+                if new_tos == "ok" and (cur.get("status") in REFUSE_STATUS or cur.get("tos") in ("bans-automation", "error")): continue
+                cur.update(tos=new_tos, src=os.path.relpath(p, HERE))
+    # 4. Hard blocklist always wins.
     bl = os.path.join(HERE, "gate_blocklist.json")
     if os.path.exists(bl):
         for d, why in json.load(open(bl)).items():
-            v[d] = {"status": "blocked-tos", "tos": "bans-automation", "src": "gate_blocklist.json", "why": why}
+            nd = _norm_domain(d)
+            if not nd: continue
+            v[nd] = {"status": "blocked-tos", "tos": "bans-automation", "src": "gate_blocklist.json", "why": why}
     return v
 
 def verdict(domain):
     global _verdicts
     with _lock:
         if _verdicts is None: _verdicts = _load()
-        d = domain[4:] if domain.startswith("www.") else domain
-        return _verdicts.get(d)
+        return _verdicts.get(_norm_domain(domain))
 
 def reload():
     global _verdicts

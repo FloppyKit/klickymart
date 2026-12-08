@@ -48,13 +48,27 @@ class TestVerdicts(unittest.TestCase):
     def test_every_blocked_or_error_record_is_refused(self):
         import json
         recs = sorted(glob.glob(os.path.join(HERE, "out", "records.v*.jsonl")))
-        if not recs: self.skipTest("no records on disk")
-        n = 0
-        for l in open(max(recs, key=lambda p: int(p.rsplit("v", 1)[1].split(".")[0]))):
-            r = json.loads(l)
-            if r.get("status") in ("blocked-tos", "error", "agents-not-welcome") or r.get("tos") in ("bans-automation", "unknown"):
-                with self.assertRaises(gate.GateRefused, msg=r["d"]): gate.check(f"https://{r['d']}/")
-                n += 1
+        if recs:
+            path = max(recs, key=lambda p: int(p.rsplit("v", 1)[1].split(".")[0]))
+        elif os.path.exists(gate.DATA_RECORDS):
+            path = gate.DATA_RECORDS
+        else:
+            self.skipTest("no records on disk")
+        # Egress DNS runs before the terms verdict. Prove tracked refusals offline (no live lookups).
+        orig_public = gate._egress.public_host
+        gate._egress.public_host = lambda h, resolve=None: True
+        gate.reload()
+        try:
+            n = 0
+            for l in open(path):
+                if not l.strip(): continue
+                r = json.loads(l)
+                if r.get("status") in ("blocked-tos", "error", "agents-not-welcome") or r.get("tos") in ("bans-automation", "unknown"):
+                    with self.assertRaises(gate.GateRefused, msg=r["d"]): gate.check(f"https://{r['d']}/")
+                    n += 1
+        finally:
+            gate._egress.public_host = orig_public
+            gate.reload()
         self.assertGreater(n, 100)
 
     def test_no_verdict_means_discovery_only(self):
