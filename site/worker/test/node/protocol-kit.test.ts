@@ -39,9 +39,18 @@ const SITE_NM = path.resolve(__dirname, "../../../node_modules");
 const VECTORS = JSON.parse(readFileSync(path.join(PROTO_ROOT, "vectors/golden-vectors.json"), "utf8"));
 
 const RFC3339_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))$/;
-const RFC3986_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-const RFC3986_CHARS_RE = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/;
-const BAD_PCT_RE = /%(?![0-9A-Fa-f]{2})/;
+const RFC3986_SCHEME_RE = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/;
+const RFC3986_QF_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
+const RFC3986_USERINFO_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*$/;
+const RFC3986_REGNAME_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/;
+const RFC3986_IPV6_OR_FUTURE_RE = /^\[(?:[0-9A-Fa-f:.]+|v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+)\]$/;
+const RFC3986_PATH_ABEMPTY_RE = /^(?:\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*$/;
+const RFC3986_PATH_NOAUTH_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$/;
+
+function daysInGregorianMonth(year: number, month: number): number {
+  const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+}
 
 function isValidRfc3339DateTime(s: string): boolean {
   const m = RFC3339_RE.exec(s);
@@ -55,28 +64,66 @@ function isValidRfc3339DateTime(s: string): boolean {
   const tzH = m[8] !== undefined ? Number(m[8]) : 0;
   const tzM = m[9] !== undefined ? Number(m[9]) : 0;
   if (month < 1 || month > 12) return false;
-  const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const maxDay = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
-  if (day < 1 || day > maxDay) return false;
+  if (day < 1 || day > daysInGregorianMonth(year, month)) return false;
   if (hour > 23 || minute > 59 || second > 60) return false;
   if (tzH > 23 || tzM > 59) return false;
   if (second === 60) {
     const sign = m[7]!.startsWith("-") ? -1 : 1;
     const offsetMin = m[8] !== undefined ? sign * (tzH * 60 + tzM) : 0;
-    const utcMin = ((hour * 60 + minute - offsetMin) % 1440 + 1440) % 1440;
-    if (utcMin !== 23 * 60 + 59) return false;
+    const utcDt = new Date(Date.UTC(year, month - 1, day, hour, minute) - offsetMin * 60_000);
+    const utcY = utcDt.getUTCFullYear();
+    const utcM = utcDt.getUTCMonth() + 1;
+    const utcD = utcDt.getUTCDate();
+    const utcH = utcDt.getUTCHours();
+    const utcMin = utcDt.getUTCMinutes();
+    if (utcH !== 23 || utcMin !== 59 || utcD !== daysInGregorianMonth(utcY, utcM)) return false;
   }
   return true;
 }
 
 function isValidRfc3986Uri(s: string): boolean {
-  if (!RFC3986_SCHEME_RE.test(s) || !RFC3986_CHARS_RE.test(s) || BAD_PCT_RE.test(s)) return false;
-  try {
-    const u = new URL(s);
-    return Boolean(u.protocol);
-  } catch {
-    return false;
+  let rest = s;
+  const hashIdx = rest.indexOf("#");
+  if (hashIdx !== -1) {
+    const frag = rest.slice(hashIdx + 1);
+    if (!RFC3986_QF_RE.test(frag)) return false;
+    rest = rest.slice(0, hashIdx);
   }
+  const qIdx = rest.indexOf("?");
+  if (qIdx !== -1) {
+    const query = rest.slice(qIdx + 1);
+    if (!RFC3986_QF_RE.test(query)) return false;
+    rest = rest.slice(0, qIdx);
+  }
+  const sm = RFC3986_SCHEME_RE.exec(rest);
+  if (!sm) return false;
+  const hier = sm[2]!;
+  if (hier.startsWith("//")) {
+    const afterSlashes = hier.slice(2);
+    const slashIdx = afterSlashes.indexOf("/");
+    const authority = slashIdx === -1 ? afterSlashes : afterSlashes.slice(0, slashIdx);
+    const pathPart = slashIdx === -1 ? "" : afterSlashes.slice(slashIdx);
+    if (!RFC3986_PATH_ABEMPTY_RE.test(pathPart)) return false;
+    const atIdx = authority.lastIndexOf("@");
+    const hostPort = atIdx === -1 ? authority : authority.slice(atIdx + 1);
+    if (atIdx !== -1 && !RFC3986_USERINFO_RE.test(authority.slice(0, atIdx))) return false;
+    if (hostPort.startsWith("[")) {
+      const closeIdx = hostPort.indexOf("]");
+      if (closeIdx === -1) return false;
+      const ipLit = hostPort.slice(0, closeIdx + 1);
+      const tail = hostPort.slice(closeIdx + 1);
+      if (!RFC3986_IPV6_OR_FUTURE_RE.test(ipLit)) return false;
+      if (tail !== "" && !/^:[0-9]*$/.test(tail)) return false;
+    } else {
+      const colonIdx = hostPort.lastIndexOf(":");
+      const host = colonIdx === -1 ? hostPort : hostPort.slice(0, colonIdx);
+      const port = colonIdx === -1 ? "" : hostPort.slice(colonIdx + 1);
+      if (!RFC3986_REGNAME_RE.test(host)) return false;
+      if (colonIdx !== -1 && !/^[0-9]*$/.test(port)) return false;
+    }
+    return true;
+  }
+  return RFC3986_PATH_NOAUTH_RE.test(hier);
 }
 
 /** Complete Draft 2020-12 JSON Schema validator for all keywords used in packages/protocol/schemas/*.schema.json
@@ -317,12 +364,23 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-02-29T00:00:00Z" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-04-31T12:00:00Z" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-12-07T12:00:00+25:00" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-01-15T23:59:60Z" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-06-30T23:59:60Z" })).toEqual([]);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2024-02-29T23:59:59Z" })).toEqual([]);
+    expect(
+      validateSchema(byKind.get(30423)!, {
+        ...K["30423"].valid_manifest,
+        offers: [{ ...K["30423"].valid_manifest.offers[0], url: "https://roastco.com/p/1?a=b#frag" }],
+      }),
+    ).toEqual([]);
     for (const badUri of [
       "https://roastco.com/bad url",
       "https://roastco.com/p/%ZZ",
       "https://roastco.com/p/%2",
       "https://roastco.com/p/a<b",
+      "https://roastco.com/#a#b",
+      "https://roast[co.com/p/1",
+      "https://roastco.com:abc/p/1",
     ]) {
       expect(
         validateSchema(byKind.get(30423)!, {
