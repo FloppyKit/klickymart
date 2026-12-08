@@ -270,6 +270,23 @@ class OffersUrlAndBatchTests(unittest.TestCase):
         self.assertTrue(offers._same_domain("WWW.Shop.Example", "shop.example"))
         self.assertTrue(offers._same_domain("cdn.shop.example", "www.shop.example"))
 
+    def test_normalize_rejects_userinfo_and_boundary_controls(self):
+        base, domain = "https://shop.example", "shop.example"
+        for bad in (
+            "https://evil.example@shop.example/products/x",
+            "https://user:pass@shop.example/products/x",
+            "\nhttps://shop.example/products/x",
+            "https://shop.example/products/x\t",
+            "https://shop.example/pro\r\nducts/x",
+            "https://shop.example/products/x\r\n",
+        ):
+            self.assertIsNone(offers._normalize_site_url(bad, base, domain, allow_xml=False), bad)
+            self.assertIsNone(offers._normalize_site_url(bad, base, domain, allow_xml=True), bad)
+        self.assertEqual(
+            offers._normalize_site_url("  https://shop.example/products/x  ", base, domain),
+            "https://shop.example/products/x",
+        )
+
     def test_get_conditional_invalid_url_does_not_raise_or_spend_budget(self):
         sleeps = []
         site = offers.Site("shop.example", "https://shop.example", sleep_fn=sleeps.append)
@@ -283,6 +300,28 @@ class OffersUrlAndBatchTests(unittest.TestCase):
             self.assertEqual(sleeps, [])
             mopen.assert_not_called()
             self.assertTrue(site.log and all(code == "invalid-url" for _, code in site.log))
+
+    def test_get_conditional_rejects_userinfo_and_controls_without_spending_budget(self):
+        sleeps = []
+        site = offers.Site("shop.example", "https://shop.example", sleep_fn=sleeps.append)
+        bad_urls = (
+            "https://evil.example@shop.example/products/x",
+            "https://user:pass@shop.example/products/x",
+            "\nhttps://shop.example/products/x",
+            "https://shop.example/products/x\t",
+            "https://shop.example/pro\r\nducts/x",
+            "https://shop.example/products/x\r\n",
+        )
+        with mock.patch("urllib.request.urlopen") as mopen:
+            for bad in bad_urls:
+                st, body, hdrs = site.get_conditional(bad)
+                self.assertIsNone(st, bad)
+                self.assertEqual(body, "")
+                self.assertEqual(hdrs, {})
+            self.assertEqual(site.n, 0)
+            self.assertEqual(sleeps, [])
+            mopen.assert_not_called()
+            self.assertEqual([code for _, code in site.log], ["invalid-url"] * len(bad_urls))
 
     def test_crawl_normalizes_sitemaps_and_skips_cross_domain_locs(self):
         fetched = []

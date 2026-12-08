@@ -155,13 +155,17 @@ class Site:
     def get_conditional(s, url, state_entry=None, n=4_000_000):
         """Fetch URL respecting robots.txt, MAX_REQ, >=2s pace, honest UA, and optional HTTP validators.
         Returns (status, body_text, response_headers_dict)."""
+        logged = url
         try:
+            if not isinstance(url, str) or _has_control_chars(url):
+                raise ValueError("invalid-url")
+            url = url.strip(" ")
             parsed = urlparse(url)
-            invalid = parsed.scheme not in ("http", "https") or not parsed.hostname
+            invalid = parsed.scheme not in ("http", "https") or not parsed.hostname or _has_userinfo(parsed)
         except Exception:
             invalid = True
         if invalid:
-            s.log.append((url, "invalid-url"))
+            s.log.append((logged, "invalid-url"))
             return None, "", {}
         if s.n >= MAX_REQ:
             return None, "", {}
@@ -345,16 +349,28 @@ def _is_static_asset(url):
     return any(path.endswith(ext) for ext in _STATIC_ASSET_EXTS)
 
 
+def _has_control_chars(text):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def _has_userinfo(parsed):
+    return parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or "")
+
+
 def _normalize_site_url(raw_url, base, domain, *, allow_xml=False):
     """Resolve a same-site http(s) URL, or None if it must not be fetched.
 
     allow_xml=True rewrites broken single-segment sitemap typos like //sitemap.xml
     to a site-relative path before urljoin (Request would otherwise raise ValueError).
+    Control characters are rejected before space trimming. Credential/userinfo URLs are never fetched.
     """
     if raw_url is None:
         return None
-    raw = str(raw_url).strip()
-    if not raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+    raw = str(raw_url)
+    if _has_control_chars(raw):
+        return None
+    raw = raw.strip(" ")
+    if not raw:
         return None
     if allow_xml and raw.startswith("//"):
         rest = raw[2:]
@@ -366,12 +382,14 @@ def _normalize_site_url(raw_url, base, domain, *, allow_xml=False):
         return None
     if parsed_raw.scheme and parsed_raw.scheme.lower() not in ("http", "https"):
         return None
+    if _has_userinfo(parsed_raw):
+        return None
     try:
         resolved = urljoin((base or "") + "/", raw)
         parsed = urlparse(resolved)
     except Exception:
         return None
-    if parsed.scheme not in ("http", "https") or not _same_domain(parsed.hostname, domain):
+    if parsed.scheme not in ("http", "https") or not _same_domain(parsed.hostname, domain) or _has_userinfo(parsed):
         return None
     if not allow_xml and _is_static_asset(resolved):
         return None
