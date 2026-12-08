@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { isIPv6 } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -43,7 +44,7 @@ const RFC3986_SCHEME_RE = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/;
 const RFC3986_QF_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
 const RFC3986_USERINFO_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*$/;
 const RFC3986_REGNAME_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/;
-const RFC3986_IPV6_OR_FUTURE_RE = /^\[(?:[0-9A-Fa-f:.]+|v[0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+)\]$/;
+const RFC3986_IPVFUTURE_RE = /^[vV][0-9A-Fa-f]+\.[A-Za-z0-9\-._~!$&'()*+,;=:]+$/;
 const RFC3986_PATH_ABEMPTY_RE = /^(?:\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*$/;
 const RFC3986_PATH_NOAUTH_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$/;
 
@@ -53,6 +54,7 @@ function daysInGregorianMonth(year: number, month: number): number {
 }
 
 function isValidRfc3339DateTime(s: string): boolean {
+  if (/[\r\n]/.test(s)) return false;
   const m = RFC3339_RE.exec(s);
   if (!m) return false;
   const year = Number(m[1]);
@@ -82,6 +84,7 @@ function isValidRfc3339DateTime(s: string): boolean {
 }
 
 function isValidRfc3986Uri(s: string): boolean {
+  if (/[\r\n]/.test(s)) return false;
   let rest = s;
   const hashIdx = rest.indexOf("#");
   if (hashIdx !== -1) {
@@ -110,9 +113,10 @@ function isValidRfc3986Uri(s: string): boolean {
     if (hostPort.startsWith("[")) {
       const closeIdx = hostPort.indexOf("]");
       if (closeIdx === -1) return false;
-      const ipLit = hostPort.slice(0, closeIdx + 1);
+      const inner = hostPort.slice(1, closeIdx);
       const tail = hostPort.slice(closeIdx + 1);
-      if (!RFC3986_IPV6_OR_FUTURE_RE.test(ipLit)) return false;
+      const validIpLit = RFC3986_IPVFUTURE_RE.test(inner) || (!inner.includes("%") && isIPv6(inner));
+      if (!validIpLit) return false;
       if (tail !== "" && !/^:[0-9]*$/.test(tail)) return false;
     } else {
       const colonIdx = hostPort.lastIndexOf(":");
@@ -365,7 +369,14 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-04-31T12:00:00Z" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-12-07T12:00:00+25:00" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-01-15T23:59:60Z" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-12-07T12:00:00Z\n" }).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2026-06-30T23:59:60Z" })).toEqual([]);
+    expect(
+      validateSchema(byKind.get(30423)!, {
+        ...K["30423"].valid_manifest,
+        offers: [{ ...K["30423"].valid_manifest.offers[0], url: "https://[2001:db8::1]/p/1" }],
+      }),
+    ).toEqual([]);
     expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "2024-02-29T23:59:59Z" })).toEqual([]);
     expect(
       validateSchema(byKind.get(30423)!, {
@@ -381,6 +392,9 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
       "https://roastco.com/#a#b",
       "https://roast[co.com/p/1",
       "https://roastco.com:abc/p/1",
+      "https://roastco.com/p/1\n",
+      "https://[:::]/p/1",
+      "https://[1:2:3:4:5:6:7:8:9]/p/1",
     ]) {
       expect(
         validateSchema(byKind.get(30423)!, {
