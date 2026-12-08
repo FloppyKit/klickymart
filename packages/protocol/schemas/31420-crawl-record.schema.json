@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/31420-crawl-record.schema.json",
   "title": "KlickyMart Store Crawl Record (Kind 31420)",
-  "description": "Addressable store crawl record with NIP-32 namespace L=klickymart (legacy nip-xx accepted on read during migration) and matching status:* label.",
+  "description": "Addressable store crawl record with exact single d/L/status:* tags, JSON contentSchema, and status:* tag <-> content.status agreement. Cryptographic BIP-340 signature and d <-> content.d checks are enforced by @klickymart/protocol/verify.",
   "type": "object",
   "required": [
     "id",
@@ -43,18 +43,16 @@
         {
           "contains": {
             "type": "array",
-            "minItems": 2,
+            "minItems": 1,
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^d$"
-              },
-              {
-                "type": "string",
-                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+                "const": "d"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         },
         {
           "contains": {
@@ -63,14 +61,48 @@
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^L$"
+                "const": "d"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 1,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "L"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "L"
               },
               {
                 "type": "string",
                 "pattern": "^(klickymart|nip-xx)$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         },
         {
           "contains": {
@@ -90,17 +122,234 @@
                 "pattern": "^(klickymart|nip-xx)$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         }
       ]
     },
     "content": {
       "type": "string",
-      "pattern": "^\\s*\\{[\\s\\S]*\\}\\s*$"
+      "contentMediaType": "application/json",
+      "contentSchema": {
+        "type": "object",
+        "required": [
+          "d",
+          "status",
+          "v",
+          "ts"
+        ],
+        "properties": {
+          "d": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "crawled",
+              "blocked-tos",
+              "agents-not-welcome",
+              "error"
+            ]
+          },
+          "v": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "ts": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
     },
     "sig": {
       "type": "string",
       "pattern": "^[0-9a-f]{128}$"
     }
-  }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "tags": {
+          "allOf": [
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 3,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "pattern": "^l$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^status:crawled$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(klickymart|nip-xx)$"
+                  }
+                ]
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "content": {
+          "type": "string",
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "crawled"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "tags": {
+          "allOf": [
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 3,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "pattern": "^l$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^status:blocked-tos$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(klickymart|nip-xx)$"
+                  }
+                ]
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "content": {
+          "type": "string",
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "blocked-tos"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "tags": {
+          "allOf": [
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 3,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "pattern": "^l$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^status:agents-not-welcome$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(klickymart|nip-xx)$"
+                  }
+                ]
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "content": {
+          "type": "string",
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "agents-not-welcome"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "tags": {
+          "allOf": [
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 3,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "pattern": "^l$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^status:error$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(klickymart|nip-xx)$"
+                  }
+                ]
+              },
+              "minContains": 1,
+              "maxContains": 1
+            }
+          ]
+        },
+        "content": {
+          "type": "string",
+          "contentMediaType": "application/json",
+          "contentSchema": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "error"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

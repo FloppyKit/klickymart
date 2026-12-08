@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/30422-endpoint-binding.schema.json",
   "title": "KlickyMart Store Endpoint Binding (Kind 30422)",
-  "description": "Provisional M2 addressable store endpoint binding with JSON content.",
+  "description": "Provisional M2 addressable store endpoint binding with exact single d tag and JSON object contentSchema.",
   "type": "object",
   "required": [
     "id",
@@ -43,24 +43,43 @@
         {
           "contains": {
             "type": "array",
+            "minItems": 1,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "d"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
             "minItems": 2,
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^d$"
+                "const": "d"
               },
               {
                 "type": "string",
                 "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         }
       ]
     },
     "content": {
       "type": "string",
-      "pattern": "^\\s*\\{[\\s\\S]*\\}\\s*$"
+      "contentMediaType": "application/json",
+      "contentSchema": {
+        "type": "object"
+      }
     },
     "sig": {
       "type": "string",

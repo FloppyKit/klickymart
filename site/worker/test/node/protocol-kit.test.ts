@@ -1,8 +1,11 @@
 /** GO-KM-PHASE1-PROTOCOL-KIT: zero-Cloudflare Node tests for packages/protocol
- *  (Draft 2020-12 JSON Schema validation, compiled dist ESM, golden vectors, RFC 8785, Sybil defense, O(1) filters). */
+ *  (full Draft 2020-12 JSON Schema validation with format/minContains/maxContains/contentSchema/oneOf,
+ *   standalone plain Node ESM consumer testing root + /verify + /canonical exports,
+ *   golden vectors, RFC 8785, Sybil defense, and O(1) REQ filters). */
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   KLICKYMART_NOSTR_KINDS,
@@ -32,9 +35,13 @@ import {
 } from "../../../../packages/protocol/src/index";
 
 const PROTO_ROOT = path.resolve(__dirname, "../../../../packages/protocol");
+const SITE_NM = path.resolve(__dirname, "../../../node_modules");
 const VECTORS = JSON.parse(readFileSync(path.join(PROTO_ROOT, "vectors/golden-vectors.json"), "utf8"));
 
-/** Minimal Draft 2020-12 JSON Schema validator covering all keywords used in packages/protocol/schemas/*.schema.json. */
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** Complete Draft 2020-12 JSON Schema validator for all keywords used in packages/protocol/schemas/*.schema.json
+ *  including format (date-time, uri), minContains/maxContains, contentMediaType/contentSchema, and oneOf. */
 function validateSchema(schema: Record<string, any>, data: any, loc = "$"): string[] {
   const errs: string[] = [];
   if (schema.type !== undefined) {
@@ -68,6 +75,30 @@ function validateSchema(schema: Record<string, any>, data: any, loc = "$"): stri
     if (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(data)) {
       errs.push(`${loc}: string does not match /${schema.pattern}/`);
     }
+    if (schema.format === "date-time") {
+      if (!RFC3339_RE.test(data) || Number.isNaN(Date.parse(data))) {
+        errs.push(`${loc}: invalid RFC 3339 date-time format`);
+      }
+    } else if (schema.format === "uri") {
+      try {
+        const u = new URL(data);
+        if (!u.protocol || /\s/.test(data)) errs.push(`${loc}: invalid uri format`);
+      } catch {
+        errs.push(`${loc}: invalid uri format`);
+      }
+    }
+    if (schema.contentMediaType === "application/json") {
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(data);
+      } catch {
+        errs.push(`${loc}: content is not valid application/json`);
+        decoded = undefined;
+      }
+      if (decoded !== undefined && schema.contentSchema && typeof schema.contentSchema === "object") {
+        errs.push(...validateSchema(schema.contentSchema, decoded, `${loc}<json>`));
+      }
+    }
   }
   if (typeof data === "number") {
     if (typeof schema.minimum === "number" && data < schema.minimum) {
@@ -96,8 +127,15 @@ function validateSchema(schema: Record<string, any>, data: any, loc = "$"): stri
       }
     }
     if (schema.contains && typeof schema.contains === "object") {
-      const hit = data.some((item) => validateSchema(schema.contains, item, `${loc}[*]`).length === 0);
-      if (!hit) errs.push(`${loc}: no array item satisfied contains`);
+      let matchCount = 0;
+      for (const item of data) {
+        if (validateSchema(schema.contains, item, `${loc}[*]`).length === 0) matchCount++;
+      }
+      const minC = typeof schema.minContains === "number" ? schema.minContains : 1;
+      if (matchCount < minC) errs.push(`${loc}: contains matched ${matchCount} < minContains ${minC}`);
+      if (typeof schema.maxContains === "number" && matchCount > schema.maxContains) {
+        errs.push(`${loc}: contains matched ${matchCount} > maxContains ${schema.maxContains}`);
+      }
     }
   }
   if (typeof data === "object" && data !== null && !Array.isArray(data)) {
@@ -124,6 +162,10 @@ function validateSchema(schema: Record<string, any>, data: any, loc = "$"): stri
     const ok = schema.anyOf.some((sub: any) => validateSchema(sub, data, loc).length === 0);
     if (!ok) errs.push(`${loc}: failed anyOf`);
   }
+  if (Array.isArray(schema.oneOf)) {
+    const matches = schema.oneOf.filter((sub: any) => validateSchema(sub, data, loc).length === 0).length;
+    if (matches !== 1) errs.push(`${loc}: expected exactly 1 oneOf match, got ${matches}`);
+  }
   return errs;
 }
 
@@ -140,29 +182,47 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(pkg.exports["."].default).toBe("./dist/index.js");
   });
 
-  it("loads compiled packages/protocol/dist/*.js directly in plain Node ESM without a bundler", () => {
-    const out = execFileSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        [
-          `import * as k from ${JSON.stringify(path.join(PROTO_ROOT, "dist/kinds.js"))};`,
-          `import * as cj from ${JSON.stringify(path.join(PROTO_ROOT, "dist/canonical-json.js"))};`,
-          `import * as f from ${JSON.stringify(path.join(PROTO_ROOT, "dist/filters.js"))};`,
-          `if (k.NIP_CRAWL_NAMESPACE !== "klickymart") throw new Error("bad ns");`,
-          `if (k.NOSTR_KIND_MERCHANT_OFFERS !== 30423) throw new Error("bad kind");`,
-          `if (cj.canonicalJson({b:1,a:2}) !== '{"a":2,"b":1}') throw new Error("bad jcs");`,
-          `if (f.buildMerchantOffersFilter({domain:"roastco.com"})["#d"][0] !== "klickymart-offers:roastco.com") throw new Error("bad filter");`,
-          `console.log("STANDALONE_DIST_OK");`,
-        ].join(" "),
-      ],
-      { encoding: "utf8" },
-    );
-    expect(out.trim()).toBe("STANDALONE_DIST_OK");
+  it("loads published root (.), /verify, /canonical, /kinds, and /filters exports in plain Node ESM without a bundler", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "km-proto-esm-"));
+    try {
+      const installedPkg = path.join(tmpDir, "node_modules/@klickymart/protocol");
+      mkdirSync(installedPkg, { recursive: true });
+      copyFileSync(path.join(PROTO_ROOT, "package.json"), path.join(installedPkg, "package.json"));
+      cpSync(path.join(PROTO_ROOT, "dist"), path.join(installedPkg, "dist"), { recursive: true });
+      symlinkSync(path.join(SITE_NM, "@noble"), path.join(tmpDir, "node_modules/@noble"));
+      const vectorsPath = path.join(PROTO_ROOT, "vectors/golden-vectors.json");
+      const script = [
+        `import { readFileSync } from "node:fs";`,
+        `import * as rootPkg from "@klickymart/protocol";`,
+        `import { parseCrawlRecordEvent, verifyMerchantOffersManifest, deriveTaskState, parseTaskNeedEvent, parseTaskFulfillmentEvent, parseTaskAcceptanceEvent } from "@klickymart/protocol/verify";`,
+        `import { canonicalOffersPayloadHash } from "@klickymart/protocol/canonical";`,
+        `import { NIP_CRAWL_NAMESPACE, NOSTR_KIND_MERCHANT_OFFERS } from "@klickymart/protocol/kinds";`,
+        `import { buildMerchantOffersFilter } from "@klickymart/protocol/filters";`,
+        `const V = JSON.parse(readFileSync(${JSON.stringify(vectorsPath)}, "utf8"));`,
+        `if (NIP_CRAWL_NAMESPACE !== "klickymart" || NOSTR_KIND_MERCHANT_OFFERS !== 30423) throw new Error("bad constants");`,
+        `if (typeof rootPkg.verifyNostrEvent !== "function") throw new Error("root missing verifyNostrEvent");`,
+        `if (canonicalOffersPayloadHash(V.rfc8785_parity.payload) !== V.rfc8785_parity.expected_sha256) throw new Error("bad hash");`,
+        `if (!parseCrawlRecordEvent(V.kinds["31420"].valid, { acceptLegacyNamespace: false }).ok) throw new Error("31420 failed");`,
+        `const mRes = verifyMerchantOffersManifest(JSON.stringify(V.kinds["30423"].valid_manifest), "roastco.com", new Set([V.pubkeys.merchant_pubkey]), V.meta.fixed_now_ms);`,
+        `if (!mRes.ok) throw new Error("30423 failed");`,
+        `const n = parseTaskNeedEvent(V.stall_task_sybil.need);`,
+        `const f = parseTaskFulfillmentEvent(V.stall_task_sybil.worker_fulfillment);`,
+        `const a = parseTaskAcceptanceEvent(V.stall_task_sybil.owner_acceptance);`,
+        `if (!n.ok || !f.ok || !a.ok || deriveTaskState(n.value, [f.value], [a.value]).state !== "completed") throw new Error("task state failed");`,
+        `if (buildMerchantOffersFilter({ domain: "roastco.com" })["#d"][0] !== "klickymart-offers:roastco.com") throw new Error("bad filter");`,
+        `console.log("STANDALONE_EXPORTS_OK");`,
+      ].join("\n");
+      const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+        cwd: tmpDir,
+        encoding: "utf8",
+      });
+      expect(out.trim()).toBe("STANDALONE_EXPORTS_OK");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
-  it("validates every valid golden vector against its Draft 2020-12 JSON Schema and rejects schema-invalid vectors", () => {
+  it("validates EVERY valid golden vector against strict Draft 2020-12 schemas and rejects malformed/duplicate/mismatched inputs", () => {
     const schemaFiles = readdirSync(path.join(PROTO_ROOT, "schemas")).filter((f) => f.endsWith(".schema.json"));
     expect(schemaFiles.length).toBe(10);
     const byKind = new Map<number, Record<string, any>>();
@@ -178,9 +238,12 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     }
 
     const K = VECTORS.kinds;
+    const S = VECTORS.stall_task_sybil;
+    // Validate EVERY valid event across all 10 kinds AND all 25 events in stall_task_sybil
     expect(validateSchema(byKind.get(31420)!, K["31420"].valid)).toEqual([]);
     expect(validateSchema(byKind.get(31420)!, K["31420"].legacy_nip_xx)).toEqual([]);
     expect(validateSchema(byKind.get(30420)!, K["30420"].valid)).toEqual([]);
+    expect(validateSchema(byKind.get(30420)!, K["30420"].malformed_3field_worker)).toEqual([]);
     expect(validateSchema(byKind.get(30421)!, K["30421"].valid)).toEqual([]);
     expect(validateSchema(byKind.get(30422)!, K["30422"].valid)).toEqual([]);
     expect(validateSchema(byKind.get(30423)!, K["30423"].valid_manifest)).toEqual([]);
@@ -189,8 +252,16 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(422)!, K["422"].valid)).toEqual([]);
     expect(validateSchema(byKind.get(1420)!, K["1420"].valid)).toEqual([]);
     expect(validateSchema(byKind.get(1423)!, K["1423"].valid)).toEqual([]);
+    expect(validateSchema(byKind.get(30420)!, S.stall)).toEqual([]);
+    expect(validateSchema(byKind.get(420)!, S.need)).toEqual([]);
+    expect(validateSchema(byKind.get(421)!, S.worker_fulfillment)).toEqual([]);
+    expect(validateSchema(byKind.get(422)!, S.owner_acceptance)).toEqual([]);
+    expect(validateSchema(byKind.get(422)!, S.owner_acceptance_unmatched_fulfillment)).toEqual([]);
+    for (const sf of S.sybil_fulfillments) expect(validateSchema(byKind.get(421)!, sf)).toEqual([]);
+    for (const sa of S.sybil_acceptances) expect(validateSchema(byKind.get(422)!, sa)).toEqual([]);
 
-    // Schema-invalid vectors MUST fail JSON Schema validation directly
+    // Schema-invalid golden vectors MUST fail JSON Schema validation directly
+    expect(validateSchema(byKind.get(31420)!, K["31420"].invalid_status_mismatch).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30420)!, K["30420"].invalid).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30422)!, K["30422"].invalid).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30423)!, K["30423"].invalid_wrong_kind_30421).length).toBeGreaterThan(0);
@@ -198,6 +269,19 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(422)!, K["422"].invalid_unmarked_e).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(1420)!, K["1420"].invalid).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(1423)!, K["1423"].invalid).length).toBeGreaterThan(0);
+
+    // Explicit adversarial schema probes: {not-json}, duplicate required tags, bad date-time, bad uri
+    expect(validateSchema(byKind.get(30422)!, { ...K["30422"].valid, content: "{not-json}" }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30420)!, { ...K["30420"].valid, content: '{"name":"Missing offer"}' }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30420)!, { ...K["30420"].valid, tags: [...K["30420"].valid.tags, ["d", "dup-slug"]] }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(31420)!, { ...K["31420"].valid, tags: [...K["31420"].valid.tags, ["d", "dup.com"]] }).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30423)!, { ...K["30423"].valid_manifest, updated_at: "not-a-timestamp" }).length).toBeGreaterThan(0);
+    expect(
+      validateSchema(byKind.get(30423)!, {
+        ...K["30423"].valid_manifest,
+        offers: [{ ...K["30423"].valid_manifest.offers[0], url: "https://roastco.com/bad url" }],
+      }).length,
+    ).toBeGreaterThan(0);
   });
 
   it("locks namespace to klickymart, separates 30421 from 30423, and aligns d-tag prefix", () => {
@@ -260,7 +344,7 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     }
     expect(verifyMerchantOffersManifest(JSON.stringify(K["30423"].invalid_wrong_kind_30421), "roastco.com", activeMerchant, nowMs).ok).toBe(false);
 
-    // 420 / 421 / 422 / 1420 / 1423
+    // 420 / 421 / 422 / 1420 / 1423 (including runtime cross-field rejection of duplicate 422 e-tag IDs)
     expect(parseTaskNeedEvent(K["420"].valid).ok).toBe(true);
     expect(parseTaskNeedEvent(K["420"].invalid).ok).toBe(false);
     expect(parseTaskFulfillmentEvent(K["421"].valid).ok).toBe(true);
@@ -336,7 +420,6 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     }
     expect(crawlF["#L"]).toEqual(["klickymart", "nip-xx"]);
     expect(crawlF["#l"]).toEqual(["pay:lightning"]);
-    // 421 filter queries by #p (owner), 422 queries by authors (owner) — neither requires optional #a
     const fulF = boardFs.find((f) => f.kinds?.includes(421))!;
     const accF = boardFs.find((f) => f.kinds?.includes(422))!;
     expect(fulF["#a"]).toBeUndefined();

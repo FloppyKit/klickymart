@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/422-acceptance.schema.json",
   "title": "KlickyMart Task Acceptance / Payout Approval (Kind 422)",
-  "description": "Task-owner approval referencing both the 420 need and 421 fulfillment via explicitly marked e tags.",
+  "description": "Task-owner approval referencing both the 420 need and 421 fulfillment via exact single marked e tags. Cross-tag inequality (need_id != fulfillment_id) and BIP-340 signature checks are enforced by @klickymart/protocol/verify.",
   "type": "object",
   "required": [
     "id",
@@ -62,7 +62,9 @@
                 "pattern": "^need$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         },
         {
           "contains": {
@@ -86,7 +88,9 @@
                 "pattern": "^fulfillment$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         }
       ]
     },

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/30420-stall.schema.json",
   "title": "KlickyMart Local Stall / Chore Board (Kind 30420)",
-  "description": "Addressable stall or family/community chore board carrying slug d tag, JSON content, and optional additive v1.1 worker p tags.",
+  "description": "Addressable stall or family/community chore board carrying exact single slug d tag, validated JSON contentSchema, and optional 4-field worker p tags.",
   "type": "object",
   "required": [
     "id",
@@ -43,24 +43,59 @@
         {
           "contains": {
             "type": "array",
+            "minItems": 1,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "d"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
             "minItems": 2,
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^d$"
+                "const": "d"
               },
               {
                 "type": "string",
                 "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         }
       ]
     },
     "content": {
       "type": "string",
-      "pattern": "^\\s*\\{[\\s\\S]*\\}\\s*$"
+      "contentMediaType": "application/json",
+      "contentSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "offer"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "offer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      }
     },
     "sig": {
       "type": "string",

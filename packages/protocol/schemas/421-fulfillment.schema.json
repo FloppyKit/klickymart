@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/421-fulfillment.schema.json",
   "title": "KlickyMart Task Fulfillment Claim (Kind 421)",
-  "description": "Completion claim referencing the 420 task via e tag and the task owner via p tag.",
+  "description": "Completion claim referencing the 420 task via exact single e tag and task owner via exact single p tag.",
   "type": "object",
   "required": [
     "id",
@@ -43,18 +43,16 @@
         {
           "contains": {
             "type": "array",
-            "minItems": 2,
+            "minItems": 1,
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^e$"
-              },
-              {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
+                "const": "e"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         },
         {
           "contains": {
@@ -63,14 +61,48 @@
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^p$"
+                "const": "e"
               },
               {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 1,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "p"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "p"
+              },
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
         }
       ]
     },

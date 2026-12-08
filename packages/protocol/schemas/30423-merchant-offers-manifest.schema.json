@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/30423-merchant-offers-manifest.schema.json",
   "title": "KlickyMart Domain-Hosted Merchant Offers Manifest (klickymart-offers/1, Kind 30423)",
-  "description": "Signed /.well-known/klickymart-offers.json manifest committed via kind 30423 event over RFC 8785 canonical payload SHA-256.",
+  "description": "Signed /.well-known/klickymart-offers.json manifest committed via kind 30423 event over RFC 8785 canonical payload SHA-256. Canonical hash equality, active domain claim, and BIP-340 signature are enforced by @klickymart/protocol/verify.",
   "type": "object",
   "required": [
     "schema",
@@ -117,7 +117,7 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "https://klickymart.com/schemas/30423-event.schema.json",
       "title": "Merchant Offers Commitment Event (Kind 30423)",
-      "description": "Empty-content kind 30423 event carrying d=klickymart-offers:<domain>, r=<domain>, and sha256=<64-hex>.",
+      "description": "Empty-content kind 30423 event carrying exact single d=klickymart-offers:<domain>, r=<domain>, and sha256=<64-hex> tags.",
       "type": "object",
       "required": [
         "id",
@@ -158,18 +158,48 @@
             {
               "contains": {
                 "type": "array",
+                "minItems": 1,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "const": "d"
+                  }
+                ]
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "array",
                 "minItems": 2,
                 "prefixItems": [
                   {
                     "type": "string",
-                    "pattern": "^d$"
+                    "const": "d"
                   },
                   {
                     "type": "string",
                     "pattern": "^klickymart-offers:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
                   }
                 ]
-              }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 1,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "const": "r"
+                  }
+                ]
+              },
+              "minContains": 1,
+              "maxContains": 1
             },
             {
               "contains": {
@@ -178,14 +208,30 @@
                 "prefixItems": [
                   {
                     "type": "string",
-                    "pattern": "^r$"
+                    "const": "r"
                   },
                   {
                     "type": "string",
                     "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
                   }
                 ]
-              }
+              },
+              "minContains": 1,
+              "maxContains": 1
+            },
+            {
+              "contains": {
+                "type": "array",
+                "minItems": 1,
+                "prefixItems": [
+                  {
+                    "type": "string",
+                    "const": "sha256"
+                  }
+                ]
+              },
+              "minContains": 1,
+              "maxContains": 1
             },
             {
               "contains": {
@@ -194,14 +240,16 @@
                 "prefixItems": [
                   {
                     "type": "string",
-                    "pattern": "^sha256$"
+                    "const": "sha256"
                   },
                   {
                     "type": "string",
                     "pattern": "^[0-9a-f]{64}$"
                   }
                 ]
-              }
+              },
+              "minContains": 1,
+              "maxContains": 1
             }
           ]
         },

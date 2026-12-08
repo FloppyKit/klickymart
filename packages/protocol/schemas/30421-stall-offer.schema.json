@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/30421-stall-offer.schema.json",
   "title": "KlickyMart Person-Posted Stall Offer (Kind 30421)",
-  "description": "Addressable person-posted item/service offer bound to the signer's own 30420 stall (distinct from kind 30423 merchant offers manifests).",
+  "description": "Addressable person-posted item/service offer bound to the signer's own 30420 stall (distinct from kind 30423 merchant offers manifests). Signer-matches-stall-owner and BIP-340 checks are enforced by @klickymart/protocol/verify.",
   "type": "object",
   "required": [
     "id",
@@ -43,18 +43,16 @@
         {
           "contains": {
             "type": "array",
-            "minItems": 2,
+            "minItems": 1,
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^d$"
-              },
-              {
-                "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+                "const": "d"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         },
         {
           "contains": {
@@ -63,20 +61,73 @@
             "prefixItems": [
               {
                 "type": "string",
-                "pattern": "^a$"
+                "const": "d"
+              },
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 1,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "a"
+              }
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string",
+                "const": "a"
               },
               {
                 "type": "string",
                 "pattern": "^30420:[0-9a-f]{64}:[a-z0-9][a-z0-9-]{0,63}$"
               }
             ]
-          }
+          },
+          "minContains": 1,
+          "maxContains": 1
         }
       ]
     },
     "content": {
       "type": "string",
-      "pattern": "^\\s*\\{[\\s\\S]*\\}\\s*$"
+      "contentMediaType": "application/json",
+      "contentSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "price"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "price": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        }
+      }
     },
     "sig": {
       "type": "string",
