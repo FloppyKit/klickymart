@@ -63,7 +63,7 @@ import { linkoutsEnabled, linkoutsFor, linkoutsHtml } from "./linkouts";
 import { getCommunity, ingestStats } from "./community";
 import { planEdgeCache, readEdgeCache, writeEdgeCache } from "./edge-cache";
 import { withRequestMemoScope } from "./request-memo";
-import { relayList, checkProof, bindProof, type Ev } from "./relay-ingest";
+import { relayList, checkProof, bindProof, INGEST_NOTE, type Ev } from "./relay-ingest";
 import { storeBindings } from "./pay-binding";
 import { take, takeAll } from "./ratelimit";
 import { canonPay } from "./vocab";
@@ -88,7 +88,7 @@ import {
   renderMerchant,
   render404,
   renderAbout, renderTakedown,
-  renderLocal, renderLocalItems, LOCAL_WALL,
+  renderLocal, renderLocalItems, renderLocalOffer, LOCAL_WALL, LOCAL_RELAYS,
   renderClaim,
   renderContribute,
   renderDocsApi,
@@ -531,6 +531,15 @@ async function submitReview(env: Env, snap: Snapshot, body: unknown, dryRun: boo
 /** GO-KM-D1-SCANS: the heavy public GETs (and the three read-only MCP tools) answer from a short-TTL edge cache, so a
  * repeated request costs 0 D1 rows. The key is built from the route plus only its documented, normalized params, so junk
  * params cannot mint entries; bodies are exactly what the handler produced. Everything not in edge-cache.ts is untouched. */
+/** Strict page CSP for /local and /local/offer. connect-src is exactly LOCAL_RELAYS (plus self). */
+export function localPageHeaders(): Record<string, string> {
+  return {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": `default-src 'none'; script-src 'self'; connect-src 'self' ${LOCAL_RELAYS.join(" ")}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`,
+    "Referrer-Policy": "no-referrer",
+  };
+}
+
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
   const plan = planEdgeCache(request, env, request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text().catch(() => ""));
   if (!plan) return withRequestMemo(request, env);
@@ -1183,7 +1192,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     else if (env.INGESTER) {
       try { body.live = await (await env.INGESTER.get(env.INGESTER.idFromName("main")).fetch("https://ingester/status")).json(); } catch { body.live = null; }
     }
-    body.note = "5-minute since-based relay catch-up (live WebSocket subscriptions only when LIVE_INGEST is on). Events are signature- and schema-checked; nothing about the sender's network is stored.";
+    body.note = INGEST_NOTE;
     return Response.json(body, { headers: { ...apiHeaders(snap.version, 0), "Cache-Control": "no-store" } });
   }
 
@@ -1632,7 +1641,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       // A `viewer` still makes the page private; country and metro alone do not.
       const cache = param !== null ? "private, no-store" : "public, max-age=60";
       if (path === "/local") {
-        return new Response(renderLocal(origin, shell, items, { viewer, followsLoaded, offers, filter }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": cache } });
+        return new Response(renderLocal(origin, shell, items, { viewer, followsLoaded, offers, filter }), { headers: { ...localPageHeaders(), "Cache-Control": cache } });
       }
       const headers = apiHeaders(snap.version, 0);
       headers["Cache-Control"] = cache;
@@ -1652,6 +1661,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const headers = apiHeaders(snap.version, 0);
       headers["Cache-Control"] = cache;
       return Response.json({ ok: true, shelf: "local-items", items, wall: LOCAL_WALL, filter }, { headers });
+    }
+    if (path === "/local/offer") {
+      return new Response(renderLocalOffer(origin, shell), { headers: { ...localPageHeaders(), "Cache-Control": "no-store" } });
     }
     if (path === "/docs/api") return new Response(renderDocsApi(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/docs/nostr-tags") return new Response(renderDocsNostrTags(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });

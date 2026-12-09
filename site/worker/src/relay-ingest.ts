@@ -4,7 +4,10 @@ import { nip05Pass } from "./nip05";
 import { recordHandshakeMarks } from "./handshake-marks";
 import { recordBindings, BINDING_D, type BEv } from "./endpoint-binding";
 import { NOSTR_KIND_ENDPOINT_BINDING } from "./nostr-kinds";
-/** Relay ingest core: filters, validation, storage, proof checks, catch-up. Transport-agnostic (socket injected). */
+/** Relay ingest core: filters, validation, storage, proof checks, catch-up. Transport-agnostic (socket injected).
+ *  Schedule is the daily Worker cron (not a 5-minute loop). Primary relay wss://relay.klickymart.com; backups
+ *  wss://nos.lol and wss://relay.primal.net. Live sockets run only when LIVE_INGEST is on. */
+export const INGEST_NOTE = "Daily scheduled catch-up from primary relay wss://relay.klickymart.com and backup relays wss://nos.lol and wss://relay.primal.net (live WebSocket subscriptions only when LIVE_INGEST is on). Kinds include 31420 records, 30420 stalls, 30421 offers, 422 reviews, and 420/421 events that reference indexed stores. Events are signature- and schema-checked; nothing about the sender's network is stored.";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
@@ -61,6 +64,8 @@ export function buildFilters(ctx: IngestCtx, since: number, fulfillmentIds: stri
   const f: Record<string, unknown>[] = [
     { kinds: [NOSTR_KIND_CRAWL_RECORD], since },
     { kinds: [NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE], since },
+    // Stalls and offers: kind+since only, so the REQ stays O(1) regardless of how many cards exist.
+    { kinds: [NOSTR_KIND_STALL, NOSTR_KIND_OFFER], since },
   ];
   // Zap receipts on known 421s (payment proof) and on known 422/kind-1 notes (tips; see tips.ts).
   if (fulfillmentIds.length) f.push({ kinds: [ZAP_RECEIPT_KIND], "#e": fulfillmentIds.slice(0, 400) });
@@ -496,7 +501,8 @@ async function knownFulfillments(db: D1Database): Promise<string[]> {
   return [...(results ?? []), ...notes].map((r) => r.id);
 }
 
-/** One catch-up pass per relay: REQ with since = last seen - overlap, read until EOSE on every sub or timeout. */
+/** One catch-up pass per relay: REQ with since = last seen - overlap, read until EOSE on every sub or timeout.
+ *  Invoked by the daily cron. Does not change rank, score, or how often the cron fires. */
 export async function catchUp(db: D1Database, relays: string[], ctx: IngestCtx, connect: Connect = workerConnect, timeoutMs = INGEST_LIMITS.catchupTimeoutMs): Promise<Record<string, IngestResult & { error?: string }>> {
   const state = await getState(db);
   const fulIds = await knownFulfillments(db);

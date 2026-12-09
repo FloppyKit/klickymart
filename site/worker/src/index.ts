@@ -43,7 +43,7 @@ export default {
     }
   },
 
-  /** Every 5 minutes: since-based catch-up from each relay, and make sure the live ingester DO is running. */
+  /** Daily cron (15 6 * * *): since-based catch-up from each relay, and make sure the live ingester DO is running. */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const e = env as unknown as RouterEnv;
     ctx.waitUntil((async () => {

@@ -400,14 +400,9 @@ describe("/local and /local/items pages", () => {
 });
 
 describe("relay, filters and /offers stay put", () => {
-  it("buildFilters still requests neither 30420 nor 30421", () => {
-    for (const filt of buildFilters({ domains: new Set(["store.example"]) } as IngestCtx, 0)) {
-      const kinds = (filt as { kinds?: number[] }).kinds;
-      if (kinds) {
-        expect(kinds).not.toContain(30420);
-        expect(kinds).not.toContain(30421);
-      }
-    }
+  it("buildFilters requests 30420 and 30421 together", () => {
+    const f = buildFilters({ domains: new Set(["store.example"]) } as IngestCtx, 0);
+    expect(f).toContainEqual({ kinds: [30420, 30421], since: 0 });
   });
 
   it("stores a 30421 with its category and tags through the same parser and returns d: null", async () => {

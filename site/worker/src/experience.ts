@@ -368,7 +368,7 @@ export function experienceTemplate(a0: Record<string, unknown>, aTag: string | n
       "Sign this event yourself (NIP-01) with a site-specific key used only for shopping notes; never send KlickyMart a secret key.",
       "Consider delaying publication by a few hours to days so the note can't be matched to the order time.",
       "Keep location coarse: ZIP3, state or country only. Never include a full address, full ZIP, name, email, or order number (use order_hash = sha256 of the confirmation if you want a proof).",
-      "Publish it to your relays (e.g. wss://relay.damus.io, wss://nos.lol). KlickyMart reads public relays; you can also POST the signed event to /reviews.",
+      "Publish it to your relays (e.g. wss://relay.klickymart.com, wss://nos.lol). KlickyMart reads public relays; you can also POST the signed event to /reviews.",
     ],
     spec: "NIP-DRAFT.md#422-as-a-shopping-experience",
   } };

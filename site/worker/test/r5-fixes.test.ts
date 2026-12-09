@@ -36,7 +36,7 @@ describe("/report publish safety (Blair r5)", () => {
     expect(csp).toContain("default-src 'none'");
     expect(csp).toMatch(/script-src 'self';/);
     expect(csp).not.toMatch(/script-src[^;]*unsafe/);
-    expect(csp).toMatch(/connect-src 'self' wss:\/\/relay\.damus\.io wss:\/\/nos\.lol wss:\/\/relay\.primal\.net;/);
+    expect(csp).toMatch(/connect-src 'self' wss:\/\/relay\.klickymart\.com wss:\/\/relay\.damus\.io wss:\/\/nos\.lol wss:\/\/relay\.primal\.net;/);
     expect(csp).not.toMatch(/connect-src[^;]*wss: /);
     const html = await r.text();
     expect(html.match(/<script(?![^>]*\ssrc=)[^>]*>/g) ?? []).toEqual([]);

@@ -10,10 +10,11 @@ import { rowsToSnapshot } from "../src/index-mem";
 import REAL from "../../../data/records.ndjson?raw";
 
 describe("/report relays and timing (r5 a)", () => {
-  it("no relays prefilled; three one-click suggestions; optional random delay re-signs at publish time", async () => {
+  it("no relays prefilled; primary relay first among one-click suggestions; optional random delay re-signs at publish time", async () => {
     const html = await (await SELF.fetch("https://example.com/report")).text();
     expect(html).toMatch(/id="km-relays" value=""/);
-    expect(html.match(/data-add-relay="wss:\/\//g)!.length).toBe(3);
+    expect(html.match(/data-add-relay="wss:\/\//g)!.length).toBe(4);
+    expect(html.indexOf('data-add-relay="wss://relay.klickymart.com"')).toBeLessThan(html.indexOf('data-add-relay="wss://nos.lol"'));
     expect(html).toContain('<option value="1-6">');
     expect(html).toContain('id="km-cancel-delay"');
     expect(signJs).toMatch(/created_at: Math\.floor\(Date\.now\(\) \/ 1000\)[\s\S]*signer\(lastDomain\)/);

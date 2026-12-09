@@ -20,7 +20,7 @@ export const FEED_KINDS = [31420, 420, 421, 422, 1] as const;
 export const NOTE_TAG = "klickymart";
 export const SUGGESTED_TAGS = ["btc", "x402", "agent-native", "phonereq"];
 /** Relays the /app page may talk to (CSP connect-src). NIP-46 bunkers must use one of these. */
-export const APP_RELAYS = ["wss://relay.primal.net", "wss://nos.lol", "wss://relay.damus.io", "wss://relay.nsec.app"];
+export const APP_RELAYS = ["wss://relay.klickymart.com", "wss://relay.primal.net", "wss://nos.lol", "wss://relay.damus.io", "wss://relay.nsec.app"];
 export const AUTH_LIMITS = { perNetPerHour: 30, perKeyPerHour: 10, challengeTtlS: 120, sessionTtlS: 7 * 86400, clockSkewS: 60 };
 export const LIST_LIMITS = { perNetPerHour: 120, perKeyPerHour: 60, maxItems: 64 };
 export const TIP_LIMITS = { perNetPerHour: 60, globalPerHour: 600, cacheTtlS: 86400, maxPubkeys: 50 };

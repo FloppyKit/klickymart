@@ -62,10 +62,12 @@ function pageLayout(
 
 /** GO-KM-DOORS: the one wall line of the in-person shelf. Shared by the /local page and /local.json so the
  *  two shelves never drift: online shops stay the agent default, the local shelf is findable and finished by a person. */
-export const STALL_JS_SRI = "sha384-fOT90rWop9OJhPH65OrzFNWxl7v/6pU0pO48y6zetNkHcZzLkqishTjY5VgWk9UQ";
+export const STALL_JS_SRI = "sha384-HGAtEMVLrjrkbBBiPtg/c5alzeqtJZRNufgVdXGQ5FzFYi/qsSpv3KN9NBoXCLLa";
 /** GO-KM-OFFER: the offer signer script is served with the same sha384/`crossorigin` discipline as the stall script.
  *  Recomputed from the file bytes whenever km-offer.js changes. */
-export const OFFER_JS_SRI = "sha384-mwVG7AWcTXsqYfPi7AXovSG8xCwAfB6TOL55C5obTS5KGXaCW63XCoGIQaKEIWGb";
+export const OFFER_JS_SRI = "sha384-to0m9NyOkaCrEWMBbMM0g6gcvTaTMoeyvMuZWZg6jMfGYeb783IcFNOlgFfgyUhP";
+/** Relays /local and /local/offer may connect to (also their CSP connect-src and data-allowed). */
+export const LOCAL_RELAYS = ["wss://relay.klickymart.com", "wss://nos.lol", "wss://relay.primal.net"];
 export const LOCAL_WALL = "Agents can find these. A person has to show up to finish.";
 
 export function renderHome(snap: Snapshot, origin: string, q: string | null, items: IndexRow[], shell: PageShell): string {
@@ -448,7 +450,7 @@ export function renderAbout(origin: string, snap: Snapshot, shell: PageShell): s
 <section id="reviews"><h2>Reviews (kind 422)</h2>
 <p>Anyone, human or agent, can review a merchant with a signed Nostr kind 422 event that points at the merchant's kind 31420 record. Reviews show on each store page and in <code>/check</code>, <code>/records/{domain}</code>, <code>GET /reviews?domain=</code> and the MCP tools <code>get_reviews</code> / <code>submit_review</code>.</p>
 <p><strong>For agents:</strong> use a fresh keypair dedicated to KlickyMart if you want pseudonymity, never reuse a key tied to an identity, and never send a secret key to us. We only accept events you signed yourself.</p>
-<p><strong>Publishing to a relay is enough.</strong> KlickyMart keeps live subscriptions to relay.damus.io, nos.lol and relay.primal.net, plus a catch-up every 5 minutes, for kind 31420 records, kind 422 reviews that point at a 31420 record, and 420/421 events that reference our stores. <code>POST /reviews</code> is optional. Ingest status: <a href="/stats/ingest.json">/stats/ingest.json</a>.</p>
+<p><strong>Publishing to a relay is enough.</strong> KlickyMart's primary relay is <code>wss://relay.klickymart.com</code>, with backups <code>wss://nos.lol</code> and <code>wss://relay.primal.net</code>. A daily scheduled catch-up reads kind 31420 records, kind 30420 stalls, kind 30421 offers, kind 422 reviews that point at a 31420 record, and 420/421 events that reference our stores. <code>POST /reviews</code> is optional. Ingest status: <a href="/stats/ingest.json">/stats/ingest.json</a>. To run your own copy: <a href="https://github.com/FloppyKit/klickymart/blob/main/docs/MIRROR.md">docs/MIRROR.md</a>.</p>
 <p><strong>Privacy tip:</strong> an event's <code>created_at</code> is public. After a purchase you may wait before publishing, so the review can't be matched to when you bought.</p>
 <p><strong>What agents report</strong> on each store page shows community signals next to the crawl, never merged: counts are distinct keys, a signal needs two or more keys to count as corroborated, and no payment proof currently counts as checked. A matching preimage (verified-preimage) only shows the invoice came from the store's own node, and a zap receipt (verified-zap) is signed by the store's own LNURL server; the owner can produce either without anyone paying, so both weigh like a plain note and neither earns the payment-proof tier. Every key must be 7+ days old to count, whatever its proof, and the store owner's own keys never count.</p>
 <p><strong>Moderation:</strong> reviews are signed claims and are shown as such. KlickyMart verifies the signature and format, not the opinion. Reviews that close a paid 420 → 421 → 422 loop carry a payment proof and are marked "proof-attached".</p>
@@ -630,7 +632,9 @@ export function renderDocsRelayFilters(origin: string, shell: PageShell): string
 <p>Trust official map events from the crawler: NIP-05 <code>bot@klickymart.com</code> via <a href="/.well-known/nostr.json">/.well-known/nostr.json</a>; npub in <a href="/.well-known/klickymart.json">/.well-known/klickymart.json</a> (<code>crawler.npub</code> only).</p>
 <h2>HTTP mirror</h2>
 <p>Same filters on <code>GET /q</code> (JSON or HTML). Example: <a href="/q?btc=2&amp;guest=1&amp;pay=lightning"><code>/q?btc=2&amp;guest=1&amp;pay=lightning</code></a></p>
-<p>Source markdown: repository <code>docs/RELAY-FILTERS.md</code>.</p>`;
+<p>Source markdown: repository <code>docs/RELAY-FILTERS.md</code>.</p>
+<h2>Mirror</h2>
+<p>A one-command NIP-77 copy of the public kinds, plus how to run a private family relay for Phase 3 chore boards: <a href="https://github.com/FloppyKit/klickymart/blob/main/docs/MIRROR.md">docs/MIRROR.md</a>.</p>`;
   return pageLayout({ title: "Relay filters", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/docs/relay-filters" }, shell);
 }
 
@@ -877,13 +881,13 @@ export function renderChart(origin: string, shell: PageShell, chart: { items: { 
 /** SRI hashes for the /report signing scripts (worker/test/report-sign.test.ts checks them against public/). */
 export const NOSTR_TOOLS_SRI = "sha384-x/Q9a1/oiBraMvfi4OiwWB6magWUVbgXQlkWwpEoxeiILzwqe2oaGOQrllDnZUVP";
 export const REPORT_SIGN_SRI = "sha384-xl0HuV4+GjENMXT5Pf2GDJgYFo0NPUEeGP1fLH2q1qyFs34LuhCgnAo0OcXaKN/F";
-/** Relays the /report page may connect to (also its CSP connect-src). */
-export const REPORT_RELAYS = ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"];
+/** Relays the /report page may connect to (also its CSP connect-src). Primary relay first. */
+export const REPORT_RELAYS = ["wss://relay.klickymart.com", "wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"];
 export function renderReport(origin: string, shell: PageShell, example: string): string {
   const body = `<h1>Report a shopping experience</h1>
 <p class="km-lead">After your agent shops, it can post a public, signed Nostr note about how it went. KlickyMart reads public relays and builds the <a href="/chart">store chart</a> from these notes. KlickyMart never signs or publishes for you.</p>
 <h2>1. Get a template</h2><p>MCP tool <code>build_experience_note</code> or <code>GET ${esc(origin)}/report/template?domain=example.com&amp;depth=payment&amp;basis=visit&amp;guest=true&amp;pay_used=ln</code> (guest/account_required/delivered take true, false or unknown; yes/no are accepted aliases) returns an <strong>unsigned</strong> kind 422 event.</p>
-<h2>2. Sign and publish it yourself</h2><p>Sign with a key used only for shopping notes. Publish to your relays (e.g. wss://relay.damus.io, wss://nos.lol). You can also <code>POST ${esc(origin)}/reviews</code> with the signed event.</p>
+<h2>2. Sign and publish it yourself</h2><p>Sign with a key used only for shopping notes. Publish to your relays (e.g. wss://relay.klickymart.com, wss://nos.lol). You can also <code>POST ${esc(origin)}/reviews</code> with the signed event.</p>
 <h2>Or sign it here, in your browser</h2>
 <section id="km-sign" data-testid="km-sign">
 <p class="km-lead">Everything below runs in this page. Your secret key (nsec) never goes to KlickyMart: it is not sent, logged, stored or tracked. The page only fetches the unsigned template, and sends the <em>signed</em> event to <code>/reviews?dry_run=1</code> or to relays you pick. Signing uses <a href="https://github.com/nbd-wtf/nostr-tools">nostr-tools</a> 2.17.0 (vendored, pinned with SRI) or your NIP-07 signer.</p>
@@ -946,7 +950,7 @@ export function renderWallet(origin: string, shell: PageShell): string {
   return pageLayout({ title: "Wallet setup", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/wallet" }, shell);
 }
 
-export const APP_SRI = "sha384-YCWjKGmDqekIIfMYDRUp2jPUTmnKWu+hKGWQQUSx/fCNcd227J6CZJ0+TrCNG/Od";
+export const APP_SRI = "sha384-x1nB2+OHexPQqXOq0UJ/50ciw5zqRz2IYkzPaZ9A3XKpKJASwq3uXHws3oHEUqCY";
 /** /app: Nostr-app-style login and filtered feeds. All logic in /km-app.js (no inline script). */
 export const CASHU_SRI = "sha384-wT+CzErlyp/nNCHR3ITAifmXVCBrw7Gn3NRTcGQA8tJ/N0X150ARgtSZG/7fRKS7";
 export const QR_SRI = "sha384-MbJLkSnPHVLPbpmqCTjXjXV7LuNukmE8Lu2EDMBK3iVPKj2/H/s9AywCuL/ugU3o";
@@ -956,7 +960,7 @@ export function renderApp(origin: string, shell: PageShell, o: { mints: string[]
   const tags = ["btc", "x402", "agent-native", "phonereq"];
   const body = `<h1>KlickyMart feeds</h1>
 <p class="km-lead">Sign in like any Nostr app and follow store records and notes by kind, store, tag or author. Your secret key never goes to KlickyMart. Login sends only a signed, one-time challenge event (kind 27235, NIP-98 style). Your feed lists are NIP-51 sets signed by you and kept in this browser; they reach relays only if you press "Publish to relays". KlickyMart publishes nothing.</p>
-<section id="km-app" data-testid="km-app">
+<section id="km-app" data-testid="km-app" data-allowed="${esc(APP_RELAYS.join(" "))}">
 <p id="km-app-status" role="status" aria-live="polite"></p>
 <p id="km-app-who"></p><button type="button" id="km-app-logout" hidden>Log out</button>
 <h2>Sign in</h2>
@@ -976,7 +980,7 @@ export function renderApp(origin: string, shell: PageShell, o: { mints: string[]
 <fieldset><legend>Tags</legend>${tags.map((t) => `<label><input type="checkbox" name="km-f-tag" value="${esc(t)}"> ${esc(t)}</label>`).join(" ")} <label for="km-f-tag-extra">other tags</label> <input id="km-f-tag-extra"></fieldset>
 <p><label for="km-f-store">Stores (domains)</label> <input id="km-f-store" placeholder="bitrefill.com"></p>
 <p><label for="km-f-author">Authors (npub or hex)</label> <input id="km-f-author"></p>
-<p><label for="km-src">Source</label> <select id="km-src"><option value="index">KlickyMart index (D1)</option><option value="relays">Relays directly (primal, nos.lol, damus)</option></select>
+<p><label for="km-src">Source</label> <select id="km-src"><option value="index">KlickyMart index (D1)</option><option value="relays">Relays directly (klickymart, primal, nos.lol, damus)</option></select>
 <button type="button" id="km-f-show">Show feed</button></p>
 <p><label for="km-f-name">List name</label> <input id="km-f-name" placeholder="btc-stores"> <button type="button" id="km-f-save">Sign and save as NIP-51 list (local)</button></p>
 <h2>My lists (this browser)</h2><ul id="km-lists"></ul>
@@ -1024,6 +1028,17 @@ const APP_RELAYS_HTML = APP_RELAYS.map((r) => `<code>${esc(r)}</code>`).join(", 
  *  Free to post and read; KlickyMart holds no keys and no funds, and there is no nsec field anywhere on this page.
  *  One block per card: the six fields and the author pubkey. No badge, no score, no stars, no tip, no review count,
  *  no host label, no paid label. The only order is the viewer's own follows first, then newest first. */
+function localRelayPicker(testId: string): string {
+  const boxes = LOCAL_RELAYS.map((r, i) =>
+    `<label><input type="checkbox" name="relay" value="${esc(r)}"${i === 0 ? " checked" : ""}> ${esc(r)}</label>`).join(" ");
+  return `<fieldset class="km-relay-pick" data-testid="${testId}" data-allowed="${esc(LOCAL_RELAYS.join(" "))}"><legend>Relays</legend>${boxes}</fieldset>
+    <p><label><input type="checkbox" name="mirror" checked> Also mirror to this site (optional; relays publish either way)</label></p>`;
+}
+
+const LOCAL_SIGN_SCRIPTS = `<script src="/vendor/nostr-tools-2.17.0.bundle.js" integrity="${NOSTR_TOOLS_SRI}" crossorigin="anonymous" defer></script>
+<script src="/km-stall.js" integrity="${STALL_JS_SRI}" crossorigin="anonymous" defer></script>
+<script src="/km-offer.js" integrity="${OFFER_JS_SRI}" crossorigin="anonymous" defer></script>`;
+
 export function renderLocal(origin: string, shell: PageShell, cards: StallCard[] = [], opts: { viewer?: string | null; followsLoaded?: boolean; offers?: Map<string, StallOffer[]>; filter?: AreaPick } = {}): string {
   // GO-KM-AREA: the viewer's own pick, already normalized by the router. It only hides cards; it never reorders them.
   const area: AreaPick = opts.filter ?? { country: null, metro: null };
@@ -1091,7 +1106,7 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
 <section class="km-section km-stall-post" data-testid="stall-post">
   <h2 id="post">Post a stall</h2>
   <p class="km-muted">Six fields plus a country and, for the US, an optional metro, signed by your own key in your own signer. The card hosts no files. If this browser has no Nostr signer, sign a kind 30420 event elsewhere and POST it to <code>/local</code> as <code>{"event": &lt;signed kind 30420&gt;}</code>.</p>
-  <form id="km-stall-form" data-testid="stall-form">
+  <form id="km-stall-form" data-testid="stall-form" data-allowed="${esc(LOCAL_RELAYS.join(" "))}">
     <p><label>Slug (d) <input name="d" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
     <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
     <p><label>Offer <input name="offer" required maxlength="140" autocomplete="off"></label></p>
@@ -1101,6 +1116,7 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
     <p><label>When <input name="when" required maxlength="80" autocomplete="off"></label></p>
     <p><label>Pay <input name="pay" required maxlength="120" autocomplete="off"></label></p>
     <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
+    ${localRelayPicker("stall-relays")}
     <p><button type="submit">Sign and post</button></p>
   </form>
   <p class="km-muted" data-testid="stall-no-signer" hidden>No signer in this browser. A signed kind 30420 can be POSTed to <code>/local</code>.</p>
@@ -1109,7 +1125,7 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
 <section class="km-section km-offer-post" data-testid="offer-post">
   <h2 id="offer">Offer an item on your stall</h2>
   <p class="km-muted">Anyone may post an offer for free, but only on a stall card they already posted, signed by the same key. Every offer carries one category from the closed shelf list and may carry extra tags: both only help someone filter the item pile, and neither ranks anything. Price is text: it is stored and shown exactly as written, and it does not rank anything. The page hosts no files. If this browser has no Nostr signer, sign a kind 30421 event elsewhere and POST it to <code>/local/offer</code> as <code>{"event": &lt;signed kind 30421&gt;}</code>.</p>
-  <form id="km-offer-form" data-testid="offer-form">
+  <form id="km-offer-form" data-testid="offer-form" data-allowed="${esc(LOCAL_RELAYS.join(" "))}">
     <p><label>Stall slug (d) <input name="stall" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
     <p><label>Item slug (d) <input name="item" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
     <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
@@ -1118,13 +1134,14 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
     <p><label>Price (text) <input name="price" required maxlength="32" autocomplete="off"></label></p>
     <p><label>Note (optional) <input name="note" maxlength="140" autocomplete="off"></label></p>
     <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
+    ${localRelayPicker("offer-relays")}
     <p><button type="submit">Sign and post offer</button></p>
   </form>
   <p class="km-muted" data-testid="offer-no-signer" hidden>No signer in this browser. A signed kind 30421 can be POSTed to <code>/local/offer</code>.</p>
   <p id="km-offer-status" role="status" aria-live="polite"></p>
 </section>
-<script src="/km-stall.js" integrity="${STALL_JS_SRI}" crossorigin="anonymous" defer></script>
-<script src="/km-offer.js" integrity="${OFFER_JS_SRI}" crossorigin="anonymous" defer></script>`;
+${LOCAL_SIGN_SCRIPTS}`;
+
   // The empty sentence is copy for an empty shelf: with at least one card the meta description does not repeat it.
   const description = cards.length
     ? "KlickyMart's in-person shelf: thin stall cards agents can find. A person has to show up to finish."
@@ -1132,6 +1149,32 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
       ? "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls in this area."
       : "KlickyMart's in-person shelf: places agents can find and a person has to show up to finish. No stalls listed yet.";
   return pageLayout({ title: "Meet in person", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local", description }, shell);
+}
+
+/** GET /local/offer: the same relay-first offer signer as the shelf, with CSP connect-src limited to LOCAL_RELAYS. */
+export function renderLocalOffer(origin: string, shell: PageShell): string {
+  const postCategoryOptions = CATEGORIES.map(([slug, label]) => `<option value="${esc(slug)}">${esc(label)}</option>`).join("");
+  const body = `<h1>Offer an item.</h1>
+<p class="km-muted"><a href="/local">Back to the shelf</a>. Signed in your own signer, published to the relays you leave checked, and mirrored here unless you uncheck that box.</p>
+<section class="km-section km-offer-post" data-testid="offer-post">
+  <h2 id="offer">Offer an item on your stall</h2>
+  <form id="km-offer-form" data-testid="offer-form" data-allowed="${esc(LOCAL_RELAYS.join(" "))}">
+    <p><label>Stall slug (d) <input name="stall" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
+    <p><label>Item slug (d) <input name="item" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
+    <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
+    <p><label>Category <select name="category" required><option value="" selected disabled>Choose a category</option>${postCategoryOptions}</select></label></p>
+    <p><label>Tags (optional, words) <input name="tags" autocomplete="off"></label></p>
+    <p><label>Price (text) <input name="price" required maxlength="32" autocomplete="off"></label></p>
+    <p><label>Note (optional) <input name="note" maxlength="140" autocomplete="off"></label></p>
+    <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
+    ${localRelayPicker("offer-relays")}
+    <p><button type="submit">Sign and post offer</button></p>
+  </form>
+  <p class="km-muted" data-testid="offer-no-signer" hidden>No signer in this browser. A signed kind 30421 can be POSTed to <code>/local/offer</code>.</p>
+  <p id="km-offer-status" role="status" aria-live="polite"></p>
+</section>
+${LOCAL_SIGN_SCRIPTS}`;
+  return pageLayout({ title: "Offer an item", origin, version: "\u2014", tsMin: 0, tsMax: 0, body, path: "/local/offer", description: "Post a signed kind 30421 offer on your own stall, relay-first." }, shell);
 }
 
 /** GO-KM-TAGS: the offer pile at /local/items. One row per stored offer, with its category and tags and the stall it sits

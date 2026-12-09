@@ -7,7 +7,7 @@
 (function () {
   "use strict";
   var NT = window.NostrTools;
-  var RELAYS = ["wss://relay.primal.net", "wss://nos.lol", "wss://relay.damus.io"];
+  var RELAYS = ["wss://relay.klickymart.com", "wss://relay.primal.net", "wss://nos.lol", "wss://relay.damus.io"];
   var BUNKER_RELAYS = RELAYS.concat(["wss://relay.nsec.app"]);
   var LIST_KIND = 30015, D_PREFIX = "klickymart-feed:", NSEC_KEY = "km.app.nsec", LISTS_KEY = "km.app.lists";
   var FEED_KINDS = [31420, 420, 421, 422, 1];

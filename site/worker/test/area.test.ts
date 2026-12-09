@@ -336,11 +336,12 @@ describe("the page and the copy", () => {
     expect(WALL).toBe("Agents can find these. A person has to show up to finish.");
   });
 
-  it("buildFilters still requests neither 30420 nor 30421", () => {
+  it("buildFilters requests 30420 and 30421 together", () => {
     const f = buildFilters({ domains: new Set(["store.example"]) } as IngestCtx, 0);
+    expect(f).toContainEqual({ kinds: [30420, 30421], since: 0 });
     for (const filt of f) {
       const kinds = (filt as { kinds?: number[] }).kinds;
-      if (kinds) {
+      if (kinds && kinds !== f.find((x) => (x as { kinds?: number[] }).kinds?.includes(30420))?.kinds) {
         expect(kinds).not.toContain(30420);
         expect(kinds).not.toContain(30421);
       }

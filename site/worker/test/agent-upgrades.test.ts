@@ -13,7 +13,7 @@ describe("llms.txt", () => {
     const r = await SELF.fetch("https://example.com/llms.txt");
     expect(r.headers.get("Content-Type")).toContain("text/plain");
     const t = await r.text();
-    for (const s of ["/summary.json", "/.well-known/klickymart.json", "/q", "/export.ndjson", "/mcp", "check_domain", "31420", "relay.damus.io", "MIT", "CC0", "bot@klickymart.com"]) expect(t).toContain(s);
+    for (const s of ["/summary.json", "/.well-known/klickymart.json", "/q", "/export.ndjson", "/mcp", "check_domain", "31420", "relay.klickymart.com", "MIT", "CC0", "bot@klickymart.com"]) expect(t).toContain(s);
   });
   it("is linked from robots.txt and /about", async () => {
     expect(await (await SELF.fetch("https://example.com/robots.txt")).text()).toContain("/llms.txt");

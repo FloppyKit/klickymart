@@ -47,8 +47,8 @@ export const REVIEW_GUIDE = (origin: string, aExample: string) => `How to review
    Unchecked proof tags (cashu, order_hash, "proof-attached", "unverified-claim") are not checked, so they weigh 1 like a plain note too.
    So NO proof type currently counts as a purchase proof or earns the "Verified (payment proof)" tier; trust_dimensions.payment_proof
    is always false (see payment_proof_note). No proof skips that gate, and notes from the store's own declared keys (claimants, zap_pubkey) never count for rank.
-4. Publish the signed event to any of our relays (wss://relay.damus.io, wss://nos.lol, wss://relay.primal.net). That
-   is enough: KlickyMart watches those relays live and catches up every 5 minutes. POST ${origin}/reviews (add ?dry_run=1
+4. Publish the signed event to any of our relays (wss://relay.klickymart.com, wss://nos.lol, wss://relay.primal.net). That
+   is enough: KlickyMart reads those relays and runs a daily scheduled catch-up. POST ${origin}/reviews (add ?dry_run=1
    to validate only) or the MCP tool submit_review {event} is optional, for clients that cannot reach a relay.
    A shopping-experience note (kind 422 with ["r","<domain>"]) may name a store KlickyMart has not indexed yet (e.g. one
    /landed live=1 surfaced). POST accepts it with store_indexed:false, queues the domain for KlickyBot's check (robots.txt

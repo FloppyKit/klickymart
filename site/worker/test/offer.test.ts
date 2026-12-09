@@ -259,12 +259,11 @@ describe("/local page: the offer form and the signer script", () => {
 });
 
 describe("relay ingest of kind 30421", () => {
-  it("buildFilters never asks for 30421", () => {
+  it("buildFilters asks for 30420 and 30421 in one O(1) filter", () => {
     const f = buildFilters({ domains: new Set(["store.example"]) } as IngestCtx, 0);
-    for (const filt of f) {
-      const kinds = (filt as { kinds?: number[] }).kinds;
-      if (kinds) expect(kinds).not.toContain(30421);
-    }
+    const stall = f.find((filt) => Array.isArray((filt as { kinds?: number[] }).kinds) && (filt as { kinds: number[] }).kinds.includes(30421));
+    expect(stall).toEqual({ kinds: [30420, 30421], since: 0 });
+    expect(JSON.stringify(["REQ", "km-cu-stall", stall]).length).toBeLessThan(65536);
   });
 
   it("validates a 30421 through the same parser and returns d: null", () => {

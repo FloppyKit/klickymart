@@ -155,7 +155,7 @@ describe("/app page, CSP and site tip slot", () => {
     const r = await SELF.fetch(`${O}/app`, { headers: { Accept: "text/html" } });
     const csp = r.headers.get("Content-Security-Policy")!; const html = await r.text();
     expect(csp).toContain("script-src 'self';"); expect(csp).not.toMatch(/unsafe-inline'[^;]*;?\s*$|script-src[^;]*unsafe/);
-    expect(csp).toMatch(/connect-src 'self' wss:\/\/relay\.primal\.net wss:\/\/nos\.lol wss:\/\/relay\.damus\.io wss:\/\/relay\.nsec\.app [^;]*;/);
+    expect(csp).toMatch(/connect-src 'self' wss:\/\/relay\.klickymart\.com wss:\/\/relay\.primal\.net wss:\/\/nos\.lol wss:\/\/relay\.damus\.io wss:\/\/relay\.nsec\.app [^;]*;/);
     expect(csp.match(/connect-src ([^;]*)/)![1].split(" ").every((x) => x === "'self'" || /^(wss|https):\/\/[a-z0-9.-]+$/.test(x))).toBe(true);
     expect(csp).toContain("frame-ancestors 'none'");
     expect([...html.matchAll(/<script\b([^>]*)>/g)].every((m) => /\bsrc=/.test(m[1]) || /application\/ld\+json/.test(m[1]))).toBe(true);

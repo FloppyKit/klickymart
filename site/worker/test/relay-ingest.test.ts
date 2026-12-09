@@ -229,6 +229,7 @@ describe("integration: catch-up against a local fake relay", () => {
     const f = buildFilters({ ...ctx(), domains: bigDomains }, 100, fulIds, authors);
     expect(f[0]).toEqual({ kinds: [31420], since: 100 });
     expect(f[1]).toEqual({ kinds: [420, 421, 422], since: 100 });
+    expect(f[2]).toEqual({ kinds: [30420, 30421], since: 100 });
     for (let i = 0; i < f.length; i++) {
       const filt = f[i]!;
       expect(filt).not.toHaveProperty("#r");

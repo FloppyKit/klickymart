@@ -33,7 +33,7 @@ export function edgeCacheOn(env: { KM_EDGE_CACHE?: string }): boolean { return o
  * - /alternatives 120 s: derived from the index only.
  * - /offers     60 s:  offers come from the embedded crawl file, not D1.
  * - /records,/merchant 60 s: store card + reviews + tips + community block.
- * - /tips.json,/curators.json 60 s: zaps arrive with the relay catch-up (every 5 minutes), so 60 s is fresh enough.
+ * - /tips.json,/curators.json 60 s: zaps arrive with the daily relay catch-up, so 60 s is fresh enough.
  * - /flags.json 120 s: the flag cache only changes when a note or report is written.
  * - MCP read tools 60 s: search_merchants / find_offers / get_record answer the same way as the GETs above. */
 export const CACHE_TTLS = {
