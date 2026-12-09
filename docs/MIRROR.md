@@ -81,6 +81,7 @@ Practical split:
 
 - Sync **down** the kinds listed above on a timer (`systemd` oneshot or cron, once a day is enough to match the site).
 - Let family members publish chore notes to `ws://127.0.0.1:7777` only.
-- If the relay must leave the house, terminate TLS yourself and turn on NIP-42 (`relay.auth.enabled`) so reads of private kinds require the household keys. Do not put the database directory in a world-readable backup.
+- If the relay must leave the house, do not treat NIP-42 as a read ACL. In strfry, `relay.auth` (NIP-42) authenticates the connection and requires `relay.auth.serviceUrl`. Enabling `relay.auth.enabled` does **not** by itself restrict `REQ` subscriptions: an unauthenticated client, or any authenticated client, can still read private chore kinds unless something else filters them.
+- Safe deployments for a private or family chore relay: keep `bind` on `127.0.0.1` (SSH tunnel only), or bind only to a LAN or VPN address that is not routed to the public internet (Tailscale or WireGuard). The other safe option is an authenticated read-filtering proxy or relay in front of strfry that enforces a per-pubkey read ACL on `REQ`. Do not put the database directory in a world-readable backup.
 
 A second household can run the same conf and the same sync command. They each get their own chore boards; the public catalog stays the one on `wss://relay.klickymart.com`.

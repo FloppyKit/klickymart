@@ -5,7 +5,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { bech32 } from "@scure/base";
 import { nostrEventId } from "../src/nostr-verify";
-import { buildFilters, catchUp, checkProof, ingestEvents, INGEST_LIMITS, type Connect, type Ev, type IngestCtx } from "../src/relay-ingest";
+import { buildFilters, catchUp, checkProof, ingestEvents, INGEST_LIMITS, MAX_FUTURE_S, validateRelayEvent, type Connect, type Ev, type IngestCtx } from "../src/relay-ingest";
 import { getCommunity } from "../src/community";
 import { decodeBolt11, encodeBolt11ForTest } from "../src/bolt11";
 
@@ -36,6 +36,34 @@ function fakeBolt11(hashHex: string, hrp = "lnbc10u"): string {
 
 beforeEach(async () => {
   for (const t of ["nostr_events", "site_records", "ingest_state", "reviews", "claims", "proof_uses"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
+});
+
+describe("relay ingest: future stall and offer skew", () => {
+  const stallBody = { name: "Rosa's tamales", offer: "A dozen tamales", place: "5th and Main", when: "Tuesdays", pay: "rosa@getalby.com", country: "us" };
+  it("rejects future-dated 30420 and 30421 and never projects them", async () => {
+    const nowMs = Date.now();
+    const nowS = Math.floor(nowMs / 1000);
+    const future = nowS + MAX_FUTURE_S + 60;
+    const sk = key();
+    const stall = sign(sk, 30420, [["d", "future-stall"]], JSON.stringify(stallBody), future);
+    const offer = sign(sk, 30421, [["d", "tamales"], ["a", `30420:${stall.pubkey}:future-stall`]], JSON.stringify({ name: "Tamales", price: "12 sats", category: "books" }), future);
+    const c = ctx();
+    c.now = nowMs;
+    expect(validateRelayEvent(stall, c)).toEqual({ ok: false, reason: "future created_at" });
+    expect(validateRelayEvent(offer, c)).toEqual({ ok: false, reason: "future created_at" });
+    const edge = sign(sk, 30420, [["d", "edge-stall"]], JSON.stringify(stallBody), nowS + MAX_FUTURE_S);
+    expect(validateRelayEvent(edge, c).ok).toBe(true);
+    for (const t of ["stall_cards", "stall_offers", "nostr_events"]) {
+      try { await env.DB.prepare(`DELETE FROM ${t}`).run(); } catch { /* migration pending */ }
+    }
+    const r = await ingestEvents(env.DB, [{ ev: stall, relay: R1 }, { ev: offer, relay: R1 }], c);
+    expect(r.accepted).toBe(0);
+    expect(r.rejected).toBe(2);
+    expect(r.reasons["future created_at"]).toBe(2);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM stall_cards").first<{ n: number }>()).toEqual({ n: 0 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM stall_offers").first<{ n: number }>()).toEqual({ n: 0 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM nostr_events WHERE id IN (?, ?)").bind(stall.id, offer.id).first<{ n: number }>()).toEqual({ n: 0 });
+  });
 });
 
 describe("relay ingest: validation", () => {

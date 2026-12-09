@@ -62,10 +62,10 @@ function pageLayout(
 
 /** GO-KM-DOORS: the one wall line of the in-person shelf. Shared by the /local page and /local.json so the
  *  two shelves never drift: online shops stay the agent default, the local shelf is findable and finished by a person. */
-export const STALL_JS_SRI = "sha384-HGAtEMVLrjrkbBBiPtg/c5alzeqtJZRNufgVdXGQ5FzFYi/qsSpv3KN9NBoXCLLa";
+export const STALL_JS_SRI = "sha384-FLK7DKiA4lTn1zvjhgy2RfkgE3TYKDEuw/XspizifLRu88pf/xzyJjY2aFf/qmsU";
 /** GO-KM-OFFER: the offer signer script is served with the same sha384/`crossorigin` discipline as the stall script.
  *  Recomputed from the file bytes whenever km-offer.js changes. */
-export const OFFER_JS_SRI = "sha384-to0m9NyOkaCrEWMBbMM0g6gcvTaTMoeyvMuZWZg6jMfGYeb783IcFNOlgFfgyUhP";
+export const OFFER_JS_SRI = "sha384-f4CQ2yb9Pwn0AHRI2kNflm58KuE+KgEpWP0sjLX45Op4rmc1uecqKzPWHRMqlZbu";
 /** Relays /local and /local/offer may connect to (also their CSP connect-src and data-allowed). */
 export const LOCAL_RELAYS = ["wss://relay.klickymart.com", "wss://nos.lol", "wss://relay.primal.net"];
 export const LOCAL_WALL = "Agents can find these. A person has to show up to finish.";

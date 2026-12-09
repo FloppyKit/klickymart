@@ -66,23 +66,60 @@
     if (/nsec1[02-9ac-hj-np-z]{20,}/.test(s)) throw new Error("refusing to send a secret");
     return out;
   };
+  var RELAY_TIMEOUT_MS = 8000;
+  var withTimeout = function (p) {
+    return new Promise(function (resolve) {
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        resolve(false);
+      }, RELAY_TIMEOUT_MS);
+      Promise.resolve(p).then(function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      }, function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+  };
+  var closePool = function (pool, relays) {
+    try {
+      if (pool && typeof pool.destroy === "function") pool.destroy();
+      else if (pool && typeof pool.close === "function") pool.close(relays);
+    } catch (e2) { /* socket already gone */ }
+  };
   var publishRelays = function (signed, relays) {
     var NT = window.NostrTools;
     if (!relays.length) return Promise.resolve({ ok: 0, total: 0 });
     if (!NT || typeof NT.SimplePool !== "function") return Promise.resolve({ ok: 0, total: relays.length, error: "nostr-tools pool missing" });
     var pool = new NT.SimplePool();
-    var pubs;
-    try { pubs = pool.publish(relays, signed); }
-    catch (e) { return Promise.resolve({ ok: 0, total: relays.length, error: "publish failed" }); }
-    var list = Array.isArray(pubs) ? pubs : [pubs];
-    return Promise.all(list.map(function (p) {
-      return Promise.resolve(p).then(function () { return true; }, function () { return false; });
-    })).then(function (flags) {
-      try { if (typeof pool.close === "function") pool.close(relays); } catch (e2) { /* socket already gone */ }
-      var ok = 0;
-      for (var i = 0; i < flags.length; i++) if (flags[i]) ok++;
-      return { ok: ok, total: relays.length };
-    });
+    var pending = null;
+    try {
+      var pubs = pool.publish(relays, signed);
+      var list = Array.isArray(pubs) ? pubs : [pubs];
+      pending = Promise.all(list.map(withTimeout)).then(function (flags) {
+        var ok = 0;
+        for (var i = 0; i < flags.length; i++) if (flags[i]) ok++;
+        return { ok: ok, total: relays.length };
+      }, function () {
+        return { ok: 0, total: relays.length, error: "publish failed" };
+      });
+      return pending;
+    } catch (e) {
+      return Promise.resolve({ ok: 0, total: relays.length, error: "publish failed" });
+    } finally {
+      if (pending) {
+        pending.then(function () { closePool(pool, relays); }, function () { closePool(pool, relays); });
+      } else {
+        closePool(pool, relays);
+      }
+    }
   };
   var mirrorPost = function (signed) {
     return fetch("/local/offer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event: signed }) })

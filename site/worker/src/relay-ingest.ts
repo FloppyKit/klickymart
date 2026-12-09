@@ -118,6 +118,11 @@ export function validateRelayEvent(input: unknown, ctx: IngestCtx): Verdict {
     return v.ok ? { ok: true, d: null } : { ok: false, reason: v.reason }; // content rules + future skew: endpoint-binding.ts
   }
   if (![NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, ZAP_RECEIPT_KIND, NUTZAP_KIND, NUTZAP_INFO_KIND, KIND_NOTE, DELETION_KIND, 1984, 0, NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_STALL, NOSTR_KIND_OFFER].includes(ev.kind)) return { ok: false, reason: "kind not followed" };
+  // Future skew before kind-specific early returns. 30420/30421 used to return from parse* before this check, so a
+  // future created_at could pin shelves that sort by created_at. Kind 1 notes apply the same 600s window inside
+  // parseExperience. Endpoint bindings return above on purpose: endpoint-binding.ts owns that skew (a revocation beats it).
+  const nowS = Math.floor((ctx.now ?? Date.now()) / 1000);
+  if ((ev.kind === NOSTR_KIND_STALL || ev.kind === NOSTR_KIND_OFFER) && ev.created_at > nowS + MAX_FUTURE_S) return { ok: false, reason: "future created_at" };
   // GO-KM-STALL: a relay-sourced stall card goes through the same validator as POST /local, and its nostr_events.d stays
   // null (a stall slug is never a merchant domain). A failed stall is rejected, not stored.
   if (ev.kind === NOSTR_KIND_STALL) { const p = parseStallEvent(ev); return p.ok ? { ok: true, d: null } : { ok: false, reason: `30420: ${p.message}` }; }

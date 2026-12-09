@@ -1,9 +1,16 @@
-"""Offline tests for crawler/publish_relay.py. No sockets, no key file, no live relay."""
+"""Tests for crawler/publish_relay.py. No key file and no live external relay.
+
+The loopback cases speak RFC 6455 to 127.0.0.1 only, so they do not need DNS.
+"""
+import base64
+import hashlib
 import json
 import os
 import socket
+import struct
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -33,6 +40,8 @@ class UrlValidation(unittest.TestCase):
         self.assertEqual(pr.validate_relay_url("wss://relay.klickymart.com/"), "wss://relay.klickymart.com/")
         self.assertEqual(pr.validate_relay_url("ws://127.0.0.1:7777"), "ws://127.0.0.1:7777")
         self.assertEqual(pr.validate_relay_url("ws://localhost/"), "ws://localhost/")
+        self.assertEqual(pr.validate_relay_url("ws://[::1]:7777"), "ws://[::1]:7777")
+        self.assertEqual(pr.validate_relay_url("wss://relay.klickymart.com:443"), "wss://relay.klickymart.com:443")
         for bad in (
             "wss://user:pass@relay.klickymart.com",
             "wss://user@relay.klickymart.com",
@@ -47,6 +56,27 @@ class UrlValidation(unittest.TestCase):
             "wss://ok.example/\x1b",
             "",
             "not a url",
+            "wss://relay.example:abc",
+            "wss://relay.example:99999",
+            "wss://relay\\evil",
+            "wss://user:pass@relay.example",
+            "wss://relay.example\r\n",
+            "wss://relay.example\\r\\n",
+            "ws://relay.example",
+            "wss://relay.example:0",
+            " ws://127.0.0.1",
+        ):
+            with self.assertRaises(pr.RelayURLError, msg=repr(bad)):
+                pr.validate_relay_url(bad)
+
+    def test_rejects_malformed_authority_explicitly(self):
+        for bad in (
+            "wss://relay.example:abc",
+            "wss://relay.example:99999",
+            "wss://relay\\evil",
+            "wss://user:pass@relay.example",
+            "wss://relay.example\r\n",
+            "ws://relay.example",
         ):
             with self.assertRaises(pr.RelayURLError, msg=repr(bad)):
                 pr.validate_relay_url(bad)
@@ -151,6 +181,217 @@ class DryRun(unittest.TestCase):
     def test_cli_rejects_bad_relay_without_reading_records_network(self):
         rc = pr.main(["--relay", "wss://user:pw@relay.klickymart.com", "--records", "/no/such/records.ndjson"])
         self.assertEqual(rc, 2)
+
+
+class DryRunPublishExclusive(unittest.TestCase):
+    def test_dry_run_with_publish_fails_closed(self):
+        calls = {"sign": 0, "pub": 0, "sock": 0}
+        real_sign, real_pub, real_sock = pr.sign_plans, pr.publish_live, socket.socket
+
+        def boom_sign(*a, **k):
+            calls["sign"] += 1
+            raise AssertionError("sign")
+
+        def boom_pub(*a, **k):
+            calls["pub"] += 1
+            raise AssertionError("publish")
+
+        def boom_sock(*a, **k):
+            calls["sock"] += 1
+            raise AssertionError("socket")
+
+        pr.sign_plans = boom_sign
+        pr.publish_live = boom_pub
+        socket.socket = boom_sock
+        try:
+            rc = pr.main(["--dry-run", "--publish", "--relay", "wss://relay.klickymart.com", "--records", "/no/such/records.ndjson"])
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(calls, {"sign": 0, "pub": 0, "sock": 0})
+        finally:
+            pr.sign_plans = real_sign
+            pr.publish_live = real_pub
+            socket.socket = real_sock
+
+
+def _stub_sign(plans):
+    out = []
+    for p in plans:
+        ev = {
+            "pubkey": "11" * 32,
+            "created_at": p["created_at"],
+            "kind": p["kind"],
+            "tags": p["tags"],
+            "content": p["content"],
+        }
+        ev["id"] = pr.canonical_event_id(ev)
+        ev["sig"] = "22" * 64
+        pr.event_integrity(ev)
+        out.append(ev)
+    return out
+
+
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def _recv_exact(conn, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("closed")
+        buf += chunk
+    return buf
+
+
+def _read_client_frame(conn):
+    hdr = _recv_exact(conn, 2)
+    opcode = hdr[0] & 0x0F
+    masked = bool(hdr[1] & 0x80)
+    length = hdr[1] & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", _recv_exact(conn, 2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", _recv_exact(conn, 8))[0]
+    mask = _recv_exact(conn, 4) if masked else b""
+    payload = _recv_exact(conn, length)
+    if masked:
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return opcode, masked, payload
+
+
+def _send_server_frame(conn, opcode, payload, length_mode="min"):
+    header = bytearray([0x80 | opcode])
+    n = len(payload)
+    if length_mode == "127":
+        header.append(127)
+        header.extend(struct.pack("!Q", n))
+    elif length_mode == "126" or n >= 126:
+        header.append(126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(n)
+    conn.sendall(bytes(header) + payload)
+
+
+class LoopbackRelay(threading.Thread):
+    """In-process RFC 6455 server on 127.0.0.1. Does not resolve names."""
+
+    def __init__(self, accept=True, reason=""):
+        super().__init__(daemon=True)
+        self.accept_event = accept
+        self.reason = reason
+        self.events = []
+        self.handshake_ok = False
+        self.saw_masked_event = False
+        self.saw_pong = False
+        self.error = None
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.sock.settimeout(5)
+        self.sock.listen(1)
+
+    def run(self):
+        conn = None
+        try:
+            conn, _ = self.sock.accept()
+            conn.settimeout(5)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(4096)
+            head, _rest = data.split(b"\r\n\r\n", 1)
+            lines = head.decode("iso-8859-1").split("\r\n")
+            self.handshake_ok = lines[0].startswith("GET ") and any(x.lower().startswith("upgrade: websocket") for x in lines)
+            key = next(x.split(":", 1)[1].strip() for x in lines if x.lower().startswith("sec-websocket-key:"))
+            accept = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
+            conn.sendall((
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n"
+                "\r\n"
+            ).encode("ascii"))
+            opcode, masked, payload = _read_client_frame(conn)
+            self.saw_masked_event = opcode == 0x1 and masked
+            self.events.append(json.loads(payload.decode("utf-8")))
+            _send_server_frame(conn, 0x9, b"p" * 200, "126")
+            pop, _masked, ppayload = _read_client_frame(conn)
+            self.saw_pong = pop == 0xA and ppayload == b"p" * 200
+            _send_server_frame(conn, 0x1, json.dumps(["EOSE", "x"]).encode("utf-8"), "127")
+            eid = self.events[0][1]["id"]
+            _send_server_frame(conn, 0x1, json.dumps(["OK", eid, self.accept_event, self.reason]).encode("utf-8"))
+        except Exception as e:
+            self.error = e
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            self.sock.close()
+
+
+class LiveLoopback(unittest.TestCase):
+    def _publish(self, server):
+        real_sign = pr.sign_plans
+        real_dns = socket.getaddrinfo
+        pr.sign_plans = _stub_sign
+        socket.getaddrinfo = lambda *a, **k: (_ for _ in ()).throw(AssertionError("dns"))
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                rec = Path(d) / "records.ndjson"
+                rec.write_text(json.dumps(_record("example-store.com")) + "\n")
+                state = Path(d) / "state.json"
+                rc = pr.main([
+                    "--publish", "--relay", f"ws://127.0.0.1:{server.port}",
+                    "--records", str(rec), "--state", str(state),
+                ])
+                saved = json.loads(state.read_text()) if state.exists() else None
+                return rc, saved
+        finally:
+            pr.sign_plans = real_sign
+            socket.getaddrinfo = real_dns
+            server.join(3)
+
+    def test_ok_true_handshake_event_and_checkpoint(self):
+        server = LoopbackRelay(accept=True, reason="")
+        server.start()
+        rc, saved = self._publish(server)
+        self.assertIsNone(server.error)
+        self.assertTrue(server.handshake_ok)
+        self.assertTrue(server.saw_masked_event)
+        self.assertTrue(server.saw_pong)
+        self.assertEqual(server.events[0][0], "EVENT")
+        self.assertEqual(rc, 0)
+        self.assertEqual(saved["published"], ["example-store.com"])
+        self.assertTrue(saved["live"])
+        self.assertNotIn("nsec1", json.dumps(saved))
+
+    def test_ok_false_does_not_checkpoint(self):
+        server = LoopbackRelay(accept=False, reason="reason")
+        server.start()
+        rc, saved = self._publish(server)
+        self.assertIsNone(server.error)
+        self.assertEqual(server.events[0][0], "EVENT")
+        self.assertEqual(rc, 1)
+        self.assertIsNone(saved)
+
+    def test_publish_live_does_not_import_websockets(self):
+        import builtins
+        real = builtins.__import__
+
+        def guard(name, *a, **k):
+            if name == "websockets" or name.startswith("websockets."):
+                raise AssertionError("websockets import")
+            return real(name, *a, **k)
+
+        builtins.__import__ = guard
+        try:
+            with self.assertRaises(RuntimeError):
+                pr.publish_live(["ws://127.0.0.1:1"], [{"id": "ab" * 32}])
+        finally:
+            builtins.__import__ = real
 
 
 if __name__ == "__main__":
