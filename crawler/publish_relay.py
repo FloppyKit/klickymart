@@ -23,6 +23,7 @@ import socket
 import ssl
 import struct
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -41,12 +42,19 @@ PUBLISH_KINDS = {31420, 30420, 30421, 30423, 420, 421, 422, 1420, 1423}
 LOCAL_WS_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# One data message, including every continuation frame, may not exceed this.
+MAX_MESSAGE_BYTES = 1 << 20
+_ALLOWED_OPCODES = frozenset((0x0, 0x1, 0x2, 0x8, 0x9, 0xA))
 _BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _BECH32_GEN = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
 
 
 class RelayURLError(ValueError):
     pass
+
+
+class ProtocolError(ConnectionError):
+    """RFC 6455 protocol error. The websocket is failed closed."""
 
 
 def _host_ok(host: str, netloc: str) -> bool:
@@ -272,10 +280,23 @@ def _secret_bytes(secret: str) -> bytes:
     return raw
 
 
+def _xonly_pubkey_bytes(sk) -> bytes:
+    """32-byte BIP-340 x-only pubkey. Prefer public_key_xonly; else drop the compressed prefix."""
+    xonly = getattr(sk, "public_key_xonly", None)
+    if xonly is not None:
+        raw = xonly.format()
+        if isinstance(raw, (bytes, bytearray)) and len(raw) == 32:
+            return bytes(raw)
+    comp = sk.public_key.format(compressed=True)
+    if not isinstance(comp, (bytes, bytearray)) or len(comp) != 33 or comp[0] not in (2, 3):
+        raise ValueError("coincurve x-only pubkey unavailable")
+    return bytes(comp[1:])
+
+
 def _sign_coincurve(plans: list, secret: str, coincurve) -> list:
     """BIP-340 via coincurve.PrivateKey.sign_schnorr. The key bytes are not logged."""
     sk = coincurve.PrivateKey(_secret_bytes(secret))
-    pub = sk.public_key.format(compressed=True)[1:].hex()
+    pub = _xonly_pubkey_bytes(sk).hex()
     signed = []
     for plan in plans:
         ev = {
@@ -322,38 +343,103 @@ def sign_plans(plans: list) -> list:
         secret = ""
 
 
-def _tcp_connect(host: str, port: int, timeout: float) -> socket.socket:
-    """Numeric addresses skip getaddrinfo so a poisoned resolver cannot block loopback."""
-    if host == "::1":
-        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        sock.connect(("::1", port, 0, 0))
-        return sock
+def _arm_socket(sock: socket.socket, deadline: float) -> None:
+    """Apply the remaining monotonic budget. Never refresh a per-read timeout past it."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("websocket deadline exceeded")
+    sock.settimeout(remaining)
+
+
+def _connect_checked(sock: socket.socket, addr, deadline: float) -> socket.socket:
     try:
-        socket.inet_aton(host)
-    except OSError:
-        pass
-    else:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        sock.connect((host, port))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("websocket deadline exceeded")
+        sock.settimeout(remaining)
+        sock.connect(addr)
         return sock
-    last = None
-    for fam, typ, proto, _canon, addr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
-        sock = socket.socket(fam, typ, proto)
-        sock.settimeout(timeout)
+    except BaseException:
         try:
+            sock.close()
+        except OSError:
+            pass
+        raise
+
+
+def _tcp_connect(host: str, port: int, deadline: float) -> socket.socket:
+    """Numeric addresses skip getaddrinfo so a poisoned resolver cannot block loopback.
+
+    ``deadline`` is a monotonic timestamp covering DNS, every connect attempt, and the
+    caller-side TLS/upgrade that follows. Every provisional socket is closed if connect fails.
+    """
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if ip.version == 6:
+            sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            return _connect_checked(sock, (host, port, 0, 0), deadline)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        return _connect_checked(sock, (host, port), deadline)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("websocket deadline exceeded")
+    box = {}
+
+    def _lookup():
+        try:
+            box["res"] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except BaseException as exc:
+            box["err"] = exc
+
+    worker = threading.Thread(target=_lookup, daemon=True)
+    worker.start()
+    worker.join(remaining)
+    if worker.is_alive():
+        raise TimeoutError("websocket deadline exceeded")
+    if "err" in box:
+        raise box["err"]
+    last = None
+    for fam, typ, proto, _canon, addr in box.get("res") or []:
+        sock = socket.socket(fam, typ, proto)
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("websocket deadline exceeded")
+            sock.settimeout(remaining)
             sock.connect(addr)
             return sock
+        except TimeoutError:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
         except OSError as e:
             last = e
-            sock.close()
+            try:
+                sock.close()
+            except OSError:
+                pass
+        except BaseException:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
     raise OSError("connect failed") if last is None else last
 
 
-def _read_http_headers(sock: socket.socket):
+def _header_tokens(value: str) -> set:
+    return {part.strip().lower() for part in (value or "").split(",") if part.strip()}
+
+
+def _read_http_headers(sock: socket.socket, deadline: float):
     buf = b""
     while b"\r\n\r\n" not in buf:
+        _arm_socket(sock, deadline)
         chunk = sock.recv(4096)
         if not chunk:
             raise ConnectionError("websocket handshake closed")
@@ -367,18 +453,50 @@ def _read_http_headers(sock: socket.socket):
         if ":" in line:
             k, v = line.split(":", 1)
             headers[k.strip().lower()] = v.strip()
-    return lines[0], headers, rest
+    return lines[0] if lines else "", headers, rest
+
+
+def _upgrade_ok(status_line: str, headers: dict, accept: str) -> None:
+    parts = status_line.split()
+    if len(parts) < 2 or not parts[0].upper().startswith("HTTP/"):
+        raise ConnectionError("websocket upgrade refused")
+    try:
+        code = int(parts[1])
+    except ValueError as e:
+        raise ConnectionError("websocket upgrade refused") from e
+    if code != 101:
+        raise ConnectionError("websocket upgrade refused")
+    if "websocket" not in _header_tokens(headers.get("upgrade", "")):
+        raise ConnectionError("websocket upgrade refused")
+    if "upgrade" not in _header_tokens(headers.get("connection", "")):
+        raise ConnectionError("websocket upgrade refused")
+    if headers.get("sec-websocket-accept") != accept:
+        raise ConnectionError("websocket upgrade refused")
 
 
 class _WS:
-    """Minimal RFC 6455 client: masked client frames, 126/127 lengths, ping/pong, close."""
+    """Minimal RFC 6455 client: masked client frames, unmasked server frames, close handshake."""
 
-    def __init__(self, sock: socket.socket, buf: bytes = b""):
+    def __init__(self, sock: socket.socket, buf: bytes = b"", deadline: float | None = None):
         self.sock = sock
-        self.buf = buf
+        self.buf = buf if isinstance(buf, (bytes, bytearray)) else b""
+        self.deadline = time.monotonic() + 20 if deadline is None else deadline
+        self._closed = False
+
+    def _protocol(self, msg: str) -> None:
+        try:
+            if not self._closed:
+                self._closed = True
+                self.send(0x8, struct.pack("!H", 1002))
+        except Exception:
+            self._closed = True
+        raise ProtocolError(msg)
 
     def _exact(self, n: int) -> bytes:
+        if n < 0 or n > MAX_MESSAGE_BYTES + 16:
+            self._protocol("websocket read too large")
         while len(self.buf) < n:
+            _arm_socket(self.sock, self.deadline)
             chunk = self.sock.recv(max(4096, n - len(self.buf)))
             if not chunk:
                 raise ConnectionError("websocket closed")
@@ -388,23 +506,38 @@ class _WS:
 
     def recv_frame(self):
         b0, b1 = self._exact(2)
-        fin = b0 & 0x80
+        if b0 & 0x70:
+            self._protocol("RSV bits set")
+        fin = bool(b0 & 0x80)
         opcode = b0 & 0x0F
-        masked = b1 & 0x80
-        length = b1 & 0x7F
-        if length == 126:
+        if opcode not in _ALLOWED_OPCODES:
+            self._protocol("unknown opcode")
+        if b1 & 0x80:
+            self._protocol("masked server frame")
+        marker = b1 & 0x7F
+        if opcode >= 0x8 and (not fin or marker > 125):
+            self._protocol("illegal control frame")
+        if marker == 126:
             length = struct.unpack("!H", self._exact(2))[0]
-        elif length == 127:
+            if length < 126:
+                self._protocol("non-minimal length")
+        elif marker == 127:
             length = struct.unpack("!Q", self._exact(8))[0]
-        if length > 1_048_576:
-            raise ConnectionError("websocket frame too large")
-        mask = self._exact(4) if masked else b""
-        payload = self._exact(length)
-        if masked:
-            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if length >= (1 << 63):
+                self._protocol("64-bit length MSB set")
+            if length < 65536:
+                self._protocol("non-minimal length")
+        else:
+            length = marker
+        if length > MAX_MESSAGE_BYTES:
+            self._protocol("frame too large")
+        if opcode >= 0x8 and length > 125:
+            self._protocol("control frame too long")
+        payload = self._exact(length) if length else b""
         return fin, opcode, payload
 
     def send(self, opcode: int, payload: bytes) -> None:
+        _arm_socket(self.sock, self.deadline)
         mask = os.urandom(4)
         n = len(payload)
         header = bytearray([0x80 | (opcode & 0x0F)])
@@ -420,10 +553,33 @@ class _WS:
         header.extend(bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
         self.sock.sendall(header)
 
+    def close(self) -> None:
+        """Best-effort masked Close, then the caller closes the TCP socket."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.send(0x8, struct.pack("!H", 1000))
+        except Exception:
+            pass
+
+    def _reply_close(self, payload: bytes) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            reply = payload[:2] if len(payload) >= 2 else b""
+            self.send(0x8, reply)
+        except Exception:
+            pass
+
     def recv_data(self):
         chunks = []
+        total = 0
         opcode = None
         while True:
+            if self.deadline - time.monotonic() <= 0:
+                raise TimeoutError("websocket deadline exceeded")
             fin, op, payload = self.recv_frame()
             if op == 0x9:
                 self.send(0xA, payload)
@@ -431,20 +587,43 @@ class _WS:
             if op == 0xA:
                 continue
             if op == 0x8:
+                if len(payload) == 1:
+                    self._protocol("bad close payload")
+                if len(payload) >= 2:
+                    try:
+                        payload[2:].decode("utf-8")
+                    except UnicodeError:
+                        self._protocol("bad close payload")
+                self._reply_close(payload)
                 raise ConnectionError("websocket closed")
-            if op in (0x1, 0x2):
+            if op == 0x0:
+                if opcode is None:
+                    self._protocol("unexpected continuation")
+            elif op in (0x1, 0x2):
+                if opcode is not None:
+                    self._protocol("data frame during fragmented message")
                 opcode = op
-                chunks = [payload]
-            elif op == 0x0 and opcode is not None:
-                chunks.append(payload)
+                chunks = []
+                total = 0
             else:
-                continue
+                self._protocol("unknown opcode")
+            if total + len(payload) > MAX_MESSAGE_BYTES:
+                self._protocol("message too large")
+            total += len(payload)
+            chunks.append(payload)
             if fin:
-                return opcode, b"".join(chunks)
+                data = b"".join(chunks)
+                if opcode == 0x1:
+                    try:
+                        data.decode("utf-8")
+                    except UnicodeError:
+                        self._protocol("invalid utf-8")
+                return opcode, data
 
 
 def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
     """Send one [\"EVENT\", event] and wait for [\"OK\", id, accepted, msg]."""
+    deadline = time.monotonic() + timeout
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
@@ -452,14 +631,17 @@ def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
     path = parts.path or "/"
     if not path.startswith("/"):
         path = "/" + path
-    sock = _tcp_connect(host, port, timeout)
+    sock = _tcp_connect(host, port, deadline)
+    ws = None
     try:
         if scheme == "wss":
+            _arm_socket(sock, deadline)
             sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         host_hdr = f"[{host}]" if ":" in host else host
         if not ((scheme == "ws" and port == 80) or (scheme == "wss" and port == 443)):
             host_hdr = f"{host_hdr}:{port}"
+        _arm_socket(sock, deadline)
         sock.sendall((
             f"GET {path} HTTP/1.1\r\n"
             f"Host: {host_hdr}\r\n"
@@ -469,16 +651,13 @@ def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
         ).encode("ascii"))
-        status, headers, rest = _read_http_headers(sock)
+        status, headers, rest = _read_http_headers(sock, deadline)
         want = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
-        if " 101 " not in status or headers.get("sec-websocket-accept") != want:
-            raise ConnectionError("websocket upgrade refused")
-        ws = _WS(sock, rest)
+        _upgrade_ok(status, headers, want)
+        ws = _WS(sock, rest, deadline)
         ws.send(0x1, json.dumps(["EVENT", ev], separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
         eid = str(ev.get("id") or "").lower()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            sock.settimeout(max(0.1, deadline - time.monotonic()))
+        while True:
             try:
                 opcode, payload = ws.recv_data()
             except TimeoutError:
@@ -491,10 +670,9 @@ def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
                 continue
             if isinstance(msg, list) and msg and msg[0] == "OK" and len(msg) >= 3 and str(msg[1]).lower() == eid:
                 return bool(msg[2])
-            if isinstance(msg, list) and msg and msg[0] == "NOTICE":
-                return False
-        return False
     finally:
+        if ws is not None:
+            ws.close()
         try:
             sock.close()
         except OSError:
@@ -518,18 +696,19 @@ def publish_live(relays: list, events: list) -> int:
 
 
 def _verify_presigned(events: list) -> bool:
-    """Verify already-signed events with coincurve if present, else nostr_sdk. Fail closed."""
+    """Verify already-signed events with coincurve if present, else nostr_sdk. Fail closed.
+
+    Falls back only when coincurve cannot be imported. A missing verifier or a failed
+    check is not swallowed and is not retried through nostr_sdk.
+    """
     try:
         import coincurve
     except ImportError:
         coincurve = None
     if coincurve is not None:
         for ev in events:
-            try:
-                pk = coincurve.PublicKey(b"\x02" + bytes.fromhex(ev["pubkey"]))
-                if not pk.verify_schnorr(bytes.fromhex(ev["sig"]), bytes.fromhex(ev["id"])):
-                    return False
-            except Exception:
+            pk = coincurve.PublicKeyXOnly(bytes.fromhex(ev["pubkey"]))
+            if not pk.verify(bytes.fromhex(ev["sig"]), bytes.fromhex(ev["id"])):
                 return False
         return True
     from nostr_sdk import Event
