@@ -30,7 +30,10 @@ function ipv4(host: string): number[] | null {
 /** Loopback, RFC1918, link-local, Tailscale CGNAT (100.64/10), ULA, or a Tailscale name. */
 export function isPrivateRelayHost(host: string): boolean {
   const h = host.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".ts.net")) {
+  if (
+    h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".lan")
+    || h.endsWith(".home.arpa") || h.endsWith(".internal") || h.endsWith(".ts.net")
+  ) {
     return true;
   }
   if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
@@ -59,6 +62,38 @@ function validDns(host: string): boolean {
   const labels = host.split(".");
   if (labels.some((l) => l.length < 1 || l.length > 63)) return false;
   return labels.every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(l) || /^[a-z0-9]$/i.test(l));
+}
+
+/** Strict IPv6. Rejects unspecified `::`, `:::`, and malformed groups. Accepts `::1` and `2001:db8::1`. */
+export function validIpv6(host: string): boolean {
+  const h = host.toLowerCase();
+  if (!h.includes(":") || h.includes(":::") || h.includes("%") || h.includes(".")) return false;
+  if (h === "::") return false;
+  if (h.startsWith(":") && !h.startsWith("::")) return false;
+  if (h.endsWith(":") && !h.endsWith("::")) return false;
+  const halves = h.split("::");
+  if (halves.length > 2) return false;
+  const parse = (part: string): string[] | null => {
+    if (part === "") return [];
+    const groups = part.split(":");
+    if (groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+    return groups;
+  };
+  const left = parse(halves[0] ?? "");
+  if (!left) return false;
+  if (halves.length === 1) return left.length === 8;
+  const right = parse(halves[1] ?? "");
+  if (!right) return false;
+  const count = left.length + right.length;
+  return count >= 1 && count <= 7;
+}
+
+function acceptableDns(host: string): boolean {
+  if (!validDns(host)) return false;
+  const labels = host.split(".");
+  // All-numeric last labels are only legal as a strict dotted-quad IPv4, handled separately.
+  if (/^\d+$/.test(labels[labels.length - 1] ?? "")) return false;
+  return true;
 }
 
 function splitHostPort(authority: string): { host: string; port: string | null } | null {
@@ -102,9 +137,9 @@ export function validateRelayUrl(raw: unknown): RelayUrlResult {
     if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, reason: "relay port is out of range" };
   }
   const v4 = ipv4(host);
-  const isIp6 = host.includes(":");
-  if (v4 === null && !isIp6 && !validDns(host)) return { ok: false, reason: "relay hostname is invalid" };
-  if (isIp6 && !/^[0-9a-f:]+$/i.test(host)) return { ok: false, reason: "relay hostname is invalid" };
+  const isIp6 = host.includes(":") && validIpv6(host);
+  if (host.includes(":") && !isIp6) return { ok: false, reason: "relay hostname is invalid" };
+  if (v4 === null && !isIp6 && !acceptableDns(host)) return { ok: false, reason: "relay hostname is invalid" };
   if (scheme === "wss" && !host.includes(".") && !v4 && !isIp6 && host !== "localhost") {
     return { ok: false, reason: "relay hostname is invalid" };
   }

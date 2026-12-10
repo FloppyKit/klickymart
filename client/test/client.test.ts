@@ -2,19 +2,24 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import { npubEncode } from "nostr-tools/nip19";
+import { SimplePool } from "nostr-tools/pool";
+import { WebSocketServer, WebSocket as NodeWebSocket } from "ws";
 import { parseTaskAcceptanceEvent, parseTaskFulfillmentEvent, parseTaskNeedEvent, deriveTaskState } from "@klickymart/protocol";
-import { parseBunkerUri, connectBunker, type BunkerSignerLike } from "../src/bunker";
+import { BunkerMemory, parseBunkerUri, connectBunker, type BunkerSignerLike } from "../src/bunker";
 import { safeHttpsHref, safePaymentHref, el } from "../src/dom";
-import { buildRepostTaskEvent, buildTaskAcceptanceEvent, buildTaskClaimEvent, buildTaskNeedEvent, payoutTags } from "../src/events";
-import { installBunkerWipe, signOut } from "../src/identity";
+import { buildOfferEvent, buildRepostTaskEvent, buildStallEvent, buildTaskAcceptanceEvent, buildTaskClaimEvent, buildTaskNeedEvent, payoutTags } from "../src/events";
+import { installBunkerWipe, signInBunker, signOut, type Session } from "../src/identity";
+import { renderAfterSignIn } from "../src/app";
 import { areaMatches, filterOnly, isFutureSkewed, orderFollowsFirst } from "../src/order";
-import { activeRelays, showsPublicTaskWarning, PUBLIC_TASK_WARNING, type RelayProfile } from "../src/profiles";
-import { publishToRelays, withRelayPool, PUBLISH_TIMEOUT_MS, EOSE_TIMEOUT_MS, type PoolLike } from "../src/pool";
+import { activeRelays, bunkerOutsidePrivatePool, showsPublicTaskWarning, PUBLIC_TASK_WARNING, BUNKER_ISOLATION_WARNING, type RelayProfile } from "../src/profiles";
+import { publishToRelays, queryWithTimeout, withRelayPool, PUBLISH_TIMEOUT_MS, EOSE_TIMEOUT_MS, type PoolLike } from "../src/pool";
+import { paymentQrText, lightningQrDataUrl } from "../src/qr";
+import { filtersForStoreReviews, loadBoard, loadFollows, loadShelf, loadStores } from "../src/relay-client";
 import { validateRelayUrl } from "../src/relay-url";
 import { DEFAULT_CRAWLER_PUBKEY, filterStores, trustedAuthorSet, type StoreFilters } from "../src/stores";
-import { bucketTasks } from "../src/tasks";
-import { ingestEvents } from "../src/verify-ingest";
-import { lightningQrDataUrl } from "../src/qr";
+import { bucketTasks, claimViews, renderClaimBlocks, userFacingPayout } from "../src/tasks";
+import { followsFromEvents, ingestEvents, newestByKey } from "../src/verify-ingest";
 
 function sk() {
   return generateSecretKey();
@@ -80,13 +85,13 @@ function memoryStorage(): Storage {
 
 describe("NIP-46 bunker hygiene", () => {
   afterEach(() => {
-    localStorage.clear();
-    sessionStorage.clear();
+    window.localStorage?.clear();
+    window.sessionStorage?.clear();
+    vi.restoreAllMocks();
   });
-  vi.stubGlobal("localStorage", memoryStorage());
-  vi.stubGlobal("sessionStorage", memoryStorage());
 
   it("rejects invalid relays and secrets without echoing the secret or writing storage", async () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
     const bunkerToken = "not-a-real-bunker-token";
     const bad = parseBunkerUri(`bunker://zzzz?relay=http://evil.test&secret=${bunkerToken}`);
     expect(bad.ok).toBe(false);
@@ -96,58 +101,98 @@ describe("NIP-46 bunker hygiene", () => {
     expect(parsed.ok).toBe(false);
     const ok = parseBunkerUri(`bunker://${remote}?relay=ws://127.0.0.1:7777&secret=${bunkerToken}`);
     expect(ok.ok).toBe(true);
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    expect(window.sessionStorage?.length ?? 0).toBe(0);
 
     const closer = vi.fn(async () => {});
     const hanging: BunkerSignerLike = { connect: () => new Promise(() => {}), getPublicKey: async () => remote, signEvent: async () => { throw new Error("no"); }, close: closer };
+    let held: BunkerMemory | null = null;
     await expect(connectBunker(`bunker://${remote}?relay=wss://nos.lol&secret=${bunkerToken}`, {
       generateSecretKey: sk,
       createSigner: () => hanging,
       connect: (signer) => signer.connect(),
+      onMemory(mem) { held = mem; },
     }, 20)).rejects.toThrow("bunker-timeout");
     expect(closer).toHaveBeenCalled();
-    expect(JSON.stringify(localStorage)).not.toContain(bunkerToken);
-    expect(JSON.stringify(sessionStorage)).not.toContain(bunkerToken);
+    expect(held?.bunkerSecret).toBeNull();
+    expect(held?.clientSecret).toBeNull();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(JSON.stringify(window.localStorage ?? {})).not.toContain(bunkerToken);
+    expect(JSON.stringify(window.sessionStorage ?? {})).not.toContain(bunkerToken);
   });
 
-  it("nulls bunker material on sign-out and pagehide", async () => {
+  it("zeroes clientSecret when createSigner throws synchronously", async () => {
+    const remote = getPublicKey(sk());
+    const bunkerToken = "sync-throw-token";
+    const secret = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2]);
+    let held: BunkerMemory | null = null;
+    await expect(connectBunker(`bunker://${remote}?relay=wss://nos.lol&secret=${bunkerToken}`, {
+      generateSecretKey: () => secret,
+      createSigner() { throw new Error("sync-boom"); },
+      connect: async () => {},
+      onMemory(mem) { held = mem; },
+    })).rejects.toThrow("sync-boom");
+    expect(held).toBeInstanceOf(BunkerMemory);
+    expect(held?.clientSecret).toBeNull();
+    expect(held?.bunkerSecret).toBeNull();
+    expect([...secret]).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it("wipes a real BunkerMemory on sign-out and pagehide and writes no storage", async () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
     const remote = getPublicKey(sk());
     const bunkerToken = "memory-only-token";
-    let memSecret: string | null = bunkerToken;
-    const memory = {
-      clientSecret: new Uint8Array([1, 2, 3]),
-      bunkerSecret: memSecret,
-      remotePubkey: remote,
-      relays: ["wss://nos.lol"],
-      signer: { connect: async () => {}, getPublicKey: async () => remote, signEvent: async () => { throw new Error("no"); }, close: async () => { memSecret = null; } },
-      wipeSecrets() { this.bunkerSecret = null; this.clientSecret = null; },
-      async close() { this.wipeSecrets(); await this.signer.close(); },
-    };
-    const session = { kind: "nip46" as const, pubkey: remote, memory: memory as never };
+    const secret = new Uint8Array([1, 2, 3]);
+    const mem = new BunkerMemory();
+    const closer = vi.fn(async () => {});
+    mem.hold({ clientSecret: secret, bunkerSecret: bunkerToken, remotePubkey: remote, relays: ["wss://nos.lol"] });
+    mem.signer = { connect: async () => {}, getPublicKey: async () => remote, signEvent: async () => { throw new Error("no"); }, close: closer };
+    const session: Session = { kind: "nip46", pubkey: remote, memory: mem };
     await signOut(session);
-    expect(memory.bunkerSecret).toBeNull();
-    expect(memory.clientSecret).toBeNull();
+    expect(mem.bunkerSecret).toBeNull();
+    expect(mem.clientSecret).toBeNull();
+    expect([...secret]).toEqual([0, 0, 0]);
+    expect(closer).toHaveBeenCalled();
 
-    const live = {
-      kind: "nip46" as const,
-      pubkey: remote,
-      memory: {
-        clientSecret: new Uint8Array([9]),
-        bunkerSecret: bunkerToken,
-        remotePubkey: remote,
-        relays: [],
-        signer: null,
-        wipeSecrets(this: { bunkerSecret: string | null; clientSecret: Uint8Array | null }) { this.bunkerSecret = null; this.clientSecret = null; },
-        async close(this: { wipeSecrets: () => void }) { this.wipeSecrets(); },
-      },
-    };
-    let current: typeof live | { kind: "readonly" } = live;
-    installBunkerWipe(() => current as never, (next) => { current = next as typeof live; });
+    const liveSecret = new Uint8Array([9]);
+    const live = new BunkerMemory();
+    live.hold({ clientSecret: liveSecret, bunkerSecret: bunkerToken, remotePubkey: remote, relays: ["wss://relay.nsec.app"] });
+    live.signer = { connect: async () => {}, getPublicKey: async () => remote, signEvent: async () => { throw new Error("no"); }, close: async () => {} };
+    let current: Session = { kind: "nip46", pubkey: remote, memory: live };
+    installBunkerWipe(() => current, (next) => { current = next; });
     window.dispatchEvent(new Event("pagehide"));
     await new Promise((r) => setTimeout(r, 0));
-    expect(live.memory.bunkerSecret).toBeNull();
+    expect(live.bunkerSecret).toBeNull();
+    expect(live.clientSecret).toBeNull();
     expect(current.kind).toBe("readonly");
+
+    const prior = new BunkerMemory();
+    const priorSecret = new Uint8Array([4, 5, 6]);
+    const priorClose = vi.fn(async () => {});
+    prior.hold({ clientSecret: priorSecret, bunkerSecret: bunkerToken, remotePubkey: remote, relays: ["wss://nos.lol"] });
+    prior.signer = { connect: async () => {}, getPublicKey: async () => remote, signEvent: async () => { throw new Error("no"); }, close: priorClose };
+    const previous: Session = { kind: "nip46", pubkey: remote, memory: prior };
+    const nextPk = getPublicKey(sk());
+    await signOut(previous);
+    const switched: Session = { kind: "nip07", pubkey: nextPk };
+    expect(prior.clientSecret).toBeNull();
+    expect(prior.bunkerSecret).toBeNull();
+    expect([...priorSecret]).toEqual([0, 0, 0]);
+    expect(priorClose).toHaveBeenCalled();
+    expect(switched.kind).toBe("nip07");
+    expect(setItem).not.toHaveBeenCalled();
+
+    const uri = `bunker://${remote}?relay=ws://127.0.0.1:7777&secret=${bunkerToken}`;
+    const signedIn = await signInBunker(uri, {
+      generateSecretKey: () => new Uint8Array([7, 7, 7, 7]),
+      createSigner: () => ({ connect: async () => {}, getPublicKey: async () => remote, signEvent: async () => { throw new Error("no"); }, close: async () => {} }),
+      connect: async () => {},
+    });
+    expect(signedIn.kind).toBe("nip46");
+    await signOut(signedIn);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(JSON.stringify(window.localStorage ?? {})).not.toContain(bunkerToken);
+    expect(JSON.stringify(window.sessionStorage ?? {})).not.toContain(bunkerToken);
   });
 });
 
@@ -288,12 +333,12 @@ describe("publish timeout and pool teardown", () => {
 });
 
 describe("source guard", () => {
-  it("does not use innerHTML or the word Chore in the client", () => {
+  it("does not use innerHTML or the word chore in the client", () => {
     const root = process.cwd();
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
-        if (name === "node_modules" || name === "dist") continue;
+        if (name === "node_modules" || name === "dist" || name === "test-results") continue;
         const abs = join(dir, name);
         if (statSync(abs).isDirectory()) walk(abs);
         else if (/\.(ts|js|mjs|css|html|md)$/.test(name)) files.push(abs);
@@ -302,10 +347,353 @@ describe("source guard", () => {
     walk(join(root, "src"));
     walk(join(root, "static"));
     files.push(join(root, "README.md"));
-    const blob = files.map((f) => readFileSync(f, "utf8")).join("\n");
-    expect(blob).not.toMatch(/Chore/);
-    expect(blob).not.toMatch(/\.innerHTML\s*=/);
-    expect(blob).not.toMatch(/nsec1/);
+    const source = files.map((f) => readFileSync(f, "utf8")).join("\n");
+    const mirror: string[] = [];
+    walk(join(root, "../site/public/client"));
+    // walk appended mirror files onto `files`; split by the README boundary.
+    const readme = join(root, "README.md");
+    const sourceFiles = files.slice(0, files.indexOf(readme) + 1);
+    const mirrorFiles = files.slice(files.indexOf(readme) + 1);
+    const sourceBlob = sourceFiles.map((f) => readFileSync(f, "utf8")).join("\n");
+    const mirrorBlob = mirrorFiles.map((f) => readFileSync(f, "utf8")).join("\n");
+    expect(sourceBlob + "\n" + mirrorBlob).not.toMatch(/\bchores?\b/i);
+    expect(sourceBlob).not.toMatch(/\.innerHTML\s*=/);
+    expect(sourceBlob).not.toMatch(/nsec1/);
     expect(ingestEvents).toBeTypeOf("function");
+    void source;
+    void mirror;
+  });
+});
+
+describe("relay URL numeric and IPv6 hosts", () => {
+  it("rejects invalid numeric hosts and broken IPv6, and accepts strict quads and real IPv6", () => {
+    for (const bad of ["wss://999.1.1.1", "wss://256.256.256.256:443", "wss://1.2.3", "wss://[:::]", "wss://[::]"]) {
+      expect(validateRelayUrl(bad).ok, bad).toBe(false);
+    }
+    expect(validateRelayUrl("wss://1.2.3.4").ok).toBe(true);
+    expect(validateRelayUrl("wss://8.8.8.8").ok).toBe(true);
+    expect(validateRelayUrl("wss://[::1]").ok).toBe(true);
+    expect(validateRelayUrl("wss://[2001:db8::1]").ok).toBe(true);
+    expect(validateRelayUrl("wss://relay.example.com").ok).toBe(true);
+  });
+});
+
+describe("privacy warning hosts", () => {
+  it("warns for public and unacknowledged external relays, not for local or Tailscale hosts", () => {
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://relay.damus.io" })).toBe(true);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://relay.damus.io", privateRelayAck: true })).toBe(true);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://relay.nsec.app", privateRelayAck: true })).toBe(true);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://family.example.com" })).toBe(true);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://family.example.com", privateRelayAck: true })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "ws://127.0.0.1:7777" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "ws://10.1.2.3:7777" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://192.168.1.9" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://172.16.5.5" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://100.64.1.2" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://[::1]" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://relay.lan" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://nas.home.arpa" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://home-relay.example.ts.net" })).toBe(false);
+    expect(showsPublicTaskWarning({ mode: "private", publicRelays: [], privateRelay: "wss://printer.local" })).toBe(false);
+  });
+
+  it("warns when a public bunker relay is used in Private / Family Mode", () => {
+    const profile: RelayProfile = { mode: "private", publicRelays: [], privateRelay: "ws://127.0.0.1:7777" };
+    expect(bunkerOutsidePrivatePool(profile, ["wss://relay.nsec.app"])).toBe(true);
+    expect(bunkerOutsidePrivatePool(profile, ["wss://relay.damus.io"])).toBe(true);
+    expect(bunkerOutsidePrivatePool(profile, ["ws://127.0.0.1:7777"])).toBe(false);
+    expect(bunkerOutsidePrivatePool({ ...profile, mode: "public" }, ["wss://relay.nsec.app"])).toBe(false);
+    expect(BUNKER_ISOLATION_WARNING).toMatch(/outside the Private/);
+    const readme = readFileSync(join(process.cwd(), "README.md"), "utf8");
+    expect(readme).toMatch(/Private \/ Family Mode/);
+    expect(readme).toMatch(/bunker relay outside the Private relay pool/i);
+    const app = readFileSync(join(process.cwd(), "src/app.ts"), "utf8");
+    expect(app).toContain("bunker-isolation-warning");
+    expect(app).toContain("BUNKER_ISOLATION_WARNING");
+  });
+});
+
+describe("backdated 421 cannot hijack Approve & Mark Paid", () => {
+  it("keeps the followed claim primary and binds approve to that claim, not created_at 1", () => {
+    const owner = sk();
+    const ownerPk = getPublicKey(owner);
+    const kid = sk();
+    const kidPk = getPublicKey(kid);
+    const sybil = sk();
+    const sybilPk = getPublicKey(sybil);
+    const now = 1_700_000_100;
+    const needEv = sign(buildTaskNeedEvent({
+      stallD: "home-tasks",
+      ownerPubkey: ownerPk,
+      title: "Dishes",
+      description: "Wash the dishes",
+      reward: "10,000 sats",
+      due: "tonight",
+    }, now - 50), owner);
+    const need = parseTaskNeedEvent(needEv);
+    expect(need.ok).toBe(true);
+    if (!need.ok) return;
+    const sybilEv = sign({ ...buildTaskClaimEvent(need.value.id, ownerPk, "stranger backdated", 1), created_at: 1 }, sybil);
+    const kidEv = sign(buildTaskClaimEvent(need.value.id, ownerPk, "kid done", now - 10), kid);
+    const ingested = ingestEvents([needEv, sybilEv, kidEv], now);
+    expect(ingested.fulfillments).toHaveLength(2);
+    for (const onPublic of [true, false]) {
+      const buckets = bucketTasks(ingested.needs, ingested.fulfillments, [], new Set([kidPk]), onPublic);
+      const row = buckets.submitted[0];
+      expect(row).toBeTruthy();
+      expect(row!.derived.valid_fulfillments[0]?.pubkey).toBe(sybilPk);
+      const views = claimViews(row!);
+      expect(views[0]?.claim.note).toBe("kid done");
+      expect(views[0]?.claim.pubkey).toBe(kidPk);
+      expect(views[0]?.primary).toBe(true);
+      expect(views[0]?.autoSelected).toBe(false);
+      const stranger = views.find((v) => v.claim.pubkey === sybilPk);
+      expect(stranger?.primary).toBe(false);
+      expect(stranger?.autoSelected).toBe(false);
+      expect(stranger?.followed).toBe(false);
+      expect(views.every((v) => v.autoSelected === false)).toBe(true);
+      if (onPublic) expect(stranger?.collapsed).toBe(true);
+
+      document.body.innerHTML = '<div id="host"></div>';
+      document.getElementById("host")!.append(renderClaimBlocks(row!, true));
+      const forms = [...document.querySelectorAll<HTMLFormElement>("[data-testid='approve-paid']")];
+      expect(forms.length).toBe(2);
+      expect(forms.every((f) => f.dataset.autoSelected === "false")).toBe(true);
+      const kidForm = forms.find((f) => f.dataset.worker === kidPk);
+      expect(kidForm?.dataset.fulfillment).toBe(kidEv.id);
+      expect(kidForm?.dataset.worker).toBe(kidPk);
+      expect(kidForm?.textContent).toContain(npubEncode(kidPk));
+      expect(kidForm?.textContent).toContain("kid done");
+      const first = document.querySelector<HTMLFormElement>("[data-testid='approve-paid']");
+      expect(first?.dataset.worker).toBe(kidPk);
+      expect(first?.dataset.worker).not.toBe(sybilPk);
+      const notes = [...document.querySelectorAll("[data-testid='claim-note']")].map((n) => n.textContent ?? "");
+      expect(notes.some((n) => n.includes(npubEncode(kidPk)) && n.includes("kid done") && n.includes("followed"))).toBe(true);
+      expect(notes.some((n) => n.includes("non-followed") && n.includes(npubEncode(sybilPk)))).toBe(true);
+      expect(notes.every((n) => n.includes("claim by npub"))).toBe(true);
+      if (onPublic) {
+        const disclosure = document.querySelector("[data-testid='non-followed-disclosure']");
+        expect(disclosure?.textContent).toContain("non-followed");
+        expect(disclosure?.querySelector("[data-testid='approve-paid']")?.getAttribute("data-worker")).toBe(sybilPk);
+      }
+    }
+    const app = readFileSync(join(process.cwd(), "src/app.ts"), "utf8");
+    expect(app).not.toContain("valid_fulfillments[0]");
+    expect(app).toContain("renderClaimBlocks");
+    const nip = app.slice(app.indexOf('id === "nip07-signin"'), app.indexOf('id === "bunker-signin"'));
+    const bunk = app.slice(app.indexOf('id === "bunker-signin"'), app.indexOf('id === "sign-out"'));
+    expect(nip.indexOf("await signOut(state.session)")).toBeGreaterThan(-1);
+    expect(nip.indexOf("await signOut(state.session)")).toBeLessThan(nip.indexOf("state.session = next"));
+    expect(bunk.indexOf("await signOut(state.session)")).toBeGreaterThan(-1);
+    expect(bunk.indexOf("await signOut(state.session)")).toBeLessThan(bunk.indexOf("state.session = next"));
+  });
+});
+
+describe("offer dedupe and payout display", () => {
+  it("keeps the newest 30421 for the same pubkey and d", () => {
+    const secret = sk();
+    const pk = getPublicKey(secret);
+    const old = sign(buildOfferEvent({
+      d: "bread", stallD: "home", ownerPubkey: pk, name: "Old", price: "$1", note: "", link: "", category: "books", tags: [],
+    }, 100), secret);
+    const neu = sign(buildOfferEvent({
+      d: "bread", stallD: "home", ownerPubkey: pk, name: "New", price: "$9", note: "", link: "", category: "books", tags: [],
+    }, 200), secret);
+    const ingested = ingestEvents([old, neu], 1_000);
+    expect(ingested.offers).toHaveLength(1);
+    expect(ingested.offers[0]?.name).toBe("New");
+    expect(ingested.offers[0]?.price).toBe("$9");
+    const tieA = { ...ingested.offers[0]!, id: "a".repeat(64), created_at: 50, price: "$1", name: "Old" };
+    const tieB = { ...ingested.offers[0]!, id: "b".repeat(64), created_at: 50, price: "$9", name: "New" };
+    expect(newestByKey([tieA, tieB], (o) => `${o.pubkey}:${o.d}`)[0]?.id).toBe(tieB.id);
+  });
+
+  it("shows lightning for zap and preimage and refuses https payment QR text", () => {
+    expect(userFacingPayout([["payout", "zap", "note"], ["method", "lightning"]])).toBe("lightning");
+    expect(userFacingPayout([["payout", "preimage", "ab".repeat(32)]])).toBe("lightning");
+    expect(userFacingPayout([["payout", "cash", "marked"]])).toBe("cash");
+    expect(paymentQrText("https://wallet.example/pay")).toBeNull();
+    expect(paymentQrText("http://wallet.example/pay")).toBeNull();
+    expect(paymentQrText("lightning:lnbc1example")).toBe("lightning:lnbc1example");
+    expect(paymentQrText("kid@pay.example")).toBe("lightning:kid@pay.example");
+    expect(lightningQrDataUrl("https://wallet.example/pay")).toBeNull();
+    const app = readFileSync(join(process.cwd(), "src/app.ts"), "utf8");
+    expect(app).toContain("userFacingPayout");
+  });
+});
+
+describe("kind-3 follows survive a hostile relay", () => {
+  it("ignores a forged newer kind-3 and a future-skewed kind-3", () => {
+    const viewer = sk();
+    const viewerPk = getPublicKey(viewer);
+    const followed = getPublicKey(sk());
+    const now = 1_800_000_000;
+    const real = sign({ kind: 3, created_at: now - 100, tags: [["p", followed]], content: "" }, viewer);
+    const forged = { ...real, id: "f".repeat(64), created_at: now - 1, tags: [] as string[][], sig: "0".repeat(128) };
+    const future = sign({ kind: 3, created_at: now + 1_000, tags: [["p", getPublicKey(sk())]], content: "" }, viewer);
+    const follows = followsFromEvents([real, forged, future], viewerPk, now);
+    expect(follows).toEqual([followed]);
+    expect(new Set(follows).size).toBe(1);
+  });
+});
+
+function recordingPool(eventsFor: (filter: Record<string, unknown>) => unknown[], seen: { relays: string[]; filters: Record<string, unknown>[] }): PoolLike {
+  return {
+    querySync: async (relays, filter) => {
+      seen.relays.push(...relays);
+      seen.filters.push(filter);
+      return eventsFor(filter);
+    },
+    publish: () => [],
+    close() {},
+    destroy() {},
+  };
+}
+
+describe("relay reads against a pool", () => {
+  const privateProfile = (): RelayProfile => ({
+    mode: "private",
+    publicRelays: ["wss://relay.klickymart.com", "wss://nos.lol", "wss://relay.primal.net"],
+    privateRelay: "ws://127.0.0.1:7777",
+  });
+
+  it("loads shelf, board, stores, and follows without querying public relays in Private mode", async () => {
+    const owner = sk();
+    const ownerPk = getPublicKey(owner);
+    const followed = getPublicKey(sk());
+    const now = Math.floor(Date.now() / 1000) - 30;
+    const stall = sign(buildStallEvent({
+      d: "home-tasks", name: "Home", offer: "Tasks", place: "Kitchen", when: "Tonight", pay: "cash", link: "", country: "us", metro: "",
+    }, now), owner);
+    const need = sign(buildTaskNeedEvent({
+      stallD: "home-tasks", ownerPubkey: ownerPk, title: "Dishes", description: "Wash the dishes", reward: "", due: "",
+    }, now), owner);
+    const contact = sign({ kind: 3, created_at: now, tags: [["p", followed]], content: "" }, owner);
+    const store = finalizeEvent({
+      kind: 31420,
+      created_at: now,
+      tags: [["d", "roast.example"], ["L", "klickymart"], ["l", "status:crawled", "klickymart"]],
+      content: JSON.stringify({ d: "roast.example", status: "crawled", name: "Roast" }),
+    }, owner);
+    const seen = { relays: [] as string[], filters: [] as Record<string, unknown>[] };
+    const factory = () => recordingPool((filter) => {
+      const kinds = filter.kinds as number[] | undefined;
+      if (kinds?.includes(30420)) return [stall];
+      if (kinds?.includes(420)) return [need];
+      if (kinds?.includes(3)) return [contact];
+      if (kinds?.includes(31420)) return [store];
+      return [];
+    }, seen);
+    const profile = privateProfile();
+    const shelf = await loadShelf(profile, factory, 200);
+    expect(shelf.stalls.map((s) => s.d)).toEqual(["home-tasks"]);
+    const board = await loadBoard(profile, ownerPk, "home-tasks", factory, 200);
+    expect(board.needs.map((n) => n.title)).toEqual(["Dishes"]);
+    const follows = await loadFollows(profile, ownerPk, factory, 200);
+    expect([...follows]).toEqual([followed]);
+    const stores = await loadStores(profile, [ownerPk], factory, 200);
+    expect(stores.stores.map((s) => s.domain)).toEqual(["roast.example"]);
+    const reviewFilters = seen.filters.filter((f) => Array.isArray(f["#a"]) && Array.isArray(f.kinds) && (f.kinds as number[]).includes(422));
+    expect(reviewFilters.some((f) => (f["#a"] as string[]).includes(`31420:${ownerPk}:roast.example`))).toBe(true);
+    expect(seen.relays.length).toBeGreaterThan(0);
+    expect(seen.relays.every((r) => r === "ws://127.0.0.1:7777")).toBe(true);
+    expect(seen.relays.join(" ")).not.toContain("nos.lol");
+    expect(seen.relays.join(" ")).not.toContain("relay.klickymart.com");
+    expect(seen.relays.join(" ")).not.toContain("relay.primal.net");
+  });
+
+  it("does not query kind 422 when no 31420 stores were loaded", async () => {
+    const seen = { relays: [] as string[], filters: [] as Record<string, unknown>[] };
+    const factory = () => recordingPool(() => [], seen);
+    await loadStores(privateProfile(), [DEFAULT_CRAWLER_PUBKEY], factory, 200);
+    expect(seen.filters.some((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(422))).toBe(false);
+    expect(filtersForStoreReviews([])).toEqual([]);
+  });
+});
+
+describe("one hung relay does not fail the read", () => {
+  it("returns the healthy relay event from loadShelf and queryWithTimeout", async () => {
+    const owner = sk();
+    const now = Math.floor(Date.now() / 1000) - 20;
+    const stall = sign(buildStallEvent({
+      d: "home-tasks", name: "Home", offer: "Tasks", place: "Kitchen", when: "Tonight", pay: "cash", link: "", country: "us", metro: "",
+    }, now), owner);
+    const servers: WebSocketServer[] = [];
+    const start = (reply: boolean) => new Promise<{ url: string }>((resolve, reject) => {
+      const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      servers.push(wss);
+      wss.on("error", reject);
+      wss.on("listening", () => {
+        const addr = wss.address();
+        if (!addr || typeof addr === "string") throw new Error("no port");
+        resolve({ url: `ws://127.0.0.1:${addr.port}` });
+      });
+      wss.on("connection", (socket) => {
+        socket.on("message", (data) => {
+          if (!reply) return;
+          let msg: unknown[];
+          try { msg = JSON.parse(String(data)) as unknown[]; } catch { return; }
+          if (msg[0] !== "REQ") return;
+          const sub = String(msg[1]);
+          const filters = msg.slice(2) as Array<{ kinds?: number[] }>;
+          const wantsStall = filters.some((f) => Array.isArray(f.kinds) && f.kinds.includes(30420));
+          if (wantsStall || filters.length === 0) socket.send(JSON.stringify(["EVENT", sub, stall]));
+          else if (JSON.stringify(filters).includes("30420")) socket.send(JSON.stringify(["EVENT", sub, stall]));
+          socket.send(JSON.stringify(["EOSE", sub]));
+        });
+      });
+    });
+    const healthy = await start(true);
+    const hung = await start(false);
+    const factory = () => new SimplePool({ websocketImplementation: NodeWebSocket }) as unknown as PoolLike;
+    const profile: RelayProfile = { mode: "public", publicRelays: [healthy.url, hung.url], privateRelay: "" };
+    try {
+      const loaded = await loadShelf(profile, factory, 1500);
+      expect(loaded.stalls.map((s) => s.id)).toContain(stall.id);
+      const pool = factory();
+      try {
+        const raw = await queryWithTimeout(pool, [healthy.url, hung.url], [{ kinds: [30420], limit: 5 }], 1500);
+        expect(raw.some((ev) => !!ev && typeof ev === "object" && (ev as { id?: string }).id === stall.id)).toBe(true);
+      } finally {
+        pool.close([healthy.url, hung.url]);
+        pool.destroy();
+      }
+    } finally {
+      await Promise.all(servers.map((wss) => new Promise<void>((resolve) => wss.close(() => resolve()))));
+    }
+  }, 15000);
+});
+
+describe("service worker and bundle hygiene", () => {
+  it("stamps a content hash and uses network-first for the app shell", () => {
+    const sw = readFileSync(join(process.cwd(), "dist/sw.js"), "utf8");
+    expect(sw).toMatch(/km-client-shell-[0-9a-f]{12}/);
+    expect(sw).not.toContain("km-client-shell-v1");
+    expect(sw).not.toContain("__KM_SHELL_HASH__");
+    const fn = sw.slice(sw.indexOf("async function networkFirst"));
+    expect(fn.indexOf("fetch(req)")).toBeGreaterThan(-1);
+    expect(fn.indexOf("fetch(req)")).toBeLessThan(fn.indexOf("caches.match"));
+    expect(sw).toContain("index.html");
+    expect(sw).toContain("app.js");
+    expect(sw).toContain("skipWaiting");
+    expect(sw).toContain("clients.claim");
+    expect(sw).toContain('k.startsWith("km-client-shell-")');
+  });
+
+  it("does not bundle nostr-tools fetch helpers", () => {
+    const js = readFileSync(join(process.cwd(), "dist/app.js"), "utf8");
+    expect(js).not.toContain("fetch(");
+    expect(js).not.toContain("fetchRelayInformation");
+    expect(js).not.toContain("gist.github.com");
+  });
+});
+
+describe("sign-in still renders when follows refresh fails", () => {
+  it("re-renders after a non-fatal follows error", async () => {
+    document.body.innerHTML = '<div id="app"></div>';
+    const pk = "ab".repeat(32);
+    await renderAfterSignIn({ kind: "nip07", pubkey: pk }, async () => { throw new Error("eose-timeout"); }, "Signed in with NIP-07.");
+    expect(document.querySelector("[data-testid='status']")?.textContent).toContain("Signed in with NIP-07.");
+    expect(document.getElementById("app")?.childElementCount).toBeGreaterThan(0);
   });
 });

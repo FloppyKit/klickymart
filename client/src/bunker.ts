@@ -3,7 +3,7 @@
  * They are never written to localStorage, sessionStorage, cookies, URLs, logs, or events.
  */
 
-import { generateSecretKey } from "nostr-tools";
+import { generateSecretKey } from "nostr-tools/pure";
 import { BunkerSigner, type BunkerPointer } from "nostr-tools/nip46";
 import { validateRelayUrl } from "./relay-url.js";
 
@@ -111,6 +111,8 @@ export interface BunkerDeps {
   generateSecretKey: () => Uint8Array;
   createSigner: (clientSecret: Uint8Array, parsed: ParsedBunker) => BunkerSignerLike;
   connect: (signer: BunkerSignerLike) => Promise<void>;
+  /** Test hook. Called after the memory object exists and secrets are held, before connect. */
+  onMemory?: (memory: BunkerMemory) => void;
 }
 
 export function defaultBunkerDeps(): BunkerDeps {
@@ -137,10 +139,11 @@ export async function connectBunker(uri: string, deps: BunkerDeps = defaultBunke
     remotePubkey: parsed.remotePubkey,
     relays: parsed.relays,
   });
-  const signer = deps.createSigner(clientSecret, parsed);
-  mem.signer = signer;
+  deps.onMemory?.(mem);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const signer = deps.createSigner(clientSecret, parsed);
+    mem.signer = signer;
     await Promise.race([
       deps.connect(signer),
       new Promise<never>((_, reject) => {

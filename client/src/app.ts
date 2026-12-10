@@ -14,9 +14,12 @@ import {
 } from "./events.js";
 import { decodeViewer, emptySession, installBunkerWipe, sessionPubkey, signInBunker, signInNip07, signOut, signTemplate, type Session } from "./identity.js";
 import {
+  BUNKER_ISOLATION_WARNING,
   PUBLIC_TASK_WARNING,
+  bunkerOutsidePrivatePool,
   defaultRelayProfile,
   loadRelayProfile,
+  privateAckApplies,
   saveRelayProfile,
   showsPublicTaskWarning,
   type RelayProfile,
@@ -24,7 +27,7 @@ import {
 import { validateRelayUrl } from "./relay-url.js";
 import { loadBoard, loadFollows, loadShelf, loadStores, publishEvent } from "./relay-client.js";
 import { areaMatches, filterOnly, orderFollowsFirst } from "./order.js";
-import { bucketTasks, type TaskBucket } from "./tasks.js";
+import { bucketTasks, renderClaimBlocks, userFacingPayout, type TaskBucket } from "./tasks.js";
 import {
   DEFAULT_CRAWLER_PUBKEY,
   TRUSTED_CRAWLER_STORAGE_KEY,
@@ -35,7 +38,7 @@ import {
   type StoreFilters,
 } from "./stores.js";
 import { newestByKey, type Ingested } from "./verify-ingest.js";
-import type { ParsedCrawlRecord, ParsedStall, ParsedStallOffer, ParsedTaskNeed } from "@klickymart/protocol";
+import type { ParsedCrawlRecord, ParsedStall, ParsedStallOffer, ParsedTaskAcceptance, ParsedTaskNeed } from "@klickymart/protocol";
 
 type ViewName = "stalls" | "tasks" | "stores";
 
@@ -146,9 +149,23 @@ function relayBar(): HTMLElement {
   privUrl.value = state.profile.privateRelay;
   const apply = el("button", { text: "Apply relays", attrs: { type: "button", id: "apply-relays" } });
   apply.dataset.testid = "apply-relays";
+  const ack = el("input", { attrs: { type: "checkbox", id: "ack-private-relay" } });
+  ack.checked = state.profile.privateRelayAck === true;
+  ack.dataset.testid = "ack-private-relay";
   const guide = renderExternalLink("https://github.com/FloppyKit/klickymart/blob/main/docs/MIRROR.md", "Private family relay setup (docs/MIRROR.md)");
   guide.dataset.testid = "mirror-link";
-  box.append(mode, el("label", { text: "Public relays (one wss URL per line)" }), pubs, el("label", { text: "Private / Family relay" }), privUrl, apply, guide);
+  box.append(
+    mode,
+    el("label", { text: "Public relays (one wss URL per line)" }),
+    pubs,
+    el("label", { text: "Private / Family relay" }),
+    privUrl,
+    ack,
+    el("label", { text: "I operate this relay privately", attrs: { for: "ack-private-relay" } }),
+    el("p", { className: "km-note", text: "This acknowledgement applies only to a custom relay you run. It never hides the warning for known public relays." }),
+    apply,
+    guide,
+  );
   const insecure = activeInsecure();
   if (insecure) box.append(el("p", { className: "km-badge", testid: "insecure-relay-badge", text: "Non-TLS relay. ws:// is limited to loopback, LAN, or Tailscale." }));
   return box;
@@ -179,6 +196,9 @@ function identityBar(): HTMLElement {
     button("Load follows", "load-follows"),
   );
   box.append(el("label", { text: "Viewer follows (optional)" }), viewer, el("label", { text: "bunker:// URI (memory only)" }), bunker, row);
+  if (state.session.kind === "nip46" && bunkerOutsidePrivatePool(state.profile, state.session.memory.relays)) {
+    box.append(el("p", { className: "km-banner", testid: "bunker-isolation-warning", text: BUNKER_ISOLATION_WARNING }));
+  }
   return box;
 }
 
@@ -284,7 +304,7 @@ function paintStalls(): void {
     card.dataset.board = boardKey(stall.pubkey, stall.d);
     card.append(el("h3", { text: stall.name }), el("p", { text: stall.offer }), el("p", { text: `${stall.place} · ${stall.country}${stall.metro ? " · " + stall.metro : ""}` }), el("p", { text: stall.pay }), el("p", { className: "km-muted", text: stall.pubkey }));
     if (stall.link) card.append(renderExternalLink(stall.link, stall.link));
-    const offers = orderFollowsFirst(state.offers.filter((o) => o.pubkey === stall.pubkey && o.stall_d === stall.d), state.follows);
+    const offers = orderFollowsFirst(newestByKey(state.offers.filter((o) => o.pubkey === stall.pubkey && o.stall_d === stall.d), (o) => `${o.pubkey}:${o.d}`), state.follows);
     const filtered = filterOnly(offers, (o) => (!state.category || o.category === state.category) && (!state.tag || o.tags.includes(state.tag)));
     for (const offer of filtered) {
       const row = el("div", { className: "km-offer", testid: "offer-card" });
@@ -350,20 +370,21 @@ function taskColumn(title: string, testid: string, rows: TaskBucket[]): HTMLElem
   return col;
 }
 
+function paidViaLabel(acceptance: ParsedTaskAcceptance): string {
+  const tags: string[][] = [];
+  if (acceptance.payout_rail) tags.push(["payout", acceptance.payout_rail, acceptance.payout_proof ?? ""]);
+  if (acceptance.payout_rail === "zap" || acceptance.payout_rail === "preimage") tags.push(["method", "lightning"]);
+  return userFacingPayout(tags) ?? "unspecified";
+}
+
 function taskCard(row: TaskBucket): HTMLElement {
   const card = el("article", { className: "km-card", testid: "task-card" });
   card.dataset.need = row.need.id;
   card.append(el("h4", { text: row.need.title }), el("p", { text: row.need.description }));
   if (row.need.reward) card.append(el("p", { text: `Reward: ${row.need.reward}` }));
   if (row.need.due) card.append(el("p", { text: `Due: ${row.need.due}` }));
-  for (const claim of row.followedClaims) card.append(el("p", { testid: "claim-note", text: `Claim: ${claim.note}` }));
-  if (row.collapsedClaims.length) {
-    const details = el("details", { testid: "non-followed-disclosure" });
-    details.append(el("summary", { text: `${row.collapsedClaims.length} claims from keys you do not follow` }));
-    for (const claim of row.collapsedClaims) details.append(el("p", { text: claim.note }));
-    card.append(details);
-  }
   const me = sessionPubkey(state.session);
+  card.append(renderClaimBlocks(row, Boolean(me && me === row.need.pubkey && row.derived.state === "submitted")));
   if (row.derived.state !== "completed") {
     const note = el("input", { attrs: { name: "claim-note", placeholder: "Completion note", autocomplete: "off" } });
     note.dataset.testid = "claim-note-input";
@@ -375,12 +396,9 @@ function taskCard(row: TaskBucket): HTMLElement {
     const repost = button("Re-post Task", "repost-task");
     repost.dataset.need = row.need.id;
     card.append(repost);
-    if (row.derived.state === "submitted" && row.derived.valid_fulfillments[0]) {
-      card.append(approveForm(row.need, row.derived.valid_fulfillments[0].id, row.derived.valid_fulfillments[0].pubkey));
-    }
   }
   if (row.derived.acceptance) {
-    card.append(el("p", { text: `Paid via ${row.derived.acceptance.payout_rail ?? "unspecified"}` }));
+    card.append(el("p", { text: `Paid via ${paidViaLabel(row.derived.acceptance)}` }));
     const proof = row.derived.acceptance.payout_proof ?? "";
     const qr = lightningQrDataUrl(proof);
     if (qr) {
@@ -393,31 +411,6 @@ function taskCard(row: TaskBucket): HTMLElement {
     if (href) card.append(renderExternalLink(href, href));
   }
   return card;
-}
-
-function approveForm(need: ParsedTaskNeed, fulfillmentId: string, worker: string): HTMLFormElement {
-  const form = el("form", { className: "km-form", attrs: { id: `approve-${need.id}` } });
-  form.dataset.testid = "approve-paid";
-  form.dataset.need = need.id;
-  form.dataset.fulfillment = fulfillmentId;
-  form.dataset.worker = worker;
-  const rail = el("select", { attrs: { name: "rail" } });
-  for (const [value, label] of [["cash", "cash"], ["allowance", "allowance"], ["lightning", "lightning"], ["cashu", "cashu"]] as const) {
-    rail.append(el("option", { text: label, attrs: { value } }));
-  }
-  const proof = el("input", { attrs: { name: "proof", placeholder: "note, lightning: invoice, LUD-16, or preimage", autocomplete: "off" } });
-  proof.addEventListener("input", () => {
-    const prev = form.querySelector("img");
-    if (prev) prev.remove();
-    const url = lightningQrDataUrl(proof.value);
-    if (!url) return;
-    const img = el("img", { attrs: { alt: "Lightning payment QR" } });
-    img.dataset.testid = "lightning-qr";
-    img.src = url;
-    form.append(img);
-  });
-  form.append(el("h4", { text: "Approve & Mark Paid (422)" }), rail, proof, el("button", { text: "Approve & Mark Paid", attrs: { type: "submit" } }));
-  return form;
 }
 
 function storeView(): HTMLElement {
@@ -482,13 +475,25 @@ function paintStores(): void {
   }
 }
 
-async function refreshFollows(): Promise<void> {
+export async function renderAfterSignIn(next: Session, refresh: () => Promise<Set<string>>, status: string): Promise<void> {
+  state.viewer = sessionPubkey(next) ?? "";
+  try {
+    state.follows = await refresh();
+  } catch {
+    state.follows = new Set();
+  }
+  renderShell();
+  setStatus(status);
+}
+
+async function refreshFollows(): Promise<Set<string>> {
   const pk = sessionPubkey(state.session) ?? decodeViewer(state.viewer);
   if (!pk) {
     state.follows = new Set();
-    return;
+    return state.follows;
   }
   state.follows = await loadFollows(state.profile, pk);
+  return state.follows;
 }
 
 async function refreshShelf(): Promise<void> {
@@ -545,7 +550,14 @@ function applyProfile(next: RelayProfile): void {
     pubs.push(v.url);
   }
   if (next.mode === "public" && pubs.length === 0) throw new Error("Public Mode needs at least one relay");
-  state.profile = { mode: next.mode, publicRelays: pubs.length ? pubs : defaultRelayProfile().publicRelays, privateRelay: next.privateRelay };
+  const ackBox = document.getElementById("ack-private-relay") as HTMLInputElement | null;
+  const privateRelayAck = next.mode === "private" && Boolean(ackBox?.checked) && privateAckApplies(next.privateRelay);
+  state.profile = {
+    mode: next.mode,
+    publicRelays: pubs.length ? pubs : defaultRelayProfile().publicRelays,
+    privateRelay: next.privateRelay,
+    privateRelayAck,
+  };
   saveRelayProfile(localStorage, state.profile);
 }
 
@@ -578,20 +590,19 @@ async function handleClick(ev: Event): Promise<void> {
       return;
     }
     if (id === "nip07-signin") {
-      state.session = await signInNip07();
-      state.viewer = sessionPubkey(state.session) ?? "";
-      await refreshFollows();
-      renderShell();
-      setStatus("Signed in with NIP-07.");
+      const next = await signInNip07();
+      await signOut(state.session);
+      state.session = next;
+      await renderAfterSignIn(next, () => refreshFollows(), "Signed in with NIP-07.");
       return;
     }
     if (id === "bunker-signin") {
       const uri = (document.getElementById("bunker-uri") as HTMLInputElement).value;
-      state.session = await signInBunker(uri);
+      const next = await signInBunker(uri);
       (document.getElementById("bunker-uri") as HTMLInputElement).value = "";
-      await refreshFollows();
-      renderShell();
-      setStatus("Signed in with NIP-46. The bunker secret is only in memory.");
+      await signOut(state.session);
+      state.session = next;
+      await renderAfterSignIn(next, () => refreshFollows(), "Signed in with NIP-46. The bunker secret is only in memory.");
       return;
     }
     if (id === "sign-out") {

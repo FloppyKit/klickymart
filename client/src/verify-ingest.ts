@@ -79,7 +79,15 @@ export function ingestEvents(rawEvents: readonly unknown[], nowS = Math.floor(Da
       if (p.ok) stores.push(p.value);
     }
   }
-  return { stalls, offers, needs, fulfillments, acceptances, stores, reviews };
+  return {
+    stalls,
+    offers: newestByKey(offers, (o) => `${o.pubkey}:${o.d}`),
+    needs,
+    fulfillments,
+    acceptances,
+    stores,
+    reviews,
+  };
 }
 
 export function newestByKey<T extends { created_at: number; id: string }>(items: readonly T[], key: (item: T) => string): T[] {
@@ -99,4 +107,19 @@ export function followsFromContact(ev: unknown, nowS = Math.floor(Date.now() / 1
   const parsed = asEvent(ev, nowS);
   if (!parsed || parsed.kind !== 3) return [];
   return parsed.tags.filter((t) => t[0] === "p" && /^[0-9a-f]{64}$/.test(t[1] ?? "")).map((t) => t[1]!);
+}
+
+/** Verify every kind-3 candidate (signature, skew, author) before picking the newest. */
+export function followsFromEvents(events: readonly unknown[], viewerPubkey: string, nowS = Math.floor(Date.now() / 1000)): string[] {
+  const viewer = viewerPubkey.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(viewer)) return [];
+  const verified: NostrEvent[] = [];
+  for (const raw of events) {
+    const ev = asEvent(raw, nowS);
+    if (!ev || ev.kind !== 3 || ev.pubkey.toLowerCase() !== viewer) continue;
+    verified.push(ev);
+  }
+  verified.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  const newest = verified[0];
+  return newest ? followsFromContact(newest, nowS) : [];
 }

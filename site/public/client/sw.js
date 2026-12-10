@@ -1,5 +1,5 @@
 /* App-shell cache only. Never caches query strings, WebSocket payloads, or secrets. */
-const CACHE = "km-client-shell-v1";
+const CACHE = "km-client-shell-68cf86f98ce0";
 const SHELL = [
   "./",
   "./index.html",
@@ -12,13 +12,49 @@ const SHELL = [
   "./apple-touch-icon.png",
 ];
 
+const APP_SHELL = ["./index.html", "./app.js", "./styles.css", "./manifest.webmanifest"];
+
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  self.skipWaiting();
+  event.waitUntil(caches.keys().then((keys) => Promise.all(
+    keys.filter((k) => k.startsWith("km-client-shell-") && k !== CACHE).map((k) => caches.delete(k)),
+  )).then(() => self.clients.claim()));
 });
+
+function isAppShell(path) {
+  if (path.endsWith("/")) return true;
+  return APP_SHELL.some((item) => {
+    const name = item.replace("./", "");
+    return path.endsWith("/" + name) || path.endsWith(name);
+  });
+}
+
+function isShell(path) {
+  return SHELL.some((item) => {
+    const name = item.replace("./", "");
+    return name === "" ? path.endsWith("/") : path.endsWith("/" + name) || path.endsWith(name);
+  });
+}
+
+/** network-first for app shell documents and scripts; cache is only the offline fallback. */
+async function networkFirst(req) {
+  try {
+    const fresh = await fetch(req);
+    if (fresh && fresh.status === 200) {
+      const cache = await caches.open(CACHE);
+      await cache.put(req, fresh.clone());
+    }
+    return fresh;
+  } catch {
+    const hit = await caches.match(req);
+    if (hit) return hit;
+    return Response.error();
+  }
+}
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
@@ -26,11 +62,12 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.search) return;
+  if (url.protocol === "ws:" || url.protocol === "wss:") return;
   const path = url.pathname;
-  const shellHit = SHELL.some((item) => {
-    const name = item.replace("./", "");
-    return name === "" ? path.endsWith("/") : path.endsWith("/" + name) || path.endsWith(name);
-  });
-  if (!shellHit) return;
+  if (isAppShell(path)) {
+    event.respondWith(networkFirst(req));
+    return;
+  }
+  if (!isShell(path)) return;
   event.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
 });

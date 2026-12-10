@@ -4,9 +4,14 @@ import qrcode from "qrcode-generator";
 import { lud16ToLightning, safePaymentHref } from "./dom.js";
 
 export function paymentQrText(raw: string): string | null {
-  const lightning = safePaymentHref(raw);
-  if (lightning) return lightning;
-  return lud16ToLightning(raw);
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (/^https?:/i.test(s)) return null;
+  if (/^lightning:/i.test(s)) {
+    const href = safePaymentHref(s);
+    return href && href.toLowerCase().startsWith("lightning:") ? href : null;
+  }
+  return lud16ToLightning(s);
 }
 
 export function lightningQrDataUrl(raw: string): string | null {

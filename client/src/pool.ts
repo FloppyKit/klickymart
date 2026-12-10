@@ -1,6 +1,6 @@
 /** Bounded relay I/O. Timers are cleared on settle. SimplePool is always closed in finally. */
 
-import { SimplePool } from "nostr-tools";
+import { SimplePool } from "nostr-tools/pool";
 
 export const PUBLISH_TIMEOUT_MS = 8000;
 export const EOSE_TIMEOUT_MS = 12000;
@@ -71,40 +71,88 @@ export async function publishToRelays(
   }
 }
 
-async function queryOne(
+function eventId(ev: unknown): string {
+  if (!ev || typeof ev !== "object") return "";
+  const id = (ev as { id?: unknown }).id;
+  return typeof id === "string" ? id : "";
+}
+
+function dedupeEvents(events: readonly unknown[]): unknown[] {
+  const seen = new Set<string>();
+  const out: unknown[] = [];
+  for (const ev of events) {
+    const id = eventId(ev);
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(ev);
+  }
+  return out;
+}
+
+type SubCloser = { close: (reason?: string) => void | Promise<void> };
+
+/** One relay, one filter. A hang, timeout, or error rejects only this call. */
+async function queryRelay(
   pool: PoolLike,
-  relays: string[],
+  relay: string,
   filter: Record<string, unknown>,
   timeoutMs: number,
   timers: ReturnType<typeof setTimeout>[],
-  closers: Array<{ close: (reason?: string) => void | Promise<void> }>,
+  closers: SubCloser[],
 ): Promise<unknown[]> {
+  if (pool.subscribeMany) {
+    const events: unknown[] = [];
+    let sub: SubCloser | null = null;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let failed = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (failed && events.length === 0) reject(new Error("eose-timeout"));
+          else resolve();
+        };
+        timers.push(setTimeout(() => {
+          failed = true;
+          finish();
+        }, timeoutMs));
+        try {
+          sub = pool.subscribeMany!([relay], [filter], {
+            onevent(ev) { events.push(ev); },
+            oneose() { queueMicrotask(finish); },
+            onclose(reasons) {
+              const text = JSON.stringify(reasons ?? "");
+              // Connection failures synthesize oneose before onclose. Treat those reasons as failures
+              // unless this relay already delivered events.
+              if (events.length === 0 && /timed out|timeout|fail|error|skipped|refused/i.test(text)) failed = true;
+              queueMicrotask(finish);
+            },
+            // Longer than our timer so a silent relay is a failure, not a synthetic EOSE success.
+            maxWait: timeoutMs + 30_000,
+          });
+        } catch (err) {
+          failed = true;
+          finish();
+          if (!settled) reject(err instanceof Error ? err : new Error("eose-timeout"));
+        }
+      });
+      return events;
+    } finally {
+      if (sub) closers.push(sub);
+    }
+  }
   if (pool.querySync) {
     return Promise.race([
-      pool.querySync(relays, filter, { maxWait: timeoutMs }),
+      pool.querySync([relay], filter, { maxWait: timeoutMs }),
       new Promise<unknown[]>((_, reject) => {
         timers.push(setTimeout(() => reject(new Error("eose-timeout")), timeoutMs));
       }),
     ]);
   }
-  if (!pool.subscribeMany) return [];
-  const events: unknown[] = [];
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    timers.push(setTimeout(done, timeoutMs));
-    closers.push(pool.subscribeMany!(relays, [filter], {
-      onevent(ev) { events.push(ev); },
-      oneose() { done(); },
-      onclose() { done(); },
-      maxWait: timeoutMs,
-    }));
-  });
-  return events;
+  return [];
 }
 
 export async function queryWithTimeout(
@@ -114,14 +162,26 @@ export async function queryWithTimeout(
   timeoutMs = EOSE_TIMEOUT_MS,
 ): Promise<unknown[]> {
   const timers: ReturnType<typeof setTimeout>[] = [];
-  const closers: Array<{ close: (reason?: string) => void | Promise<void> }> = [];
+  const closers: SubCloser[] = [];
   try {
-    const batches = await Promise.all(filters.map((filter) => queryOne(pool, relays, filter, timeoutMs, timers, closers)));
-    return batches.flat();
+    if (relays.length === 0 || filters.length === 0) return [];
+    const jobs = relays.flatMap((relay) => filters.map((filter) => queryRelay(pool, relay, filter, timeoutMs, timers, closers)));
+    const settled = await Promise.allSettled(jobs);
+    const events: unknown[] = [];
+    let failures = 0;
+    for (const result of settled) {
+      if (result.status === "fulfilled") events.push(...result.value);
+      else failures += 1;
+    }
+    const deduped = dedupeEvents(events);
+    if (deduped.length === 0 && failures > 0 && failures === settled.length) {
+      throw new Error("eose-timeout");
+    }
+    return deduped;
   } finally {
     for (const timer of timers) clearTimeout(timer);
     for (const sub of closers) {
-      try { await sub.close("timeout-or-done"); } catch { /* closed */ }
+      try { await sub.close("done"); } catch { /* closed */ }
     }
   }
 }

@@ -1,6 +1,6 @@
 /** Read-only browse, NIP-07, and in-memory NIP-46. Never an nsec field. */
 
-import { nip19 } from "nostr-tools";
+import { decode as decodeNip19 } from "nostr-tools/nip19";
 import { verifyNostrEvent, type NostrEvent } from "@klickymart/protocol";
 import { BunkerMemory, connectBunker, wipeBunker, type BunkerDeps } from "./bunker.js";
 import type { UnsignedEvent } from "./events.js";
@@ -26,7 +26,7 @@ export function decodeViewer(raw: string): string | null {
   if (HEX64.test(s)) return s.toLowerCase();
   if (s.startsWith("npub1")) {
     try {
-      const dec = nip19.decode(s);
+      const dec = decodeNip19(s);
       if (dec.type === "npub" && HEX64.test(dec.data)) return dec.data;
     } catch {
       return null;
