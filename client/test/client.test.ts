@@ -505,7 +505,8 @@ describe("offer dedupe and payout display", () => {
     expect(ingested.offers[0]?.price).toBe("$9");
     const tieA = { ...ingested.offers[0]!, id: "a".repeat(64), created_at: 50, price: "$1", name: "Old" };
     const tieB = { ...ingested.offers[0]!, id: "b".repeat(64), created_at: 50, price: "$9", name: "New" };
-    expect(newestByKey([tieA, tieB], (o) => `${o.pubkey}:${o.d}`)[0]?.id).toBe(tieB.id);
+    expect(newestByKey([tieA, tieB], (o) => `${o.pubkey}:${o.d}`)[0]?.id).toBe(tieA.id);
+    expect(newestByKey([tieB, tieA], (o) => `${o.pubkey}:${o.d}`)[0]?.id).toBe(tieA.id);
   });
 
   it("shows lightning for zap and preimage and refuses https payment QR text", () => {
@@ -534,6 +535,25 @@ describe("kind-3 follows survive a hostile relay", () => {
     const follows = followsFromEvents([real, forged, future], viewerPk, now);
     expect(follows).toEqual([followed]);
     expect(new Set(follows).size).toBe(1);
+  });
+
+  it("keeps the lowest id when two valid kind-3 events share created_at", () => {
+    const viewer = sk();
+    const viewerPk = getPublicKey(viewer);
+    const now = 1_800_000_000;
+    const createdAt = now - 10;
+    const ev1 = sign({ kind: 3, created_at: createdAt, tags: [["p", getPublicKey(sk())]], content: "" }, viewer);
+    const ev2 = sign({ kind: 3, created_at: createdAt, tags: [["p", getPublicKey(sk())]], content: "" }, viewer);
+    expect(ev1.created_at).toBe(ev2.created_at);
+    expect(ev1.pubkey).toBe(ev2.pubkey);
+    expect(ev1.id).not.toBe(ev2.id);
+    const winner = ev1.id < ev2.id ? ev1 : ev2;
+    const loser = winner === ev1 ? ev2 : ev1;
+    const expected = winner.tags.filter((t) => t[0] === "p").map((t) => t[1]);
+    const discarded = loser.tags.filter((t) => t[0] === "p").map((t) => t[1]);
+    expect(expected).not.toEqual(discarded);
+    expect(followsFromEvents([ev1, ev2], viewerPk, now)).toEqual(expected);
+    expect(followsFromEvents([ev2, ev1], viewerPk, now)).toEqual(expected);
   });
 });
 

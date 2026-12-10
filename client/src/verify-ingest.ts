@@ -94,7 +94,7 @@ export function newestByKey<T extends { created_at: number; id: string }>(items:
   const map = new Map<string, T>();
   for (const item of items) {
     const prev = map.get(key(item));
-    if (!prev || item.created_at > prev.created_at || (item.created_at === prev.created_at && item.id > prev.id)) {
+    if (!prev || item.created_at > prev.created_at || (item.created_at === prev.created_at && item.id < prev.id)) {
       map.set(key(item), item);
     }
   }
@@ -119,7 +119,7 @@ export function followsFromEvents(events: readonly unknown[], viewerPubkey: stri
     if (!ev || ev.kind !== 3 || ev.pubkey.toLowerCase() !== viewer) continue;
     verified.push(ev);
   }
-  verified.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  verified.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const newest = verified[0];
   return newest ? followsFromContact(newest, nowS) : [];
 }
