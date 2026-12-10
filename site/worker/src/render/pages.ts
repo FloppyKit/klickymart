@@ -415,6 +415,7 @@ export function render404(origin: string, shell: PageShell): string {
 
 export function renderAbout(origin: string, snap: Snapshot, shell: PageShell): string {
   const body = `
+<p class="km-door-links"><a href="/client/">Zero-Server Static Client & Family Task Board — runs straight on relays</a></p>
 <h1>How this map is made.</h1>
 <p class="km-lead">One crawler, public pages only, honest user agent, and a quote for every claim.</p>
 <section id="landscape"><h2>Background landscape</h2>
@@ -1095,6 +1096,7 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
   const itemsHref = opts.viewer ? `/local/items?viewer=${encodeURIComponent(opts.viewer)}` : "/local/items";
   const itemsLink = `<p class="km-door-links"><a href="${esc(itemsHref)}" data-testid="items-link">Items</a></p>`;
   const body = `<h1>Meet in person.</h1>
+<p class="km-door-links"><a href="/client/">Zero-Server Static Client & Family Task Board — runs straight on relays</a></p>
 <section class="km-section km-local" data-testid="local-shelf">
   <p class="km-lead" data-testid="local-wall">${esc(LOCAL_WALL)}</p>
   ${itemsLink}

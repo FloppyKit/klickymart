@@ -1,0 +1,771 @@
+/** Zero-server KlickyMart client. Dynamic text is assigned with textContent only. */
+
+import { CATEGORIES, COUNTRIES, METROS } from "./catalog.js";
+import { lightningQrDataUrl } from "./qr.js";
+import { el, lud16ToLightning, renderExternalLink, safeHttpsHref, safePaymentHref } from "./dom.js";
+import {
+  buildOfferEvent,
+  buildRepostTaskEvent,
+  buildStallEvent,
+  buildTaskAcceptanceEvent,
+  buildTaskClaimEvent,
+  buildTaskNeedEvent,
+  type PayoutChoice,
+} from "./events.js";
+import { decodeViewer, emptySession, installBunkerWipe, sessionPubkey, signInBunker, signInNip07, signOut, signTemplate, type Session } from "./identity.js";
+import {
+  PUBLIC_TASK_WARNING,
+  defaultRelayProfile,
+  loadRelayProfile,
+  saveRelayProfile,
+  showsPublicTaskWarning,
+  type RelayProfile,
+} from "./profiles.js";
+import { validateRelayUrl } from "./relay-url.js";
+import { loadBoard, loadFollows, loadShelf, loadStores, publishEvent } from "./relay-client.js";
+import { areaMatches, filterOnly, orderFollowsFirst } from "./order.js";
+import { bucketTasks, type TaskBucket } from "./tasks.js";
+import {
+  DEFAULT_CRAWLER_PUBKEY,
+  TRUSTED_CRAWLER_STORAGE_KEY,
+  emptyStoreFilters,
+  filterStores,
+  parsePubkeyList,
+  trustedAuthorSet,
+  type StoreFilters,
+} from "./stores.js";
+import { newestByKey, type Ingested } from "./verify-ingest.js";
+import type { ParsedCrawlRecord, ParsedStall, ParsedStallOffer, ParsedTaskNeed } from "@klickymart/protocol";
+
+type ViewName = "stalls" | "tasks" | "stores";
+
+interface AppState {
+  profile: RelayProfile;
+  session: Session;
+  viewer: string;
+  follows: Set<string>;
+  view: ViewName;
+  status: string;
+  stalls: ParsedStall[];
+  offers: ParsedStallOffer[];
+  ingested: Ingested;
+  selected: string;
+  country: string;
+  metro: string;
+  category: string;
+  tag: string;
+  storeFilters: StoreFilters;
+  trusted: string[];
+  includeFollows: boolean;
+  stores: ParsedCrawlRecord[];
+  reviews: Ingested["reviews"];
+}
+
+const state: AppState = {
+  profile: defaultRelayProfile(),
+  session: emptySession(),
+  viewer: "",
+  follows: new Set(),
+  view: "stalls",
+  status: "Read-only. Nothing is published until you sign.",
+  stalls: [],
+  offers: [],
+  ingested: { stalls: [], offers: [], needs: [], fulfillments: [], acceptances: [], stores: [], reviews: [] },
+  selected: "",
+  country: "",
+  metro: "",
+  category: "",
+  tag: "",
+  storeFilters: emptyStoreFilters(),
+  trusted: [DEFAULT_CRAWLER_PUBKEY],
+  includeFollows: false,
+  stores: [],
+  reviews: [],
+};
+
+function $(id: string): HTMLElement {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`missing ${id}`);
+  return node;
+}
+
+function setStatus(text: string): void {
+  state.status = text;
+  const node = document.getElementById("status");
+  if (node) node.textContent = text;
+}
+
+function field(form: HTMLFormElement, name: string): string {
+  const elNode = form.elements.namedItem(name);
+  if (!elNode || !("value" in elNode)) return "";
+  return String((elNode as HTMLInputElement).value);
+}
+
+function fillSelect(select: HTMLSelectElement, rows: ReadonlyArray<readonly [string, string]>, placeholder: string): void {
+  select.appendChild(el("option", { text: placeholder, attrs: { value: "" } }));
+  for (const [value, label] of rows) select.appendChild(el("option", { text: label, attrs: { value } }));
+}
+
+function boardKey(pubkey: string, d: string): string {
+  return `${pubkey}:${d}`;
+}
+
+function selectedBoard(): { pubkey: string; d: string } | null {
+  const [pubkey, d] = state.selected.split(":");
+  if (!pubkey || !d) return null;
+  return { pubkey, d };
+}
+
+function renderShell(): void {
+  const root = $("app");
+  root.replaceChildren();
+  const header = el("header", { className: "km-top" });
+  header.append(
+    el("p", { className: "km-brand", text: "KlickyMart" }),
+    el("h1", { text: "Zero-Server Client & Family Task Board" }),
+    el("p", { className: "km-note", testid: "no-nsec-note", text: "No nsec pasting. This client never asks for a secret key. Sign with NIP-07 or a bunker:// remote signer. Keys stay in the signer." }),
+  );
+  root.append(header, relayBar(), identityBar(), banner(), viewNav(), el("p", { className: "km-status", testid: "status", attrs: { id: "status" }, text: state.status }));
+  const main = el("main", { attrs: { id: "main" } });
+  root.append(main);
+  renderMain();
+}
+
+function relayBar(): HTMLElement {
+  const box = el("section", { className: "km-panel", testid: "relay-bar" });
+  box.append(el("h2", { text: "Relay profile" }));
+  const mode = el("div", { className: "km-row" });
+  const pub = el("input", { attrs: { type: "radio", name: "relay-mode", value: "public", id: "mode-public" } });
+  const priv = el("input", { attrs: { type: "radio", name: "relay-mode", value: "private", id: "mode-private" } });
+  if (state.profile.mode === "private") priv.checked = true;
+  else pub.checked = true;
+  mode.append(pub, el("label", { text: "Public Mode", attrs: { for: "mode-public" } }), priv, el("label", { text: "Private / Family Mode", attrs: { for: "mode-private" } }));
+  const pubs = el("textarea", { attrs: { id: "public-relays", rows: "3" } });
+  pubs.value = state.profile.publicRelays.join("\n");
+  const privUrl = el("input", { attrs: { id: "private-relay", type: "text", placeholder: "ws://127.0.0.1:7777", autocomplete: "off" } });
+  privUrl.value = state.profile.privateRelay;
+  const apply = el("button", { text: "Apply relays", attrs: { type: "button", id: "apply-relays" } });
+  apply.dataset.testid = "apply-relays";
+  const guide = renderExternalLink("https://github.com/FloppyKit/klickymart/blob/main/docs/MIRROR.md", "Private family relay setup (docs/MIRROR.md)");
+  guide.dataset.testid = "mirror-link";
+  box.append(mode, el("label", { text: "Public relays (one wss URL per line)" }), pubs, el("label", { text: "Private / Family relay" }), privUrl, apply, guide);
+  const insecure = activeInsecure();
+  if (insecure) box.append(el("p", { className: "km-badge", testid: "insecure-relay-badge", text: "Non-TLS relay. ws:// is limited to loopback, LAN, or Tailscale." }));
+  return box;
+}
+
+function activeInsecure(): boolean {
+  const relays = state.profile.mode === "private" ? [state.profile.privateRelay] : state.profile.publicRelays;
+  return relays.some((r) => {
+    const v = validateRelayUrl(r);
+    return v.ok && v.insecure;
+  });
+}
+
+function identityBar(): HTMLElement {
+  const box = el("section", { className: "km-panel", testid: "identity-bar" });
+  box.append(el("h2", { text: "Identity" }));
+  const pk = sessionPubkey(state.session);
+  box.append(el("p", { testid: "session-kind", text: pk ? `${state.session.kind} ${pk.slice(0, 12)}…` : "Read-only browse. No key required." }));
+  const viewer = el("input", { attrs: { id: "viewer-pubkey", type: "text", placeholder: "optional npub or hex for follows", autocomplete: "off" } });
+  viewer.value = state.viewer;
+  const bunker = el("input", { attrs: { id: "bunker-uri", type: "password", placeholder: "bunker://…?relay=wss://…&secret=…", autocomplete: "off" } });
+  bunker.dataset.testid = "bunker-uri";
+  const row = el("div", { className: "km-row" });
+  row.append(
+    button("Sign in with NIP-07", "nip07-signin"),
+    button("Sign in with NIP-46", "bunker-signin"),
+    button("Sign out", "sign-out"),
+    button("Load follows", "load-follows"),
+  );
+  box.append(el("label", { text: "Viewer follows (optional)" }), viewer, el("label", { text: "bunker:// URI (memory only)" }), bunker, row);
+  return box;
+}
+
+function button(text: string, testid: string): HTMLButtonElement {
+  const b = el("button", { text, attrs: { type: "button" } });
+  b.dataset.testid = testid;
+  return b;
+}
+
+function banner(): HTMLElement {
+  const show = showsPublicTaskWarning(state.profile);
+  const node = el("p", { className: show ? "km-banner" : "km-banner km-hidden", testid: "privacy-banner", text: PUBLIC_TASK_WARNING });
+  if (!show) node.hidden = true;
+  return node;
+}
+
+function viewNav(): HTMLElement {
+  const nav = el("nav", { className: "km-views" });
+  for (const [id, label] of [["stalls", "Local Stalls & Offers"], ["tasks", "Family Task Board"], ["stores", "Store Directory"]] as const) {
+    const b = button(label, `view-${id}`);
+    if (state.view === id) b.classList.add("is-on");
+    nav.append(b);
+  }
+  return nav;
+}
+
+function renderMain(): void {
+  const main = $("main");
+  main.replaceChildren();
+  if (state.view === "stalls") main.append(stallView());
+  else if (state.view === "tasks") main.append(taskView());
+  else main.append(storeView());
+  paintCurrent();
+}
+
+function paintCurrent(): void {
+  if (state.view === "stalls") paintStalls();
+  else if (state.view === "tasks") paintTasks();
+  else paintStores();
+}
+
+function stallView(): HTMLElement {
+  const wrap = el("section", { testid: "view-stalls-panel" });
+  wrap.append(el("h2", { text: "Local Stalls & Offers" }), filters(), stallForm(), offerForm(), el("div", { attrs: { id: "stall-list" } }));
+  return wrap;
+}
+
+function filters(): HTMLElement {
+  const form = el("form", { className: "km-filters", attrs: { id: "area-filter" } });
+  const country = el("select", { attrs: { name: "country", id: "filter-country" } });
+  fillSelect(country, COUNTRIES, "All countries");
+  country.value = state.country;
+  const metro = el("select", { attrs: { name: "metro", id: "filter-metro" } });
+  fillSelect(metro, METROS, "All US metros");
+  metro.disabled = state.country !== "us";
+  metro.value = state.metro;
+  const category = el("select", { attrs: { name: "category", id: "filter-category" } });
+  fillSelect(category, CATEGORIES, "All categories");
+  category.value = state.category;
+  const tag = el("input", { attrs: { name: "tag", id: "filter-tag", placeholder: "tag" } });
+  tag.value = state.tag;
+  form.append(el("label", { text: "Country" }), country, el("label", { text: "US metro" }), metro, el("label", { text: "Category" }), category, el("label", { text: "Tag" }), tag, button("Apply filters", "apply-filters"));
+  return form;
+}
+
+function stallForm(): HTMLFormElement {
+  const form = el("form", { className: "km-form", attrs: { id: "stall-form" } });
+  form.dataset.testid = "stall-form";
+  form.append(el("h3", { text: "Create Task Board (30420)" }));
+  for (const [name, label] of [["d", "Slug"], ["name", "Name"], ["offer", "Offer"], ["place", "Place"], ["when", "When"], ["pay", "Pay"], ["link", "Link (https)"]] as const) {
+    form.append(el("label", { text: label }), el("input", { attrs: { name, autocomplete: "off" } }));
+  }
+  const country = el("select", { attrs: { name: "country" } });
+  fillSelect(country, COUNTRIES, "Country");
+  const metro = el("select", { attrs: { name: "metro" } });
+  fillSelect(metro, METROS, "US metro (optional)");
+  form.append(el("label", { text: "Country" }), country, el("label", { text: "Metro" }), metro, el("button", { text: "Publish Task Board", attrs: { type: "submit" } }));
+  return form;
+}
+
+function offerForm(): HTMLFormElement {
+  const form = el("form", { className: "km-form", attrs: { id: "offer-form" } });
+  form.dataset.testid = "offer-form";
+  form.append(el("h3", { text: "Publish offer (30421)" }));
+  for (const [name, label] of [["d", "Offer slug"], ["name", "Name"], ["price", "Price"], ["note", "Note"], ["link", "Link (https)"], ["tags", "Tags (comma)"]] as const) {
+    form.append(el("label", { text: label }), el("input", { attrs: { name, autocomplete: "off" } }));
+  }
+  const category = el("select", { attrs: { name: "category" } });
+  fillSelect(category, CATEGORIES, "Category");
+  form.append(el("label", { text: "Category" }), category, el("button", { text: "Publish offer", attrs: { type: "submit" } }));
+  return form;
+}
+
+function paintStalls(): void {
+  const host = document.getElementById("stall-list");
+  if (!host) return;
+  host.replaceChildren();
+  const ordered = orderFollowsFirst(newestByKey(state.stalls, (s) => boardKey(s.pubkey, s.d)), state.follows);
+  const shown = filterOnly(ordered, (s) => areaMatches(s.country, s.metro, state.country, state.metro));
+  if (!shown.length) host.append(el("p", { testid: "stall-empty", text: "No stalls in this view." }));
+  for (const stall of shown) {
+    const card = el("article", { className: "km-card", testid: "stall-card" });
+    card.dataset.board = boardKey(stall.pubkey, stall.d);
+    card.append(el("h3", { text: stall.name }), el("p", { text: stall.offer }), el("p", { text: `${stall.place} · ${stall.country}${stall.metro ? " · " + stall.metro : ""}` }), el("p", { text: stall.pay }), el("p", { className: "km-muted", text: stall.pubkey }));
+    if (stall.link) card.append(renderExternalLink(stall.link, stall.link));
+    const offers = orderFollowsFirst(state.offers.filter((o) => o.pubkey === stall.pubkey && o.stall_d === stall.d), state.follows);
+    const filtered = filterOnly(offers, (o) => (!state.category || o.category === state.category) && (!state.tag || o.tags.includes(state.tag)));
+    for (const offer of filtered) {
+      const row = el("div", { className: "km-offer", testid: "offer-card" });
+      row.append(el("p", { text: `${offer.name} ${offer.price}` }), el("p", { text: offer.category }));
+      if (offer.note) row.append(el("p", { text: offer.note }));
+      if (offer.link) row.append(renderExternalLink(offer.link, offer.link));
+      card.append(row);
+    }
+    const pick = button("Use this Task Board", "pick-board");
+    pick.dataset.board = boardKey(stall.pubkey, stall.d);
+    card.append(pick);
+    host.append(card);
+  }
+}
+
+function taskView(): HTMLElement {
+  const wrap = el("section", { testid: "view-tasks-panel" });
+  wrap.append(el("h2", { text: "Family Task Board" }), boardPicker(), taskForm(), el("div", { attrs: { id: "task-list" } }));
+  return wrap;
+}
+
+function boardPicker(): HTMLElement {
+  const box = el("div");
+  const select = el("select", { attrs: { id: "board-picker" } });
+  select.dataset.testid = "board-picker";
+  select.append(el("option", { text: "Select a Task Board", attrs: { value: "" } }));
+  for (const stall of newestByKey(state.stalls, (s) => boardKey(s.pubkey, s.d))) {
+    const value = boardKey(stall.pubkey, stall.d);
+    select.append(el("option", { text: `${stall.name} (${stall.d})`, attrs: { value } }));
+  }
+  select.value = state.selected;
+  box.append(el("label", { text: "Task Board" }), select, button("Load Task Board", "load-board"));
+  return box;
+}
+
+function taskForm(): HTMLFormElement {
+  const form = el("form", { className: "km-form", attrs: { id: "task-form" } });
+  form.dataset.testid = "task-form";
+  form.append(el("h3", { text: "Post Task (420)" }));
+  for (const [name, label] of [["title", "Title"], ["description", "Description"], ["reward", "Reward (optional)"], ["due", "Due note (optional)"]] as const) {
+    const input = name === "description" ? el("textarea", { attrs: { name } }) : el("input", { attrs: { name, autocomplete: "off" } });
+    form.append(el("label", { text: label }), input);
+  }
+  form.append(el("button", { text: "Post Task", attrs: { type: "submit" } }));
+  return form;
+}
+
+function paintTasks(): void {
+  const host = document.getElementById("task-list");
+  if (!host) return;
+  host.replaceChildren();
+  const board = selectedBoard();
+  const needs = board ? state.ingested.needs.filter((n) => n.stall_owner === board.pubkey && n.stall_d === board.d) : state.ingested.needs;
+  const buckets = bucketTasks(orderFollowsFirst(needs, state.follows), state.ingested.fulfillments, state.ingested.acceptances, state.follows, showsPublicTaskWarning(state.profile));
+  host.append(taskColumn("Open", "task-open", buckets.open), taskColumn("Submitted / Waiting Review", "task-submitted", buckets.submitted), taskColumn("Completed & Paid", "task-completed", buckets.completed));
+}
+
+function taskColumn(title: string, testid: string, rows: TaskBucket[]): HTMLElement {
+  const col = el("section", { testid });
+  col.append(el("h3", { text: title }));
+  if (!rows.length) col.append(el("p", { text: "None." }));
+  for (const row of rows) col.append(taskCard(row));
+  return col;
+}
+
+function taskCard(row: TaskBucket): HTMLElement {
+  const card = el("article", { className: "km-card", testid: "task-card" });
+  card.dataset.need = row.need.id;
+  card.append(el("h4", { text: row.need.title }), el("p", { text: row.need.description }));
+  if (row.need.reward) card.append(el("p", { text: `Reward: ${row.need.reward}` }));
+  if (row.need.due) card.append(el("p", { text: `Due: ${row.need.due}` }));
+  for (const claim of row.followedClaims) card.append(el("p", { testid: "claim-note", text: `Claim: ${claim.note}` }));
+  if (row.collapsedClaims.length) {
+    const details = el("details", { testid: "non-followed-disclosure" });
+    details.append(el("summary", { text: `${row.collapsedClaims.length} claims from keys you do not follow` }));
+    for (const claim of row.collapsedClaims) details.append(el("p", { text: claim.note }));
+    card.append(details);
+  }
+  const me = sessionPubkey(state.session);
+  if (row.derived.state !== "completed") {
+    const note = el("input", { attrs: { name: "claim-note", placeholder: "Completion note", autocomplete: "off" } });
+    note.dataset.testid = "claim-note-input";
+    const claim = button("Mark Done / Claim (421)", "claim-task");
+    claim.dataset.need = row.need.id;
+    card.append(note, claim);
+  }
+  if (me && me === row.need.pubkey) {
+    const repost = button("Re-post Task", "repost-task");
+    repost.dataset.need = row.need.id;
+    card.append(repost);
+    if (row.derived.state === "submitted" && row.derived.valid_fulfillments[0]) {
+      card.append(approveForm(row.need, row.derived.valid_fulfillments[0].id, row.derived.valid_fulfillments[0].pubkey));
+    }
+  }
+  if (row.derived.acceptance) {
+    card.append(el("p", { text: `Paid via ${row.derived.acceptance.payout_rail ?? "unspecified"}` }));
+    const proof = row.derived.acceptance.payout_proof ?? "";
+    const qr = lightningQrDataUrl(proof);
+    if (qr) {
+      const img = el("img", { attrs: { alt: "Lightning payment QR" } });
+      img.dataset.testid = "lightning-qr";
+      img.src = qr;
+      card.append(img);
+    }
+    const href = safePaymentHref(proof) ?? lud16ToLightning(proof);
+    if (href) card.append(renderExternalLink(href, href));
+  }
+  return card;
+}
+
+function approveForm(need: ParsedTaskNeed, fulfillmentId: string, worker: string): HTMLFormElement {
+  const form = el("form", { className: "km-form", attrs: { id: `approve-${need.id}` } });
+  form.dataset.testid = "approve-paid";
+  form.dataset.need = need.id;
+  form.dataset.fulfillment = fulfillmentId;
+  form.dataset.worker = worker;
+  const rail = el("select", { attrs: { name: "rail" } });
+  for (const [value, label] of [["cash", "cash"], ["allowance", "allowance"], ["lightning", "lightning"], ["cashu", "cashu"]] as const) {
+    rail.append(el("option", { text: label, attrs: { value } }));
+  }
+  const proof = el("input", { attrs: { name: "proof", placeholder: "note, lightning: invoice, LUD-16, or preimage", autocomplete: "off" } });
+  proof.addEventListener("input", () => {
+    const prev = form.querySelector("img");
+    if (prev) prev.remove();
+    const url = lightningQrDataUrl(proof.value);
+    if (!url) return;
+    const img = el("img", { attrs: { alt: "Lightning payment QR" } });
+    img.dataset.testid = "lightning-qr";
+    img.src = url;
+    form.append(img);
+  });
+  form.append(el("h4", { text: "Approve & Mark Paid (422)" }), rail, proof, el("button", { text: "Approve & Mark Paid", attrs: { type: "submit" } }));
+  return form;
+}
+
+function storeView(): HTMLElement {
+  const wrap = el("section", { testid: "view-stores-panel" });
+  wrap.append(el("h2", { text: "Store Directory & Reviews" }));
+  const form = el("form", { className: "km-filters", attrs: { id: "store-filter" } });
+  const q = el("input", { attrs: { name: "query", placeholder: "domain or name" } });
+  q.value = state.storeFilters.query;
+  const pay = el("select", { attrs: { name: "pay" } });
+  for (const value of ["", "lightning", "btc-onchain", "cashu", "card"]) pay.append(el("option", { text: value || "Any payment rail", attrs: { value } }));
+  pay.value = state.storeFilters.pay;
+  const btcpriv = el("select", { attrs: { name: "btcpriv" } });
+  for (const value of ["", "noacct", "selfhosted", "ecash", "nokyc"]) btcpriv.append(el("option", { text: value || "Any BTC privacy trait", attrs: { value } }));
+  btcpriv.value = state.storeFilters.btcpriv;
+  const guest = el("input", { attrs: { type: "checkbox", name: "guest" } });
+  guest.checked = state.storeFilters.guest;
+  const tos = el("input", { attrs: { type: "checkbox", name: "tos" } });
+  tos.checked = state.storeFilters.tosOk;
+  const reachable = el("input", { attrs: { type: "checkbox", name: "reachable" } });
+  reachable.checked = state.storeFilters.reachable;
+  const follows = el("input", { attrs: { type: "checkbox", name: "include-follows" } });
+  follows.checked = state.includeFollows;
+  follows.dataset.testid = "include-follows";
+  const trusted = el("textarea", { attrs: { name: "trusted", id: "trusted-crawlers", rows: "2" } });
+  trusted.value = state.trusted.join("\n");
+  form.append(
+    el("label", { text: "Search" }), q,
+    el("label", { text: "Payment rail" }), pay,
+    el("label", { text: "BTC privacy" }), btcpriv,
+    el("label", { text: "Guest checkout" }), guest,
+    el("label", { text: "tos:ok" }), tos,
+    el("label", { text: "Reachable" }), reachable,
+    el("label", { text: "Include NIP-02 follows as trusted crawlers" }), follows,
+    el("label", { text: "Trusted crawler pubkeys" }), trusted,
+    button("Apply store filters", "apply-store-filters"),
+    button("Load stores", "load-stores"),
+  );
+  wrap.append(form, el("div", { attrs: { id: "store-list" } }));
+  return wrap;
+}
+
+function paintStores(): void {
+  const host = document.getElementById("store-list");
+  if (!host) return;
+  host.replaceChildren();
+  const authors = trustedAuthorSet(state.trusted, state.follows, state.includeFollows);
+  const mine = state.stores.filter((s) => authors.has(s.pubkey.toLowerCase()));
+  const ordered = orderFollowsFirst(newestByKey(mine, (s) => `${s.pubkey}:${s.domain}`), state.follows);
+  const shown = filterStores(ordered, state.storeFilters);
+  if (!shown.length) host.append(el("p", { testid: "store-empty", text: "No verified store records in this view." }));
+  for (const store of shown) {
+    const card = el("article", { className: "km-card", testid: "store-card" });
+    card.dataset.domain = store.domain;
+    const name = typeof store.record.name === "string" ? store.record.name : store.domain;
+    card.append(el("h3", { text: name }), el("p", { text: store.domain }), el("p", { text: store.status }), el("p", { className: "km-muted", text: store.labels.join(" ") }));
+    const reviews = orderFollowsFirst(state.reviews.filter((r) => r.domain === store.domain), state.follows);
+    for (const review of reviews) {
+      const row = el("p", { testid: "store-review", text: review.note });
+      card.append(row);
+    }
+    host.append(card);
+  }
+}
+
+async function refreshFollows(): Promise<void> {
+  const pk = sessionPubkey(state.session) ?? decodeViewer(state.viewer);
+  if (!pk) {
+    state.follows = new Set();
+    return;
+  }
+  state.follows = await loadFollows(state.profile, pk);
+}
+
+async function refreshShelf(): Promise<void> {
+  const loaded = await loadShelf(state.profile);
+  state.stalls = loaded.stalls;
+  state.offers = loaded.offers;
+  paintStalls();
+}
+
+async function refreshBoard(): Promise<void> {
+  const board = selectedBoard();
+  if (!board) return;
+  state.ingested = await loadBoard(state.profile, board.pubkey, board.d);
+  state.stalls = newestByKey([...state.stalls, ...state.ingested.stalls], (s) => boardKey(s.pubkey, s.d));
+  paintTasks();
+}
+
+async function refreshStores(): Promise<void> {
+  const authors = [...trustedAuthorSet(state.trusted, state.follows, state.includeFollows)];
+  const loaded = await loadStores(state.profile, authors);
+  state.stores = loaded.stores;
+  state.reviews = loaded.reviews;
+  paintStores();
+}
+
+async function onPublish(event: Awaited<ReturnType<typeof signTemplate>>): Promise<void> {
+  const results = await publishEvent(state.profile, event);
+  const summary = results.map((r) => `${r.relay} ${r.status}`).join("; ") || "no relays";
+  setStatus(`Publish: ${summary}`);
+  const host = document.getElementById("status");
+  if (host) host.dataset.testid = "publish-status";
+}
+
+function readProfileFromDom(): RelayProfile {
+  const mode = (document.getElementById("mode-private") as HTMLInputElement | null)?.checked ? "private" : "public";
+  const publicRelays = ((document.getElementById("public-relays") as HTMLTextAreaElement | null)?.value ?? "")
+    .split(/\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const privateRelay = (document.getElementById("private-relay") as HTMLInputElement | null)?.value ?? "";
+  return { mode, publicRelays, privateRelay };
+}
+
+function applyProfile(next: RelayProfile): void {
+  if (next.mode === "private") {
+    const v = validateRelayUrl(next.privateRelay);
+    if (!v.ok) throw new Error(v.reason);
+    next = { ...next, privateRelay: v.url, publicRelays: next.publicRelays };
+  }
+  const pubs: string[] = [];
+  for (const raw of next.publicRelays) {
+    const v = validateRelayUrl(raw);
+    if (!v.ok) throw new Error(v.reason);
+    pubs.push(v.url);
+  }
+  if (next.mode === "public" && pubs.length === 0) throw new Error("Public Mode needs at least one relay");
+  state.profile = { mode: next.mode, publicRelays: pubs.length ? pubs : defaultRelayProfile().publicRelays, privateRelay: next.privateRelay };
+  saveRelayProfile(localStorage, state.profile);
+}
+
+function prefillTask(need: ParsedTaskNeed): void {
+  const form = document.getElementById("task-form") as HTMLFormElement | null;
+  if (!form) return;
+  (form.elements.namedItem("title") as HTMLInputElement).value = need.title;
+  (form.elements.namedItem("description") as HTMLTextAreaElement).value = need.description;
+  (form.elements.namedItem("reward") as HTMLInputElement).value = need.reward ?? "";
+  (form.elements.namedItem("due") as HTMLInputElement).value = need.due ?? "";
+}
+
+async function handleClick(ev: Event): Promise<void> {
+  const t = (ev.target as HTMLElement | null)?.closest("button");
+  if (!t) return;
+  const id = t.dataset.testid ?? "";
+  try {
+    if (id === "view-stalls" || id === "view-tasks" || id === "view-stores") {
+      state.view = id.slice(5) as ViewName;
+      renderShell();
+      if (state.view === "stalls") await refreshShelf();
+      if (state.view === "tasks") await refreshBoard();
+      if (state.view === "stores") await refreshStores();
+      return;
+    }
+    if (id === "apply-relays") {
+      applyProfile(readProfileFromDom());
+      renderShell();
+      setStatus(state.profile.mode === "private" ? "Private / Family Mode. Public relays are not in the pool." : "Public Mode.");
+      return;
+    }
+    if (id === "nip07-signin") {
+      state.session = await signInNip07();
+      state.viewer = sessionPubkey(state.session) ?? "";
+      await refreshFollows();
+      renderShell();
+      setStatus("Signed in with NIP-07.");
+      return;
+    }
+    if (id === "bunker-signin") {
+      const uri = (document.getElementById("bunker-uri") as HTMLInputElement).value;
+      state.session = await signInBunker(uri);
+      (document.getElementById("bunker-uri") as HTMLInputElement).value = "";
+      await refreshFollows();
+      renderShell();
+      setStatus("Signed in with NIP-46. The bunker secret is only in memory.");
+      return;
+    }
+    if (id === "sign-out") {
+      state.session = await signOut(state.session);
+      renderShell();
+      setStatus("Signed out. Signer material cleared.");
+      return;
+    }
+    if (id === "load-follows") {
+      state.viewer = (document.getElementById("viewer-pubkey") as HTMLInputElement).value;
+      const pk = decodeViewer(state.viewer);
+      if (!pk) throw new Error("Viewer must be an npub or 64-hex public key");
+      state.follows = await loadFollows(state.profile, pk);
+      setStatus(`Loaded ${state.follows.size} follows.`);
+      paintStalls();
+      paintTasks();
+      paintStores();
+      return;
+    }
+    if (id === "apply-filters") {
+      const form = document.getElementById("area-filter") as HTMLFormElement;
+      state.country = field(form, "country");
+      state.metro = field(form, "metro");
+      state.category = field(form, "category");
+      state.tag = field(form, "tag").trim().toLowerCase();
+      paintStalls();
+      return;
+    }
+    if (id === "pick-board" || id === "load-board") {
+      const board = t.dataset.board || (document.getElementById("board-picker") as HTMLSelectElement).value;
+      state.selected = board;
+      state.view = "tasks";
+      renderShell();
+      await refreshBoard();
+      return;
+    }
+    if (id === "claim-task") {
+      const card = t.closest("article");
+      const note = (card?.querySelector("[data-testid='claim-note-input']") as HTMLInputElement | null)?.value ?? "";
+      const need = state.ingested.needs.find((n) => n.id === t.dataset.need);
+      if (!need) throw new Error("Task not loaded");
+      const signed = await signTemplate(state.session, buildTaskClaimEvent(need.id, need.pubkey, note));
+      await onPublish(signed);
+      await refreshBoard();
+      return;
+    }
+    if (id === "repost-task") {
+      const need = state.ingested.needs.find((n) => n.id === t.dataset.need);
+      if (!need) throw new Error("Task not loaded");
+      prefillTask(need);
+      const signed = await signTemplate(state.session, buildRepostTaskEvent(need));
+      await onPublish(signed);
+      await refreshBoard();
+      return;
+    }
+    if (id === "apply-store-filters" || id === "load-stores") {
+      const form = document.getElementById("store-filter") as HTMLFormElement;
+      state.storeFilters = {
+        query: field(form, "query"),
+        pay: field(form, "pay"),
+        btcpriv: field(form, "btcpriv"),
+        guest: (form.elements.namedItem("guest") as HTMLInputElement).checked,
+        tosOk: (form.elements.namedItem("tos") as HTMLInputElement).checked,
+        reachable: (form.elements.namedItem("reachable") as HTMLInputElement).checked,
+      };
+      state.includeFollows = (form.elements.namedItem("include-follows") as HTMLInputElement).checked;
+      state.trusted = parsePubkeyList(field(form, "trusted"));
+      if (!state.trusted.length) state.trusted = [DEFAULT_CRAWLER_PUBKEY];
+      localStorage.setItem(TRUSTED_CRAWLER_STORAGE_KEY, JSON.stringify(state.trusted));
+      if (id === "load-stores") await refreshStores();
+      else paintStores();
+      return;
+    }
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Action failed");
+  }
+}
+
+async function handleSubmit(ev: Event): Promise<void> {
+  const form = ev.target as HTMLFormElement;
+  if (!(form instanceof HTMLFormElement)) return;
+  ev.preventDefault();
+  try {
+    if (form.id === "stall-form") {
+      const draft = buildStallEvent({
+        d: field(form, "d"),
+        name: field(form, "name"),
+        offer: field(form, "offer"),
+        place: field(form, "place"),
+        when: field(form, "when"),
+        pay: field(form, "pay"),
+        link: field(form, "link"),
+        country: field(form, "country"),
+        metro: field(form, "metro"),
+      });
+      if (field(form, "link") && !safeHttpsHref(field(form, "link"))) throw new Error("Link must be https");
+      const signed = await signTemplate(state.session, draft);
+      await onPublish(signed);
+      state.selected = boardKey(signed.pubkey, field(form, "d").trim().toLowerCase());
+      await refreshShelf();
+      return;
+    }
+    if (form.id === "offer-form") {
+      const me = sessionPubkey(state.session);
+      const board = selectedBoard();
+      if (!me || !board || board.pubkey !== me) throw new Error("Select your own Task Board before posting an offer");
+      const link = field(form, "link");
+      if (link && !safeHttpsHref(link)) throw new Error("Link must be https");
+      const signed = await signTemplate(state.session, buildOfferEvent({
+        d: field(form, "d"),
+        stallD: board.d,
+        ownerPubkey: me,
+        name: field(form, "name"),
+        price: field(form, "price"),
+        note: field(form, "note"),
+        link,
+        category: field(form, "category"),
+        tags: field(form, "tags").split(",").map((s) => s.trim()).filter(Boolean),
+      }));
+      await onPublish(signed);
+      await refreshShelf();
+      return;
+    }
+    if (form.id === "task-form") {
+      const me = sessionPubkey(state.session);
+      const board = selectedBoard();
+      if (!me || !board || board.pubkey !== me) throw new Error("Select your own Task Board before posting a task");
+      const signed = await signTemplate(state.session, buildTaskNeedEvent({
+        stallD: board.d,
+        ownerPubkey: me,
+        title: field(form, "title"),
+        description: field(form, "description"),
+        reward: field(form, "reward"),
+        due: field(form, "due"),
+      }));
+      await onPublish(signed);
+      await refreshBoard();
+      return;
+    }
+    if (form.dataset.testid === "approve-paid") {
+      const signed = await signTemplate(state.session, buildTaskAcceptanceEvent({
+        needId: form.dataset.need ?? "",
+        fulfillmentId: form.dataset.fulfillment ?? "",
+        workerPubkey: form.dataset.worker ?? "",
+        rail: field(form, "rail") as PayoutChoice,
+        proof: field(form, "proof"),
+        note: "Approved and marked paid.",
+      }));
+      await onPublish(signed);
+      await refreshBoard();
+    }
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Publish failed");
+  }
+}
+
+function boot(): void {
+  state.profile = loadRelayProfile(localStorage);
+  try {
+    const raw = localStorage.getItem(TRUSTED_CRAWLER_STORAGE_KEY);
+    if (raw) {
+      const parsed = parsePubkeyList(JSON.parse(raw).join?.("\n") ?? String(raw));
+      if (parsed.length) state.trusted = parsed;
+    }
+  } catch { /* keep default crawler pubkey */ }
+  installBunkerWipe(() => state.session, (s) => { state.session = s; });
+  const root = document.getElementById("app");
+  if (!root) return;
+  root.addEventListener("click", (ev) => { void handleClick(ev); });
+  root.addEventListener("submit", (ev) => { void handleSubmit(ev); });
+  renderShell();
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => { /* static host may not allow a worker */ });
+  }
+}
+
+boot();

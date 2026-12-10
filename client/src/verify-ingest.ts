@@ -1,0 +1,102 @@
+/** Client-side verification. Future-skewed events never reach a shelf. */
+
+import {
+  buildCrawlRecordFilter,
+  buildStallBoardFilters,
+  buildTaskResponsesFilter,
+  parseCrawlRecordEvent,
+  parseStallEvent,
+  parseStallOfferEvent,
+  parseTaskAcceptanceEvent,
+  parseTaskFulfillmentEvent,
+  parseTaskNeedEvent,
+  verifyNostrEvent,
+  type NostrEvent,
+  type ParsedCrawlRecord,
+  type ParsedStall,
+  type ParsedStallOffer,
+  type ParsedTaskAcceptance,
+  type ParsedTaskFulfillment,
+  type ParsedTaskNeed,
+} from "@klickymart/protocol";
+import { isFutureSkewed } from "./order.js";
+import { reviewDomain, type StoreReview } from "./stores.js";
+
+export interface Ingested {
+  stalls: ParsedStall[];
+  offers: ParsedStallOffer[];
+  needs: ParsedTaskNeed[];
+  fulfillments: ParsedTaskFulfillment[];
+  acceptances: ParsedTaskAcceptance[];
+  stores: ParsedCrawlRecord[];
+  reviews: StoreReview[];
+}
+
+function asEvent(raw: unknown, nowS: number): NostrEvent | null {
+  if (!raw || typeof raw !== "object") return null;
+  const ev = raw as NostrEvent;
+  if (typeof ev.created_at !== "number" || isFutureSkewed(ev.created_at, nowS)) return null;
+  const v = verifyNostrEvent(ev);
+  return v.ok ? ev : null;
+}
+
+export function ingestEvents(rawEvents: readonly unknown[], nowS = Math.floor(Date.now() / 1000)): Ingested {
+  const stalls: ParsedStall[] = [];
+  const offers: ParsedStallOffer[] = [];
+  const needs: ParsedTaskNeed[] = [];
+  const fulfillments: ParsedTaskFulfillment[] = [];
+  const acceptances: ParsedTaskAcceptance[] = [];
+  const stores: ParsedCrawlRecord[] = [];
+  const reviews: StoreReview[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawEvents) {
+    const ev = asEvent(raw, nowS);
+    if (!ev || seen.has(ev.id) || isFutureSkewed(ev.created_at, nowS)) continue;
+    seen.add(ev.id);
+    if (ev.kind === 30420) {
+      const p = parseStallEvent(ev);
+      if (p.ok) stalls.push(p.value);
+    } else if (ev.kind === 30421) {
+      const p = parseStallOfferEvent(ev);
+      if (p.ok) offers.push(p.value);
+    } else if (ev.kind === 420) {
+      const p = parseTaskNeedEvent(ev);
+      if (p.ok) needs.push(p.value);
+    } else if (ev.kind === 421) {
+      const p = parseTaskFulfillmentEvent(ev);
+      if (p.ok) fulfillments.push(p.value);
+    } else if (ev.kind === 422) {
+      const task = parseTaskAcceptanceEvent(ev);
+      if (task.ok && task.value.payout_rail) acceptances.push(task.value);
+      else if (task.ok) acceptances.push(task.value);
+      const domain = reviewDomain(ev.tags);
+      const taskMarkers = ev.tags.some((t) => t[0] === "e" && t[3] === "need");
+      if (domain && !taskMarkers) {
+        reviews.push({ id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, domain, note: ev.content });
+      }
+    } else if (ev.kind === 31420) {
+      const p = parseCrawlRecordEvent(ev, { acceptLegacyNamespace: true });
+      if (p.ok) stores.push(p.value);
+    }
+  }
+  return { stalls, offers, needs, fulfillments, acceptances, stores, reviews };
+}
+
+export function newestByKey<T extends { created_at: number; id: string }>(items: readonly T[], key: (item: T) => string): T[] {
+  const map = new Map<string, T>();
+  for (const item of items) {
+    const prev = map.get(key(item));
+    if (!prev || item.created_at > prev.created_at || (item.created_at === prev.created_at && item.id > prev.id)) {
+      map.set(key(item), item);
+    }
+  }
+  return [...map.values()];
+}
+
+export { buildCrawlRecordFilter, buildStallBoardFilters, buildTaskResponsesFilter };
+
+export function followsFromContact(ev: unknown, nowS = Math.floor(Date.now() / 1000)): string[] {
+  const parsed = asEvent(ev, nowS);
+  if (!parsed || parsed.kind !== 3) return [];
+  return parsed.tags.filter((t) => t[0] === "p" && /^[0-9a-f]{64}$/.test(t[1] ?? "")).map((t) => t[1]!);
+}

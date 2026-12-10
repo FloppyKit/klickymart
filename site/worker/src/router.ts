@@ -565,9 +565,49 @@ async function withRequestMemo(request: Request, env: Env): Promise<Response> {
   return withRequestMemoScope(() => routeRequest(request, env));
 }
 
+const CLIENT_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; connect-src wss: ws:";
+
+function clientSecurityHeaders(extra: Record<string, string> = {}): Headers {
+  const headers = new Headers(extra);
+  headers.set("Content-Security-Policy", CLIENT_CSP);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  return headers;
+}
+
+/** Static zero-server client. No Worker API, no inline script, relays only. */
+async function maybeServeStaticClient(request: Request, env: Env, url: URL): Promise<Response | null> {
+  const path = url.pathname;
+  const clientRoot = "/client";
+  if (path !== clientRoot && !path.startsWith(`${clientRoot}/`)) return null;
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("method not allowed", { status: 405, headers: clientSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }) });
+  }
+  if (path.length === clientRoot.length) {
+    return new Response(null, { status: 308, headers: clientSecurityHeaders({ Location: "/client/", "Cache-Control": "no-store" }) });
+  }
+  if (path.includes("..")) {
+    return new Response("not found", { status: 404, headers: clientSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }) });
+  }
+  const assetPath = path === `${clientRoot}/` ? "/client/index.html" : path;
+  const asset = await env.ASSETS.fetch(new Request(new URL(assetPath, url.origin), { method: "GET" }));
+  if (!asset.ok) {
+    return new Response("not found", { status: 404, headers: clientSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }) });
+  }
+  const headers = clientSecurityHeaders();
+  const type = asset.headers.get("Content-Type");
+  if (type) headers.set("Content-Type", type);
+  headers.set("Cache-Control", "public, max-age=60");
+  if (request.method === "HEAD") return new Response(null, { status: 200, headers });
+  return new Response(asset.body, { status: 200, headers });
+}
+
 async function routeRequest(request: Request, env: Env): Promise<Response> {
+  const earlyUrl = new URL(request.url);
+  const clientRes = await maybeServeStaticClient(request, env, earlyUrl);
+  if (clientRes) return clientRes;
   setCustodialZapperKeys(env.CUSTODIAL_ZAPPER_KEYS);
-  const url = new URL(request.url);
+  const url = earlyUrl;
   const origin = env.SITE_ORIGIN || `${url.protocol}//${url.host}`;
   const path = url.pathname.replace(/\/$/, "") || "/";
 

@@ -3,7 +3,10 @@ secrets/
 .venv/
 __pycache__/
 crawler/out/
+node_modules/
 site/node_modules/
+client/test-results/
+client/playwright-report/
 site/.wrangler/
 site/e2e/test-results/
 site/test-results/

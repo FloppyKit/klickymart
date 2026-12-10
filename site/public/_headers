@@ -1,4 +1,15 @@
 # KM-006 / minor P2: every static asset gets the strict CSP and nosniff (not only /bot). Worker HTML sets its own.
+# /client is the zero-server mirror: connect-src is relays only, no inline style, no same-origin API.
+/client/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; connect-src wss: ws:
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
+/client/
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; object-src 'none'; connect-src wss: ws:
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'
   X-Content-Type-Options: nosniff

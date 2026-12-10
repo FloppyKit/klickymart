@@ -1,0 +1,57 @@
+:root {
+  color-scheme: dark;
+  --bg: #12141a;
+  --panel: #1c2030;
+  --ink: #e7e4da;
+  --muted: #b7b1a4;
+  --line: #3a4158;
+  --warn: #f0c674;
+  --accent: #8fd0c0;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.45 "Iowan Old Style", Palatino, Georgia, serif;
+}
+h1, h2, h3, h4 { font-weight: 600; line-height: 1.2; }
+a { color: var(--accent); }
+button, input, select, textarea {
+  font: inherit;
+  color: var(--ink);
+  background: #0e1016;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+button { cursor: pointer; }
+button.is-on { border-color: var(--accent); }
+.km-top, .km-panel, .km-card, .km-form, .km-filters { margin: 0.75rem; }
+.km-panel, .km-card, .km-form, .km-filters {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.75rem;
+}
+.km-note, .km-muted { color: var(--muted); }
+.km-banner {
+  margin: 0.75rem;
+  padding: 0.8rem 1rem;
+  background: #3a2a12;
+  color: var(--warn);
+  border: 2px solid var(--warn);
+  border-radius: 8px;
+  font-weight: 700;
+}
+.km-hidden { display: none; }
+.km-badge {
+  display: inline-block;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--warn);
+  color: var(--warn);
+}
+.km-row, .km-views { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0.75rem; }
+.km-form, .km-filters { display: grid; gap: 0.35rem; }
+.km-card img { width: 160px; height: 160px; background: #fff; }
+.km-status { margin: 0.75rem; }
