@@ -55,8 +55,12 @@ async function startRelay(): Promise<Relay> {
         socket.send(JSON.stringify(["OK", ev.id, true, ""]));
       } else if (msg[0] === "REQ") {
         const sub = String(msg[1]);
-        const filters = msg.slice(2) as Record<string, unknown>[];
-        const hits = [...events.values()].filter((ev) => filters.some((f) => matchFilter(f, ev)));
+        const filters = msg.slice(2);
+        if (filters.some((f) => !f || typeof f !== "object" || Array.isArray(f))) {
+          socket.send(JSON.stringify(["CLOSED", sub, "ERROR: bad req: provided filter is not an object"]));
+          return;
+        }
+        const hits = [...events.values()].filter((ev) => filters.some((f) => matchFilter(f as Record<string, unknown>, ev)));
         for (const ev of hits) socket.send(JSON.stringify(["EVENT", sub, ev]));
         socket.send(JSON.stringify(["EOSE", sub]));
       } else if (msg[0] === "CLOSE") {
@@ -244,6 +248,16 @@ test("zero-server litmus: three views, task loop, private isolation", async ({ p
   expect([...priv.events.values()].some((ev) => String(ev.content).includes("family relay"))).toBe(true);
   expect([...pub.events.values()].some((ev) => String(ev.content).includes("family relay"))).toBe(false);
   expect(leaked).toEqual([]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const view of ["view-stalls", "view-tasks", "view-stores"]) {
+    await page.getByTestId(view).click();
+    const widths = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth);
+  }
 
   await http.close();
   await pub.close();

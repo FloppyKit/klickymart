@@ -13,7 +13,7 @@ import { installBunkerWipe, signInBunker, signOut, type Session } from "../src/i
 import { renderAfterSignIn } from "../src/app";
 import { areaMatches, filterOnly, isFutureSkewed, orderFollowsFirst } from "../src/order";
 import { activeRelays, bunkerOutsidePrivatePool, showsPublicTaskWarning, PUBLIC_TASK_WARNING, BUNKER_ISOLATION_WARNING, type RelayProfile } from "../src/profiles";
-import { publishToRelays, queryWithTimeout, withRelayPool, PUBLISH_TIMEOUT_MS, EOSE_TIMEOUT_MS, type PoolLike } from "../src/pool";
+import { createPool, publishToRelays, queryWithTimeout, withRelayPool, PUBLISH_TIMEOUT_MS, EOSE_TIMEOUT_MS, type PoolLike } from "../src/pool";
 import { paymentQrText, lightningQrDataUrl } from "../src/qr";
 import { filtersForStoreReviews, loadBoard, loadFollows, loadShelf, loadStores } from "../src/relay-client";
 import { validateRelayUrl } from "../src/relay-url";
@@ -655,10 +655,15 @@ describe("one hung relay does not fail the read", () => {
           try { msg = JSON.parse(String(data)) as unknown[]; } catch { return; }
           if (msg[0] !== "REQ") return;
           const sub = String(msg[1]);
-          const filters = msg.slice(2) as Array<{ kinds?: number[] }>;
-          const wantsStall = filters.some((f) => Array.isArray(f.kinds) && f.kinds.includes(30420));
-          if (wantsStall || filters.length === 0) socket.send(JSON.stringify(["EVENT", sub, stall]));
-          else if (JSON.stringify(filters).includes("30420")) socket.send(JSON.stringify(["EVENT", sub, stall]));
+          const filters = msg.slice(2);
+          if (filters.some((f) => !f || typeof f !== "object" || Array.isArray(f))) {
+            socket.send(JSON.stringify(["CLOSED", sub, "ERROR: bad req: provided filter is not an object"]));
+            return;
+          }
+          const typed = filters as Array<{ kinds?: number[] }>;
+          const wantsStall = typed.some((f) => Array.isArray(f.kinds) && f.kinds.includes(30420));
+          if (wantsStall || typed.length === 0) socket.send(JSON.stringify(["EVENT", sub, stall]));
+          else if (JSON.stringify(typed).includes("30420")) socket.send(JSON.stringify(["EVENT", sub, stall]));
           socket.send(JSON.stringify(["EOSE", sub]));
         });
       });
@@ -680,6 +685,62 @@ describe("one hung relay does not fail the read", () => {
       }
     } finally {
       await Promise.all(servers.map((wss) => new Promise<void>((resolve) => wss.close(() => resolve()))));
+    }
+  }, 15000);
+});
+
+describe("strict NIP-01 REQ filters", () => {
+  it("sends plain filter objects on the wire and returns matching events", async () => {
+    const owner = sk();
+    const now = Math.floor(Date.now() / 1000) - 20;
+    const stall = sign(buildStallEvent({
+      d: "home-tasks", name: "Home", offer: "Tasks", place: "Kitchen", when: "Tonight", pay: "cash", link: "", country: "us", metro: "",
+    }, now), owner);
+    const frames: string[] = [];
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    const url = await new Promise<string>((resolve, reject) => {
+      wss.on("error", reject);
+      wss.on("listening", () => {
+        const addr = wss.address();
+        if (!addr || typeof addr === "string") throw new Error("no port");
+        resolve(`ws://127.0.0.1:${addr.port}`);
+      });
+      wss.on("connection", (socket) => {
+        socket.on("message", (data) => {
+          const text = String(data);
+          frames.push(text);
+          let msg: unknown[];
+          try { msg = JSON.parse(text) as unknown[]; } catch { return; }
+          if (msg[0] !== "REQ") return;
+          const sub = String(msg[1]);
+          const filters = msg.slice(2);
+          if (filters.some((f) => !f || typeof f !== "object" || Array.isArray(f))) {
+            socket.send(JSON.stringify(["CLOSED", sub, "ERROR: bad req: provided filter is not an object"]));
+            return;
+          }
+          const wantsStall = (filters as Array<{ kinds?: number[] }>).some((f) => Array.isArray(f.kinds) && f.kinds.includes(30420));
+          if (wantsStall) socket.send(JSON.stringify(["EVENT", sub, stall]));
+          socket.send(JSON.stringify(["EOSE", sub]));
+        });
+      });
+    });
+    const pool = createPool();
+    try {
+      const raw = await queryWithTimeout(pool, [url], [{ kinds: [30420], limit: 5 }], 2000);
+      const reqs = frames.map((text) => JSON.parse(text) as unknown[]).filter((msg) => msg[0] === "REQ");
+      expect(reqs.length).toBeGreaterThan(0);
+      for (const msg of reqs) {
+        const filters = msg.slice(2);
+        expect(filters.length).toBeGreaterThan(0);
+        for (const filter of filters) {
+          expect(filter && typeof filter === "object" && !Array.isArray(filter)).toBe(true);
+        }
+      }
+      expect(raw.some((ev) => !!ev && typeof ev === "object" && (ev as { id?: string }).id === stall.id)).toBe(true);
+    } finally {
+      pool.close([url]);
+      pool.destroy();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
   }, 15000);
 });

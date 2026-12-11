@@ -25,6 +25,12 @@ button, input, select, textarea {
   border-radius: 6px;
   padding: 0.35rem 0.5rem;
 }
+input:not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  min-width: 0;
+  max-width: 100%;
+}
 button { cursor: pointer; }
 button.is-on { border-color: var(--accent); }
 .km-top, .km-panel, .km-card, .km-form, .km-filters { margin: 0.75rem; }
@@ -53,5 +59,16 @@ button.is-on { border-color: var(--accent); }
 }
 .km-row, .km-views { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0.75rem; }
 .km-form, .km-filters { display: grid; gap: 0.35rem; }
+.km-form > *,
+.km-filters > * { min-width: 0; }
+.km-form input:not([type="checkbox"]):not([type="radio"]),
+.km-form select,
+.km-form textarea,
+.km-filters input:not([type="checkbox"]):not([type="radio"]),
+.km-filters select,
+.km-filters textarea {
+  width: 100%;
+}
+.km-card, .km-note, .km-status, .km-banner { overflow-wrap: anywhere; }
 .km-card img { width: 160px; height: 160px; background: #fff; }
 .km-status { margin: 0.75rem; }

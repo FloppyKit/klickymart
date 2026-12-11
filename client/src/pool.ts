@@ -14,7 +14,7 @@ export interface PublishResult {
 export interface PoolLike {
   publish(relays: string[], event: unknown): Promise<unknown> | Array<Promise<unknown>>;
   querySync?(relays: string[], filter: Record<string, unknown>, params?: { maxWait?: number }): Promise<unknown[]>;
-  subscribeMany?(relays: string[], filters: Record<string, unknown>[], params: {
+  subscribeMany?(relays: string[], filter: Record<string, unknown>, params: {
     onevent?: (ev: unknown) => void;
     oneose?: () => void;
     onclose?: (reasons: string[]) => void;
@@ -120,7 +120,7 @@ async function queryRelay(
           finish();
         }, timeoutMs));
         try {
-          sub = pool.subscribeMany!([relay], [filter], {
+          sub = pool.subscribeMany!([relay], filter, {
             onevent(ev) { events.push(ev); },
             oneose() { queueMicrotask(finish); },
             onclose(reasons) {
