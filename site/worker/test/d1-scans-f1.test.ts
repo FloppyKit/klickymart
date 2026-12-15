@@ -19,6 +19,7 @@ import { encodeBolt11ForTest } from "../src/bolt11";
 import { loadTips, summarize } from "../src/tips";
 import { loadAggregates } from "../src/experience";
 import { utcDay } from "../src/agent-visits";
+import { clearTierCache } from "../src/submissions";
 import { measure, meteredDb, meteredEnv, type MeteredDb } from "./helpers/d1-meter";
 
 const D = "store.google.com";
@@ -111,6 +112,8 @@ describe("F1 B8: a cache hit still counts the visit", () => {
     await cached(async () => {
       const before = await visits();
       const req = () => get("/q?q=lamp");
+      // Earlier cases in this file warm the per-database tier cache. Drop it so this miss still does the tier read.
+      clearTierCache();
       const first = await measure(m, () => handleRequest(req(), e)); // miss: renders and stores
       const hit = await measure(m, () => handleRequest(req(), e)); // hit: serves from the edge cache
       expect(first.queries).toBeGreaterThan(1);

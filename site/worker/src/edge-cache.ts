@@ -13,7 +13,7 @@
  *   entries (`/q?q=x&junk=1` and `/q?q=x` share one key). Every param that changes a body is in the key.
  * - Responses that depend on the request (cookies, live upstream fetches) are not cached; the handlers of the routes here
  *   read no session and make no outbound call, except /offers and MCP find_offers with live=1, which are excluded below.
- * - TTLs are per route (below) and short: 60-120 s. The served body may therefore be up to one TTL old, and nothing else.
+ * - TTLs are per route (below) and short: 60-300 s. The served body may therefore be up to one TTL old, and nothing else.
  */
 import { KNOWN_PARAMS, validateQueryParams } from "./query";
 
@@ -25,20 +25,20 @@ export function setEdgeCacheEnabled(v: boolean | null): void { override = v; }
 export function edgeCacheOn(env: { KM_EDGE_CACHE?: string }): boolean { return override ?? !off(env.KM_EDGE_CACHE); }
 
 /** TTL per route, in seconds, chosen from how fresh that route has to be:
- * - /           120 s: the home page lists index rows; the index only changes on an ingest.
+ * - /           300 s: the home page lists index rows; the index only changes on an ingest.
  * - /chart     120 s: ranking over community notes; the JSON already answered max-age=60.
  * - /chart.json 120 s: same data as /chart.
  * - /q          60 s:  a directory query; scrapers loop on this one, and 60 s is the freshness the JSON promised anyway.
  * - /check      60 s:  store facts; the HTML form already answered max-age=60.
- * - /alternatives 120 s: derived from the index only.
+ * - /alternatives 300 s: derived from the index only.
  * - /offers     60 s:  offers come from the embedded crawl file, not D1.
- * - /records,/merchant 60 s: store card + reviews + tips + community block.
+ * - /records,/merchant 300 s: store card + reviews + tips + community block.
  * - /tips.json,/curators.json 60 s: zaps arrive with the daily relay catch-up, so 60 s is fresh enough.
  * - /flags.json 120 s: the flag cache only changes when a note or report is written.
  * - MCP read tools 60 s: search_merchants / find_offers / get_record answer the same way as the GETs above. */
 export const CACHE_TTLS = {
-  "/": 120, "/chart": 120, "/chart.json": 120, "/q": 60, "/check": 60, "/alternatives": 120, "/offers": 60,
-  "/records": 60, "/merchant": 60, "/tips.json": 60, "/curators.json": 60, "/flags.json": 120, mcp: 60,
+  "/": 300, "/chart": 120, "/chart.json": 120, "/q": 60, "/check": 60, "/alternatives": 300, "/offers": 60,
+  "/records": 300, "/merchant": 300, "/tips.json": 60, "/curators.json": 60, "/flags.json": 120, mcp: 60,
 } as const;
 
 /** Cache keys live on their own host so they can never be confused with a real request URL. */

@@ -1,4 +1,5 @@
 import { visibleSql } from "./takedown";
+import { KEY_FIRST_SEEN_CHUNK } from "./key-age";
 import { hmac } from "@noble/hashes/hmac.js";
 import { takeAll } from "./ratelimit";
 import { BIG_NIP05_PROVIDERS } from "./nip05";
@@ -322,50 +323,93 @@ export function tierLabel(t: Tier, o: { src: string; flags?: SubmitFlag[]; n?: n
 }
 
 type RawLike = Record<string, unknown> | null;
+type NoteRow = { id: string; d: string; pubkey: string; created_at: number; proof_status: string | null; kind: number };
+type SubRow = { submitter: string; submitter_kind: string; created_at: number; flags: SubmitFlag[] };
+/** Bulk inputs for every domain. Keyed by the D1 binding, not by the requested domains: the queries do not filter on
+ * domain, so a crawl of distinct /merchant/<d> pages was missing a domains.join(",") cache on every hit (2026-12-15). */
+type TierBulk = {
+  at: number; db: D1Database; subs: Map<string, SubRow>; notes: NoteRow[]; flagW: Map<string, number>;
+  firstSeen: Map<string, number>; dnsClaims: Map<string, string>; claims: Set<string>; repAll: Map<string, number>;
+};
+let DB_CACHE: TierBulk | null = null;
 let CACHE: { at: number; key: string; map: Map<string, TrustInfo> } | null = null;
-export function clearTierCache() { CACHE = null; }
+export function clearTierCache() { CACHE = null; DB_CACHE = null; }
 
-/** Trust tiers for domains. `rawOf(d)` gives the crawl record (for protocol endpoints). A few bulk queries, cached 60 s. */
+/** First-seen for the note authors only. Same timestamp math as the old whole-table GROUP BY, for those pubkeys.
+ * Zero authors does not touch nostr_events or experiences. */
+async function firstSeenForNotes(db: D1Database, notes: NoteRow[]): Promise<Map<string, number>> {
+  const firstSeen = new Map<string, number>();
+  const notePubkeys = [...new Set(notes.map((n) => n.pubkey))];
+  if (notePubkeys.length === 0) return firstSeen;
+  for (let i = 0; i < notePubkeys.length; i += KEY_FIRST_SEEN_CHUNK) {
+    const chunk = notePubkeys.slice(i, i + KEY_FIRST_SEEN_CHUNK);
+    const ph = chunk.map(() => "?").join(",");
+    try { for (const r of (await db.prepare(`SELECT pubkey, MIN(first_seen) AS t FROM nostr_events WHERE pubkey IN (${ph}) AND ${visibleSql("nostr_events")} GROUP BY pubkey`).bind(...chunk).all<{ pubkey: string; t: number }>()).results ?? []) firstSeen.set(r.pubkey, r.t); } catch { /* */ }
+    try { for (const r of (await db.prepare(`SELECT pubkey, MIN(received_day) AS day FROM experiences WHERE pubkey IN (${ph}) AND ${visibleSql("experiences")} GROUP BY pubkey`).bind(...chunk).all<{ pubkey: string; day: string }>()).results ?? []) {
+      const t = Math.floor(Date.parse(`${r.day}T00:00:00Z`) / 1000); const cur = firstSeen.get(r.pubkey);
+      if (Number.isFinite(t) && (cur === undefined || t < cur)) firstSeen.set(r.pubkey, t);
+    } } catch { /* */ }
+  }
+  return firstSeen;
+}
+
+/** One read of the tables computeTrustTiers folds. Cached maps and arrays are read-only after this returns: callers
+ * must not push onto `subs` flag arrays. `repAll` is always filled; skipRep selects an empty map at use time. */
+async function loadTierBulk(db: D1Database, now: number): Promise<TierBulk> {
+  const subs = new Map<string, SubRow>();
+  const notes: NoteRow[] = []; const flagW = new Map<string, number>();
+  const claims = new Set<string>(); const repAll = new Map<string, number>(); const dnsClaims = new Map<string, string>();
+  try {
+    for (const r of (await db.prepare("SELECT domain, submitter, submitter_kind, created_at, flags_json FROM store_submissions WHERE status = 'queued' ORDER BY created_at ASC").all<{ domain: string; submitter: string; submitter_kind: string; created_at: number; flags_json: string }>()).results ?? []) {
+      const f = JSON.parse(r.flags_json) as SubmitFlag[];
+      const prev = subs.get(r.domain);
+      if (!prev) subs.set(r.domain, { submitter: r.submitter, submitter_kind: r.submitter_kind, created_at: r.created_at, flags: f });
+      else for (const x of f) if (!prev.flags.some((y) => y.flag === x.flag)) prev.flags.push(x);
+      if (isTierFlagged(f)) repAll.set(r.submitter, (repAll.get(r.submitter) ?? 0) - 2);
+    }
+  } catch { /* migration pending */ }
+  try { notes.push(...((await db.prepare(`SELECT id, d, pubkey, created_at, proof_status, kind FROM experiences WHERE kind = 422 AND basis = 'visit' AND ${visibleSql("experiences")}`).all<NoteRow>()).results ?? [])); } catch { /* */ }
+  try { notes.push(...((await db.prepare(`SELECT id, d, pubkey, created_at, NULL AS proof_status, kind FROM nostr_events WHERE kind = 421 AND d IS NOT NULL AND pubkey != '138fdf32b9275166bf20083f97e1fa31a6c271dd0c15725a26258084c3b52dcb' AND id NOT IN (SELECT id FROM revoked_events) AND ${visibleSql("nostr_events")}`).all<NoteRow>()).results ?? [])); } catch { /* */ }
+  try { for (const r of (await db.prepare("SELECT id, weight, reasons_json FROM note_flags").all<{ id: string; weight: number; reasons_json: string }>()).results ?? []) if (r.reasons_json !== "[]") flagW.set(r.id, r.weight); } catch { /* */ }
+  // KM-007: a key's age is when KlickyMart first saw it (ingest time), not the author-chosen created_at.
+  const firstSeen = await firstSeenForNotes(db, notes);
+  try { for (const r of (await db.prepare("SELECT domain, pubkey FROM store_claims WHERE status = 'active'").all<{ domain: string; pubkey: string }>()).results ?? []) dnsClaims.set(r.domain, r.pubkey); } catch { /* migration pending */ }
+  // KM-005: a NIP-05 store claim needs the domain identity "_@<store domain>" (not any user name), the NIP-05 domain must
+  // equal the record's d, and open NIP-05 providers never count (a user handle there says nothing about owning the store).
+  try { for (const r of (await db.prepare("SELECT n.domain AS d, n.pubkey AS pk, n.nip05 AS nip05 FROM nip05_checks n JOIN site_records s ON s.pubkey = n.pubkey AND s.d = n.domain WHERE n.status = 'verified'").all<{ d: string; pk: string; nip05: string | null }>()).results ?? []) {
+    const id = String(r.nip05 ?? "").toLowerCase(); const dd = String(r.d).toLowerCase();
+    if ((id === `_@${dd}` || id === dd) && !BIG_NIP05_PROVIDERS.has(dd)) claims.add(`${r.d}|${r.pk}`);
+  } } catch { /* */ }
+  return { at: now, db, subs, notes, flagW, firstSeen, dnsClaims, claims, repAll };
+}
+
+/** Trust tiers for domains. `rawOf(d)` gives the crawl record (for protocol endpoints). Bulk inputs cached 60 s per database. */
 export async function computeTrustTiers(db: D1Database | undefined, domains: string[], rawOf: (d: string) => RawLike, now = Date.now(), opts: { skipRep?: boolean; noCache?: boolean } = {}): Promise<Map<string, TrustInfo>> {
   const key = domains.join(",");
   if (!opts.noCache && !opts.skipRep && CACHE && CACHE.key === key && now - CACHE.at < 60_000) return CACHE.map;
   const nowS = Math.floor(now / 1000);
   const want = new Set(domains);
-  const subs = new Map<string, { submitter: string; submitter_kind: string; created_at: number; flags: SubmitFlag[] }>();
-  type B = { id: string; d: string; pubkey: string; created_at: number; proof_status: string | null; kind: number };
-  let notes: B[] = []; const flagW = new Map<string, number>(); const firstSeen = new Map<string, number>();
-  const claims = new Set<string>(); const rep = new Map<string, number>(); const dnsClaims = new Map<string, string>();
+  let bulk: TierBulk | null = null;
   if (db) {
-    try {
-      for (const r of (await db.prepare("SELECT domain, submitter, submitter_kind, created_at, flags_json FROM store_submissions WHERE status = 'queued' ORDER BY created_at ASC").all<{ domain: string; submitter: string; submitter_kind: string; created_at: number; flags_json: string }>()).results ?? []) {
-        const f = JSON.parse(r.flags_json) as SubmitFlag[];
-        const prev = subs.get(r.domain);
-        if (!prev) subs.set(r.domain, { submitter: r.submitter, submitter_kind: r.submitter_kind, created_at: r.created_at, flags: f });
-        else for (const x of f) if (!prev.flags.some((y) => y.flag === x.flag)) prev.flags.push(x);
-        if (!opts.skipRep && isTierFlagged(f)) rep.set(r.submitter, (rep.get(r.submitter) ?? 0) - 2);
-      }
-    } catch { /* migration pending */ }
-    try { notes = ((await db.prepare(`SELECT id, d, pubkey, created_at, proof_status, kind FROM experiences WHERE kind = 422 AND basis = 'visit' AND ${visibleSql("experiences")}`).all<B>()).results ?? []); } catch { /* */ }
-    try { notes.push(...((await db.prepare(`SELECT id, d, pubkey, created_at, NULL AS proof_status, kind FROM nostr_events WHERE kind = 421 AND d IS NOT NULL AND pubkey != '138fdf32b9275166bf20083f97e1fa31a6c271dd0c15725a26258084c3b52dcb' AND id NOT IN (SELECT id FROM revoked_events) AND ${visibleSql("nostr_events")}`).all<B>()).results ?? [])); } catch { /* */ }
-    try { for (const r of (await db.prepare("SELECT id, weight, reasons_json FROM note_flags").all<{ id: string; weight: number; reasons_json: string }>()).results ?? []) if (r.reasons_json !== "[]") flagW.set(r.id, r.weight); } catch { /* */ }
-    // KM-007: a key's age is when KlickyMart first saw it (ingest time), not the author-chosen created_at.
-    try { for (const r of (await db.prepare(`SELECT pubkey, MIN(first_seen) AS t FROM nostr_events WHERE ${visibleSql("nostr_events")} GROUP BY pubkey`).all<{ pubkey: string; t: number }>()).results ?? []) firstSeen.set(r.pubkey, r.t); } catch { /* */ }
-    try { for (const r of (await db.prepare(`SELECT pubkey, MIN(received_day) AS day FROM experiences WHERE ${visibleSql("experiences")} GROUP BY pubkey`).all<{ pubkey: string; day: string }>()).results ?? []) {
-      const t = Math.floor(Date.parse(`${r.day}T00:00:00Z`) / 1000); const cur = firstSeen.get(r.pubkey);
-      if (Number.isFinite(t) && (cur === undefined || t < cur)) firstSeen.set(r.pubkey, t);
-    } } catch { /* */ }
-    try { for (const r of (await db.prepare("SELECT domain, pubkey FROM store_claims WHERE status = 'active'").all<{ domain: string; pubkey: string }>()).results ?? []) dnsClaims.set(r.domain, r.pubkey); } catch { /* migration pending */ }
-    // KM-005: a NIP-05 store claim needs the domain identity "_@<store domain>" (not any user name), the NIP-05 domain must
-    // equal the record's d, and open NIP-05 providers never count (a user handle there says nothing about owning the store).
-    try { for (const r of (await db.prepare("SELECT n.domain AS d, n.pubkey AS pk, n.nip05 AS nip05 FROM nip05_checks n JOIN site_records s ON s.pubkey = n.pubkey AND s.d = n.domain WHERE n.status = 'verified'").all<{ d: string; pk: string; nip05: string | null }>()).results ?? []) {
-      const id = String(r.nip05 ?? "").toLowerCase(); const dd = String(r.d).toLowerCase();
-      if ((id === `_@${dd}` || id === dd) && !BIG_NIP05_PROVIDERS.has(dd)) claims.add(`${r.d}|${r.pk}`);
-    } } catch { /* */ }
+    const hit = !opts.noCache && DB_CACHE && DB_CACHE.db === db && now - DB_CACHE.at < 60_000 ? DB_CACHE : null;
+    if (hit) bulk = hit;
+    else {
+      bulk = await loadTierBulk(db, now);
+      if (!opts.noCache) DB_CACHE = bulk;
+    }
   }
+  // Cached collections stay read-only. skipRep must not see repAll (that map is an input to the reputation it is scoring).
+  const subs = bulk?.subs ?? new Map<string, SubRow>();
+  const notes = bulk?.notes ?? [];
+  const flagW = bulk?.flagW ?? new Map<string, number>();
+  const firstSeen = bulk?.firstSeen ?? new Map<string, number>();
+  const dnsClaims = bulk?.dnsClaims ?? new Map<string, string>();
+  const claims = bulk?.claims ?? new Set<string>();
+  const rep = opts.skipRep ? new Map<string, number>() : (bulk?.repAll ?? new Map<string, number>());
   const strongKeys = new Set(notes.filter((n) => flagW.get(n.id) === 0).map((n) => n.pubkey));
   const domsByKey = new Map<string, Set<string>>();
   for (const n of notes) if (!flagW.has(n.id)) (domsByKey.get(n.pubkey) ?? domsByKey.set(n.pubkey, new Set()).get(n.pubkey)!).add(n.d);
-  const byD = new Map<string, B[]>();
+  const byD = new Map<string, NoteRow[]>();
   for (const n of notes) if (want.has(n.d)) (byD.get(n.d) ?? byD.set(n.d, []).get(n.d)!).push(n);
   const out = new Map<string, TrustInfo>();
   for (const d of domains) {
@@ -414,7 +458,7 @@ export async function computeTrustTiers(db: D1Database | undefined, domains: str
       ...(sub ? { submitted_by: sub.submitter_kind === "anon" ? "anonymous" : sub.submitter, submitted_at: new Date(sub.created_at * 1000).toISOString() } : {}),
       seen: { weighted, keys: perKey.size, real_keys: real, basis_notes: list.length, flagged_notes: flaggedNotes.length }, trust_ts: new Date(now).toISOString() });
   }
-  if (!opts.skipRep) CACHE = { at: now, key, map: out };
+  if (!opts.noCache && !opts.skipRep) CACHE = { at: bulk?.at ?? now, key, map: out };
   return out;
 }
 
