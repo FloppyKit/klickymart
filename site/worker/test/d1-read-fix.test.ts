@@ -3,7 +3,7 @@ import { env } from "cloudflare:test";
 import { clearVisitsTodayCache, recordAgentVisit, visitsToday } from "../src/agent-visits";
 import { CACHE_TTLS } from "../src/edge-cache";
 import { KEY_FIRST_SEEN_CHUNK } from "../src/key-age";
-import { clearTierCache, computeTrustTiers } from "../src/submissions";
+import { clearTierCache, computeTrustTiers, SEEN_RULE, submitterRep } from "../src/submissions";
 import { meteredDb } from "./helpers/d1-meter";
 
 /** GO-KM-D1-READ-FIX: firstSeen follows note authors, bulk tier inputs are cached per database, and the ingest
@@ -141,6 +141,38 @@ describe("GO-KM-D1-READ-FIX computeTrustTiers", () => {
     await computeTrustTiers(m.db, ["d.example.com"], () => null, now + 4_000 + 60_000);
     expect(m.queries()).toBe(cold);
     clearTierCache();
+  });
+
+  it("skipRep ignores a DB cache warmed before the submitter's queued row", async () => {
+    const nowMs = Date.now();
+    const nowS = Math.floor(nowMs / 1000);
+    const domain = "warm-race.example";
+    const submitter = hex(0xd1);
+    const keyA = hex(0xd2);
+    const keyB = hex(0xd3);
+    const aged = nowS - 90 * DAY;
+    const keys = [submitter, keyA, keyB];
+    for (let i = 0; i < keys.length; i++) {
+      await env.DB.prepare("INSERT INTO experiences (id,kind,d,pubkey,created_at,structured,content,raw_json,source,received_day,basis) VALUES (?,?,?,?,?,1,'','{}','post',?,'visit')")
+        .bind(hex(0xb10000 + i), 422, domain, keys[i], nowS - DAY, new Date(nowMs).toISOString().slice(0, 10)).run();
+      await env.DB.prepare("INSERT INTO nostr_events (id,kind,pubkey,created_at,d,raw_json,first_seen,relays) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(hex(0xb20000 + i), 0, keys[i], aged, null, "{}", aged, "t").run();
+    }
+    clearTierCache();
+    await computeTrustTiers(env.DB, ["other.example"], () => null, nowMs);
+    const subAt = nowS - 2 * DAY;
+    await env.DB.prepare("INSERT INTO store_submissions (id,domain,input_host,category,note,evidence_url,via,submitter_kind,submitter,ip_hash,event_id,status,reason,flags_json,review,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind("sub-warm-race", domain, domain, null, "", null, "post", "npub", submitter, null, null, "queued", null, "[]", 0, subAt).run();
+    const seen = (await computeTrustTiers(env.DB, [domain], () => null, nowMs, { noCache: true })).get(domain)!;
+    expect(seen.trust_tier).toBe("unverified");
+    expect(seen.seen.weighted).toBe(2);
+    expect(seen.seen.weighted).toBeLessThan(SEEN_RULE.weighted);
+    expect(seen.seen).toMatchObject({ keys: 2, real_keys: 2, basis_notes: 3, flagged_notes: 0 });
+    const rep = await submitterRep(env.DB, submitter);
+    clearTierCache();
+    const fresh = await submitterRep(env.DB, submitter);
+    expect(rep).toBe(0);
+    expect(fresh).toBe(0);
   });
 });
 

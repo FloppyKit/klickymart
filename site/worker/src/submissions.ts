@@ -386,16 +386,19 @@ async function loadTierBulk(db: D1Database, now: number): Promise<TierBulk> {
 /** Trust tiers for domains. `rawOf(d)` gives the crawl record (for protocol endpoints). Bulk inputs cached 60 s per database. */
 export async function computeTrustTiers(db: D1Database | undefined, domains: string[], rawOf: (d: string) => RawLike, now = Date.now(), opts: { skipRep?: boolean; noCache?: boolean } = {}): Promise<Map<string, TrustInfo>> {
   const key = domains.join(",");
-  if (!opts.noCache && !opts.skipRep && CACHE && CACHE.key === key && now - CACHE.at < 60_000) return CACHE.map;
+  // skipRep (submitterRep) must not read or write DB_CACHE. A cache filled before this store_submissions row has no
+  // submitter for the domain, so the self-note and sybil exclusions are skipped and reputation stays high for up to 60s.
+  const useCache = !opts.noCache && !opts.skipRep;
+  if (useCache && CACHE && CACHE.key === key && now - CACHE.at < 60_000) return CACHE.map;
   const nowS = Math.floor(now / 1000);
   const want = new Set(domains);
   let bulk: TierBulk | null = null;
   if (db) {
-    const hit = !opts.noCache && DB_CACHE && DB_CACHE.db === db && now - DB_CACHE.at < 60_000 ? DB_CACHE : null;
+    const hit = useCache && DB_CACHE && DB_CACHE.db === db && now - DB_CACHE.at < 60_000 ? DB_CACHE : null;
     if (hit) bulk = hit;
     else {
       bulk = await loadTierBulk(db, now);
-      if (!opts.noCache) DB_CACHE = bulk;
+      if (useCache) DB_CACHE = bulk;
     }
   }
   // Cached collections stay read-only. skipRep must not see repAll (that map is an input to the reputation it is scoring).
@@ -458,7 +461,7 @@ export async function computeTrustTiers(db: D1Database | undefined, domains: str
       ...(sub ? { submitted_by: sub.submitter_kind === "anon" ? "anonymous" : sub.submitter, submitted_at: new Date(sub.created_at * 1000).toISOString() } : {}),
       seen: { weighted, keys: perKey.size, real_keys: real, basis_notes: list.length, flagged_notes: flaggedNotes.length }, trust_ts: new Date(now).toISOString() });
   }
-  if (!opts.noCache && !opts.skipRep) CACHE = { at: bulk?.at ?? now, key, map: out };
+  if (useCache) CACHE = { at: bulk?.at ?? now, key, map: out };
   return out;
 }
 
