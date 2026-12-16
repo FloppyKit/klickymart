@@ -45,9 +45,9 @@ def main() -> int:
     if check.get("verdict") in ("blocked-tos", "agents-not-welcome", "checkout-blocked", "error") or check.get("agent_ordering"):
         alt_url = f"{base}/alternatives?{urllib.parse.urlencode({'domain': args.domain, 'category': args.category, 'zip': args.zip_code})}"
         alt = fetch_json(alt_url, args.user_agent)
-        rows = alt.get("alternatives") or alt.get("results") or []
+        rows = alt.get("items") or alt.get("alternatives") or alt.get("results") or []
         out["alternatives"] = [
-            {"domain": r.get("d") or r.get("domain"), "co": r.get("co"), "guest": r.get("guest")}
+            {"domain": r.get("d") or r.get("domain"), "checkout": r.get("checkout", r.get("co")), "guest": r.get("guest")}
             for r in rows[:5]
         ]
 

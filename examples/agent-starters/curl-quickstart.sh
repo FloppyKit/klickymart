@@ -13,14 +13,16 @@ EOF
   exit 0
 fi
 
+preview() { printf "%.400s\n" "$1"; }
+
 echo "== 1. Pre-flight check (/check) =="
-curl -sS -A "$UA" "$BASE_URL/check?domain=bitrefill.com" | head -c 400; echo ""
+preview "$(curl -sS -A "$UA" "$BASE_URL/check?domain=bitrefill.com")"
 
 echo "== 2. Filter reachable Lightning stores (/q) =="
-curl -sS -A "$UA" "$BASE_URL/q?pay_group=lightning&reachable=1&limit=3" | head -c 400; echo ""
+preview "$(curl -sS -A "$UA" "$BASE_URL/q?pay_group=lightning&reachable=1&limit=3")"
 
 echo "== 3. Reachable alternatives (/alternatives) =="
-curl -sS -A "$UA" "$BASE_URL/alternatives?domain=amazon.com&category=headphones&zip=10001" | head -c 400; echo ""
+preview "$(curl -sS -A "$UA" "$BASE_URL/alternatives?domain=amazon.com&category=headphones&zip=10001")"
 
 echo "== 4. Streamable HTTP MCP tools/list (/mcp) =="
-curl -sS -A "$UA" -X POST "$BASE_URL/mcp"   -H "Content-Type: application/json"   -H "Accept: application/json, text/event-stream"   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | head -c 400; echo ""
+preview "$(curl -sS -A "$UA" -X POST "$BASE_URL/mcp"   -H "Content-Type: application/json"   -H "Accept: application/json, text/event-stream"   -d '''{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}''')"
