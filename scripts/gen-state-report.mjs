@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Generate the aggregate-only State of Agent Checkout report directly from
- * data/events.ndjson (+ events.path2-batch1.ndjson + events.agent-native.ndjson).
+ * data/events.ndjson (+ events.path2-batch1.ndjson + events.agent-native.ndjson),
+ * using the exact same main-index + mergeAgentNative precedence as the live Worker.
  * Zero individual merchants are named in output.
  *
  * Usage:
@@ -26,34 +27,44 @@ function getTag(tags, key) {
   return found ? found[1] : null;
 }
 
-function parseCatalog() {
+function ingestNewestByDomain(paths) {
   const byDomain = new Map();
-  const agentNativeByDomain = new Map();
-  const sources = [
-    join(dataDir, "events.ndjson"),
-    join(dataDir, "events.path2-batch1.ndjson"),
-    join(dataDir, "events.agent-native.ndjson"),
-  ];
-  for (const src of sources) {
-    const isAnFile = src.endsWith("events.agent-native.ndjson");
+  for (const src of paths) {
     for (const line of readLines(src)) {
       const ev = JSON.parse(line);
       if (ev.kind !== 31420) continue;
       const d = (getTag(ev.tags, "d") ?? "").toLowerCase().trim();
       if (!d) continue;
-      if (isAnFile) {
-        try {
-          const content = JSON.parse(ev.content || "{}");
-          if (content.an_cat) agentNativeByDomain.set(d, content);
-        } catch {}
-      }
       const prev = byDomain.get(d);
       if (!prev || ev.created_at > prev.created_at || (ev.created_at === prev.created_at && String(ev.id) < String(prev.id))) {
         byDomain.set(d, ev);
       }
     }
   }
-  return { byDomain, agentNativeByDomain };
+  return byDomain;
+}
+
+function parseCatalog() {
+  // Mirror site/worker/src/router.ts: ingest main catalog (events.ndjson + path2-batch1),
+  // then mergeAgentNative (keep existing main row; only add new domains; overlay agent-native metadata).
+  const mainByDomain = ingestNewestByDomain([
+    join(dataDir, "events.ndjson"),
+    join(dataDir, "events.path2-batch1.ndjson"),
+  ]);
+  const anEvents = ingestNewestByDomain([join(dataDir, "events.agent-native.ndjson")]);
+  const agentNativeByDomain = new Map();
+
+  for (const [d, ev] of anEvents.entries()) {
+    let raw = {};
+    try { raw = JSON.parse(ev.content || "{}"); } catch { raw = {}; }
+    if (typeof raw.an_cat === "string" && raw.an_cat) {
+      agentNativeByDomain.set(d, raw);
+    }
+    if (!mainByDomain.has(d)) {
+      mainByDomain.set(d, ev);
+    }
+  }
+  return { byDomain: mainByDomain, agentNativeByDomain };
 }
 
 function loadAgentNativeProbes() {
@@ -70,8 +81,37 @@ function loadAgentNativeProbes() {
   return out;
 }
 
-function hasInvoiceChallenge(ch) {
-  return typeof ch === "string" && /invoice\s*=\s*"?ln(bc|tb|bcrt)[a-z0-9]+"?/i.test(ch);
+const BECH32_CS = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+function bech32Polymod(v) {
+  const G = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let chk = 1;
+  for (const x of v) {
+    const b = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ x;
+    for (let i = 0; i < 5; i++) if ((b >>> i) & 1) chk ^= G[i];
+  }
+  return chk >>> 0;
+}
+function isBolt11Checksum(inv) {
+  if (typeof inv !== "string" || inv.length < 8) return false;
+  if (inv !== inv.toLowerCase() && inv !== inv.toUpperCase()) return false;
+  const s = inv.toLowerCase();
+  const pos = s.lastIndexOf("1");
+  if (pos < 1 || pos + 7 > s.length) return false;
+  const hrp = s.slice(0, pos);
+  if (!/^ln(bc|tb|bcrt)[0-9]*[munp]?$/.test(hrp)) return false;
+  const data = [];
+  for (const c of s.slice(pos + 1)) {
+    const d = BECH32_CS.indexOf(c);
+    if (d < 0) return false;
+    data.push(d);
+  }
+  const hx = [...hrp].map((c) => c.charCodeAt(0) >> 5).concat([0], [...hrp].map((c) => c.charCodeAt(0) & 31));
+  return bech32Polymod(hx.concat(data)) === 1;
+}
+function invoiceFromChallenge(ch) {
+  const m = /invoice\s*=\s*"?([A-Za-z0-9]+)"?/i.exec(ch ?? "");
+  return m ? m[1] : null;
 }
 
 function computeAggregate(byDomain, agentNativeByDomain) {
@@ -85,6 +125,7 @@ function computeAggregate(byDomain, agentNativeByDomain) {
   const versions = {};
   const agentNative = { total: 0, verified_402: 0, bolt11_no_browser: 0 };
   const probes = loadAgentNativeProbes();
+  const generatedAt = new Date().toISOString();
 
   for (const [d, ev] of byDomain.entries()) {
     let raw = {};
@@ -130,10 +171,13 @@ function computeAggregate(byDomain, agentNativeByDomain) {
     const an = agentNativeByDomain.get(d);
     if (an) {
       agentNative.total++;
+      // Match registerAgentNative: verified-402 label comes from signed an_402.result === "verified-402"
+      if (an.an_402 && an.an_402.result === "verified-402") agentNative.verified_402++;
       const pr = probes.get(d);
-      const isV402 = (an.an_402 && an.an_402.result === "verified-402") || (pr && pr.result === "verified-402");
-      if (isV402) agentNative.verified_402++;
-      if (pr && pr.result === "verified-402" && pr.http === 402 && pr.proto === "l402" && hasInvoiceChallenge(pr.challenge)) {
+      const def = (x) => Boolean(x && ["verified-402", "no-402", "unreachable"].includes(String(x.result)));
+      const usePr = Boolean(pr && def(pr) && (!def(an.an_402) || (pr.ts ?? 0) > (an.an_402?.ts ?? 0)));
+      const src = usePr ? pr : (an.an_402 ?? pr ?? null);
+      if (src && src.result === "verified-402" && src.http === 402 && src.proto === "l402" && isBolt11Checksum(invoiceFromChallenge(pr?.challenge))) {
         agentNative.bolt11_no_browser++;
       }
     }
@@ -141,6 +185,8 @@ function computeAggregate(byDomain, agentNativeByDomain) {
 
   return {
     report_version: "1.0",
+    snapshot_version: `${generatedAt.slice(0, 19)}Z#events-v1`,
+    generated_at: generatedAt,
     merchant_names_included: false,
     methodology_url: "https://klickymart.com/about",
     export_url: "https://klickymart.com/export.ndjson",
@@ -165,6 +211,8 @@ function toMarkdown(r) {
     "> Reproducible aggregate counts from KlickyMart's signed CC0 store catalog. No individual merchants are named in this report.",
     "",
     `- **Total indexed stores:** ${r.total_stores}`,
+    `- **Snapshot version:** \`${r.snapshot_version}\``,
+    `- **Generated:** \`${r.generated_at}\``,
     `- **Methodology:** ${r.methodology_url}`,
     `- **Raw signed dataset (CC0):** ${r.export_url}`,
     "",

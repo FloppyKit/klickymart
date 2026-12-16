@@ -19,13 +19,12 @@ Opt out: `User-agent: FloppyKitMapBot` / `Disallow: /` — details at https://kl
 - **Zero-Server Static Client (`client/`, `/client/`, Phase 3):** pure HTML/JS/PWA talking directly to Nostr relays over WebSockets (local stalls, offers, store directory, private/family mode, zero Cloudflare dependency)
 - **Portable Community Node & Federated Crawler (`community-node/`, `packages/core/`, `crawler/klicky_crawl.py`, Phase 4a/4b):** 1-command `docker compose` (`strfry` + SQLite HTTP/MCP indexer) and standalone `klicky-crawl` CLI with NIP-51 (`30000`) trusted crawler lists
 - **Stall Tasks v1.1 & Optional NIP-99 Bridge (Phase 5):** optional `30420` worker allowlists (`p` tags), relay-synced recurring task blueprints (`420`), and opt-in NIP-99 (`30402`) export/read interop
-- **Agent Beacon Hygiene (Steps 1–2):** compact `<= 8 KB` `/llms.txt` routing index (with full reference at `/llms-full.txt`), public `/changelog` + `/changelog.json`, and reproducible aggregate `/report/state.json` + `scripts/gen-state-report.mjs`
+- **Agent Beacon Hygiene (Steps 1–3):** compact `<= 8 KB` `/llms.txt` routing index (with full reference at `/llms-full.txt`), public `/changelog` + `/changelog.json`, reproducible aggregate `/report/state.json` + `scripts/gen-state-report.mjs`, zero-dependency `examples/agent-starters/` + `examples/benchmark/preflight_bench.mjs`, and `/.well-known/agent-card.json`
 - **Core Site, Crawler & Licensing:** Playwright crawler (`crawler/`), merchant-hosted `/.well-known/klickymart-offers.json` (kind `30423`), Cloudflare Worker serving Schnorr-verified static assets (`site/public/_catalog/` via `env.ASSETS`), MIT software / CC0-1.0 data
 
 ## Open
 
 - **Agent Beacon Cascade:**
-  - Step 3: Zero-dependency agent starter snippets (`examples/agent-starters/`), reproducible pre-flight benchmark (`examples/benchmark/`), and `/.well-known/agent-card.json`
   - Step 4: Scoped Cloudflare read-only access for bare agent HTTP clients + `v0.5` checkout/payment depth pass on top high-demand stores
   - Step 5: External registry refresh and verifiable aggregate "State of Agent Checkout" distribution pack (Hard-Stop gated)
 - **Protocol follow-ups:** shopper watch items (GO D8), optional Web Bot Auth signing

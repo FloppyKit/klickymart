@@ -144,7 +144,7 @@ Tools:
 Kind ${NOSTR_KIND_CRAWL_RECORD} signed crawl records (NIP-32 namespace "${NIP_CRAWL_NAMESPACE}"), kind 422 reviews, kinds 30420/30421 stalls/offers, kinds 1420/1423 suggestions/claims. Relays: ${(relays.filter((r) => /^wss?:\/\//i.test(r)).length ? relays.filter((r) => /^wss?:\/\//i.test(r)) : ["wss://relay.klickymart.com", "wss://nos.lol", "wss://relay.primal.net"]).join(", ")}.
 Code: MIT (https://github.com/FloppyKit/klickymart). Data: CC0-1.0 (${origin}/DATA-LICENSE; BTC Map seeds ODbL-1.0).
 Contact: ${contact}. Opt out: disallow FloppyKitMapBot in robots.txt (${origin}/bot).
-For full parameter syntax, blocker taxonomy, kind 422 review guide, MCP JSON schemas, and OpenAPI paths, read ${origin}/llms-full.txt.
+Starters & benchmark: https://github.com/FloppyKit/klickymart/tree/main/examples/agent-starters . Full parameter syntax, blocker taxonomy, kind 422 review guide, MCP JSON schemas, and OpenAPI paths: ${origin}/llms-full.txt.
 `;
 }
 
