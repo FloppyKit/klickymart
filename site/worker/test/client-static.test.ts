@@ -20,6 +20,7 @@ describe("static client mirror", () => {
     const html = await page.text();
     expect(html).toContain('src="app.js"');
     expect(html).not.toContain("unsafe-inline");
+    expect(html).not.toContain("frame-ancestors");
 
     const js = await SELF.fetch("https://klickymart.com/client/app.js");
     expect(js.status).toBe(200);

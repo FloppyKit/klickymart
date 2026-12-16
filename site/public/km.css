@@ -514,3 +514,7 @@ h1{font-size:var(--km-fs-3xl);line-height:var(--km-lh-tight);letter-spacing:var(
   .km-goods-card{grid-template-columns:1fr}
   .km-goods-pic{min-height:5.5rem}
 }
+
+/* A kind 31420 a-tag is one long token (31420:pubkey:domain). Wrap it so a store page stays inside a 390px phone. */
+.km-main,.km-main code,.km-footer-tag{overflow-wrap:anywhere;word-break:break-word}
+.km-raw,.km-codeblock{max-width:100%}
