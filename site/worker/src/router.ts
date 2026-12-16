@@ -1199,7 +1199,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const wantsCheckHtml = checkFormat === "html" || (checkAccept.includes("text/html") && checkFormat !== "json");
     // A browser click on "Check a domain" has no domain. Show the form. JSON and API callers stay on 400.
     if ((domainRaw === null || domainRaw.trim() === "") && wantsCheckHtml) {
-      return new Response(renderCheckPrompt(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" } });
+      return new Response(renderCheckPrompt(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60", "Vary": "Accept" } });
     }
     const res0 = checkDomain(snap, domainRaw ?? "", origin);
     if (!res0.ok) return err400("domain", res0.message);

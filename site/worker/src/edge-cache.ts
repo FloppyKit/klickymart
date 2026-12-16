@@ -80,7 +80,21 @@ export function variantOf(sp: URLSearchParams, accept: string, kind: "q" | "chec
     return /text\/html/i.test(accept) ? "html" : "json";
   }
   if (kind === "home") return /text\/markdown/i.test(accept ?? "") ? "markdown" : "html";
-  if (kind === "check" || kind === "alternatives") return f === "html" ? "html" : "json";
+  if (kind === "check") {
+    const d = sp.get("domain");
+    const batch = sp.get("domains");
+    const blank = d === null || !d.trim();
+    const noBatch = batch === null || !batch.trim();
+    // Same split as the /check handler: a blank domain is HTML when format=html or Accept lists text/html
+    // (unless format=json). A real domain ignores Accept and follows format only.
+    if (blank && noBatch) {
+      if (f === "json") return "json";
+      if (f === "html" || accept.includes("text/html")) return "html";
+      return "json";
+    }
+    return f === "html" ? "html" : "json";
+  }
+  if (kind === "alternatives") return f === "html" ? "html" : "json";
   return f === "html" ? "html" : "json"; // /chart vs /chart.json are separate routes already
 }
 
@@ -133,7 +147,11 @@ function offersKey(sp: URLSearchParams, accept: string): string | null {
 
 function checkKey(sp: URLSearchParams, accept: string): string | null {
   const p: Record<string, unknown> = {};
-  const domain = one(sp.get("domain")); if (domain !== null) p.domain = domain.toLowerCase();
+  const domainRaw = sp.get("domain");
+  // " " is not a hostname. Treat it like a missing domain so the form / JSON 400 is never stored.
+  // The old key cached that 200 HTML under the JSON variant and then served it to Accept: application/json.
+  const domain = domainRaw !== null && domainRaw.trim() ? domainRaw : null;
+  if (domain !== null) p.domain = domain.toLowerCase();
   const many = one(sp.get("domains"));
   // F1 B3: the batch handler keeps request order (`[...new Set(...)]` over the split list) and the response items follow it,
   // so the key keeps it too: normalize (trim, lowercase, de-dupe) but never sort. domains=b,a and domains=a,b are two entries.
