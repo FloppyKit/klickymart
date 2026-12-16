@@ -30,6 +30,7 @@ export interface RelaySyncReport {
   accepted: number;
   rejected: number;
   timedOut: boolean;
+  truncatedSameTs?: boolean;
   error?: string;
 }
 
@@ -47,28 +48,39 @@ async function fetchFilterPages(
   while (page < opts.maxPages && acc.received < opts.maxEvents) {
     page++;
     const subId = `km_${page}_${Math.random().toString(36).slice(2, 8)}`;
-    const filter: NostrFilter = { ...baseFilter, limit: opts.pageLimit };
+    const remaining = opts.maxEvents - acc.received;
+    const reqLimit = Math.min(opts.pageLimit, remaining);
+    const filter: NostrFilter = { ...baseFilter, limit: reqLimit };
     if (until !== undefined) filter.until = until;
 
-    const pageResult = await new Promise<{ count: number; minTs: number | null; timedOut: boolean }>((resolve) => {
+    const pageEvents: unknown[] = [];
+    const pageResult = await new Promise<{ count: number; minTs: number | null; maxTs: number | null; timedOut: boolean }>((resolve) => {
       let count = 0;
       let minTs: number | null = null;
+      let maxTs: number | null = null;
       let done = false;
 
       const finish = (timedOut: boolean) => {
         if (done) return;
         done = true;
-        clearTimeout(timer);
+        clearTimeout(idleTimer);
+        clearTimeout(hardTimer);
         ws.removeEventListener("message", onMessage);
         ws.removeEventListener("close", onClose);
         ws.removeEventListener("error", onError);
         try {
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(["CLOSE", subId]));
         } catch { /* ignore */ }
-        resolve({ count, minTs, timedOut });
+        resolve({ count, minTs, maxTs, timedOut });
       };
 
-      const timer = setTimeout(() => finish(true), opts.timeoutMs);
+      let idleTimer = setTimeout(() => finish(true), opts.timeoutMs);
+      const hardTimer = setTimeout(() => finish(true), opts.timeoutMs * 4);
+      const resetIdle = () => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => finish(true), opts.timeoutMs);
+      };
+
       const onClose = () => finish(false);
       const onError = () => finish(false);
 
@@ -87,16 +99,16 @@ async function fetchFilterPages(
             finish(false);
             return;
           }
+          resetIdle();
           const eventObj = msg[2];
           count++;
           acc.received++;
           if (eventObj && typeof eventObj === "object" && typeof (eventObj as { created_at?: unknown }).created_at === "number") {
             const ts = (eventObj as { created_at: number }).created_at;
             if (minTs === null || ts < minTs) minTs = ts;
+            if (maxTs === null || ts > maxTs) maxTs = ts;
           }
-          const res = store.ingestEvent(eventObj, relayUrl);
-          if (res.accepted) acc.accepted++;
-          else acc.rejected++;
+          pageEvents.push(eventObj);
         } else if (msg[0] === "EOSE" && msg[1] === subId) {
           finish(false);
         }
@@ -108,11 +120,25 @@ async function fetchFilterPages(
       ws.send(JSON.stringify(["REQ", subId, filter]));
     });
 
+    if (pageEvents.length) {
+      const batch = store.ingestBatch(pageEvents, relayUrl);
+      acc.accepted += batch.accepted;
+      acc.rejected += batch.rejected;
+    }
+
     if (pageResult.timedOut) {
       acc.timedOut = true;
       break;
     }
-    if (pageResult.count < opts.pageLimit || pageResult.minTs === null) break;
+    if (
+      pageResult.count >= 500 &&
+      pageResult.minTs !== null &&
+      pageResult.minTs === pageResult.maxTs &&
+      (pageResult.count >= reqLimit || pageResult.count === 500)
+    ) {
+      acc.truncatedSameTs = true;
+    }
+    if (pageResult.count < reqLimit || pageResult.minTs === null) break;
     if (until !== undefined && pageResult.minTs >= until) break;
     until = pageResult.minTs - 1;
   }
@@ -137,9 +163,9 @@ export async function syncFromRelay(
     timedOut: false,
   };
   const timeoutMs = opts.timeoutMs ?? 15_000;
-  const pageLimit = Math.max(1, Math.min(500, opts.pageLimit ?? 500));
+  const pageLimit = Math.max(1, Math.min(20_000, opts.pageLimit ?? 10_000));
   const maxPages = Math.max(1, Math.min(50, opts.maxPages ?? 20));
-  const maxEvents = Math.max(1, Math.min(50_000, opts.maxEvents ?? 10_000));
+  const maxEvents = Math.max(1, Math.min(50_000, opts.maxEvents ?? 20_000));
 
   const ws = new WebSocket(relayUrl);
   try {

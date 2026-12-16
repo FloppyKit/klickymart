@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   const runSync = async () => {
     for (const relay of relays) {
       const report = await syncFromRelay(store, relay, { allowInsecureHosts: allowInsecure });
-      console.log(`[sync] ${report.relay}: received=${report.received} accepted=${report.accepted} rejected=${report.rejected}${report.timedOut ? " timedOut=1" : ""}${report.error ? ` error=${report.error}` : ""}`);
+      console.log(`[sync] ${report.relay}: received=${report.received} accepted=${report.accepted} rejected=${report.rejected}${report.timedOut ? " timedOut=1" : ""}${report.truncatedSameTs ? " truncatedSameTs=1" : ""}${report.error ? ` error=${report.error}` : ""}`);
     }
   };
 

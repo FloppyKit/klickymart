@@ -92,6 +92,7 @@ export class CommunityStore {
 
     this.db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS events (
         id TEXT PRIMARY KEY,
@@ -202,6 +203,26 @@ export class CommunityStore {
       this.snapshotVersion++;
     }
     return { accepted: true };
+  }
+
+  /** Ingest a batch of raw events inside one SQLite transaction. */
+  ingestBatch(rawEvents: readonly unknown[], source: string, nowSec = Math.floor(Date.now() / 1000)): { accepted: number; rejected: number } {
+    let accepted = 0;
+    let rejected = 0;
+    if (!rawEvents.length) return { accepted, rejected };
+    this.db.exec("BEGIN");
+    try {
+      for (const raw of rawEvents) {
+        const r = this.ingestEvent(raw, source, nowSec);
+        if (r.accepted) accepted++;
+        else rejected++;
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try { this.db.exec("ROLLBACK"); } catch { /* ignore */ }
+      throw err;
+    }
+    return { accepted, rejected };
   }
 
   /** Load an NDJSON file of signed Nostr events through full verification. */

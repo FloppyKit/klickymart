@@ -326,3 +326,76 @@ describe("real signed catalog seed loading", () => {
     }
   });
 });
+
+describe("same-timestamp batch catalog sync (regression for >500 events)", () => {
+  it("pulls >500 signed events sharing one created_at and flags 500-capped relays", async () => {
+    const dir = makeTmpDir();
+    const sharedTs = 1_796_828_274;
+    const events520 = Array.from({ length: 520 }, (_, i) =>
+      makeCrawlEvent(PRIV_A, `batch-store-${i}.example`, sharedTs),
+    );
+
+    // 1. Relay allowing full pageLimit pulls all 520 same-ts events cleanly
+    const wssFull = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    wssFull.on("connection", (ws) => {
+      ws.on("message", (buf) => {
+        const msg = JSON.parse(buf.toString());
+        if (msg[0] === "REQ") {
+          const [, subId, filter] = msg;
+          if (Array.isArray(filter.kinds) && filter.kinds.includes(31420)) {
+            const lim = typeof filter.limit === "number" ? filter.limit : 500;
+            const until = typeof filter.until === "number" ? filter.until : Infinity;
+            for (const ev of events520.filter((e) => e.created_at <= until).slice(0, lim)) {
+              ws.send(JSON.stringify(["EVENT", subId, ev]));
+            }
+          }
+          ws.send(JSON.stringify(["EOSE", subId]));
+        }
+      });
+    });
+
+    // 2. Relay capping REQ limit at 500 triggers truncatedSameTs warning
+    const wssCap500 = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    wssCap500.on("connection", (ws) => {
+      ws.on("message", (buf) => {
+        const msg = JSON.parse(buf.toString());
+        if (msg[0] === "REQ") {
+          const [, subId, filter] = msg;
+          if (Array.isArray(filter.kinds) && filter.kinds.includes(31420)) {
+            const lim = Math.min(500, typeof filter.limit === "number" ? filter.limit : 500);
+            const until = typeof filter.until === "number" ? filter.until : Infinity;
+            for (const ev of events520.filter((e) => e.created_at <= until).slice(0, lim)) {
+              ws.send(JSON.stringify(["EVENT", subId, ev]));
+            }
+          }
+          ws.send(JSON.stringify(["EOSE", subId]));
+        }
+      });
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => wssFull.once("listening", r)),
+      new Promise<void>((r) => wssCap500.once("listening", r)),
+    ]);
+    const portFull = (wssFull.address() as AddressInfo).port;
+    const portCap = (wssCap500.address() as AddressInfo).port;
+    const storeFull = new CommunityStore({ dbPath: join(dir, "full.sqlite"), trustedCrawlers: [PUB_A] });
+    const storeCap = new CommunityStore({ dbPath: join(dir, "cap.sqlite"), trustedCrawlers: [PUB_A] });
+    try {
+      const rFull = await syncFromRelay(storeFull, `ws://127.0.0.1:${portFull}`);
+      expect(rFull.received).toBe(520);
+      expect(rFull.accepted).toBe(520);
+      expect(rFull.truncatedSameTs).toBeUndefined();
+      expect(storeFull.getSnapshot().rows.length).toBe(520);
+
+      const rCap = await syncFromRelay(storeCap, `ws://127.0.0.1:${portCap}`);
+      expect(rCap.received).toBe(500);
+      expect(rCap.truncatedSameTs).toBe(true);
+    } finally {
+      await new Promise<void>((r) => wssFull.close(() => r()));
+      await new Promise<void>((r) => wssCap500.close(() => r()));
+      storeFull.close();
+      storeCap.close();
+    }
+  });
+});
