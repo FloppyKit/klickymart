@@ -44,6 +44,8 @@ import { licenseMetaBlock, licenseResponseHeaders } from "./license-meta";
 import { buildKlickymartWellKnown, buildNostrWellKnown } from "./agent-capabilities";
 import { buildSummaryJson } from "./summary-json";
 import { buildLlmsCompact, buildLlmsTxt, withLlmsLinks } from "./llms";
+import { CHANGELOG_CATEGORIES, CHANGELOG_ENTRIES, renderChangelogMarkdown } from "./changelog-data";
+import { computeStateReport } from "./state-report";
 import { checkDomain, checkTrustFields } from "./check";
 import { findAlternatives } from "./alternatives";
 import { SELFTEST_DOMAIN } from "./experience";
@@ -87,7 +89,7 @@ import {
   renderDashboard,
   renderMerchant,
   render404,
-  renderAbout, renderTakedown,
+  renderAbout, renderChangelog, renderTakedown,
   renderLocal, renderLocalItems, renderLocalOffer, LOCAL_WALL, LOCAL_RELAYS,
   renderClaim,
   renderContribute,
@@ -1400,6 +1402,28 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     facilitate: facilitationEnabled(env),
   });
 
+  if (path === "/changelog.json" && request.method === "GET") {
+    return Response.json(
+      {
+        ...licenseMetaBlock(),
+        categories: CHANGELOG_CATEGORIES,
+        entries: CHANGELOG_ENTRIES,
+        version: snap.version,
+      },
+      { headers: apiHeaders(snap.version, 0) },
+    );
+  }
+
+  if (path === "/report/state.json" && request.method === "GET") {
+    return Response.json(
+      {
+        ...licenseMetaBlock(),
+        ...computeStateReport(snap.rows, snap.version, origin),
+      },
+      { headers: apiHeaders(snap.version, 0) },
+    );
+  }
+
   if (path === "/openapi.json") {
     return Response.json(buildOpenApi(origin, activeFlags()), { headers: apiHeaders(snap.version, 0) });
   }
@@ -1499,7 +1523,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/sitemap.xml") {
-    const urls = `<url><loc>${origin}/local</loc></url>` + snap.rows.map((r) => `<url><loc>${origin}/merchant/${escXml(r.d)}</loc></url>`).join("");
+    const urls = `<url><loc>${origin}/local</loc></url><url><loc>${origin}/changelog</loc></url>` + snap.rows.map((r) => `<url><loc>${origin}/merchant/${escXml(r.d)}</loc></url>`).join("");
     return new Response(`<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`, { headers: { "Content-Type": "application/xml" } });
   }
 
@@ -1676,6 +1700,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return new Response(renderTakedown(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
     if (path === "/about") return new Response(renderAbout(origin, snap, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    if (path === "/changelog") {
+      if (/text\/markdown/i.test(request.headers.get("accept") ?? "")) {
+        return new Response(renderChangelogMarkdown(origin), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Vary": "Accept", "Access-Control-Allow-Origin": "*" } });
+      }
+      return new Response(renderChangelog(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Vary": "Accept" } });
+    }
     if (path === "/contribute") return new Response(renderContribute(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     // GO-KM-STALL: the in-person shelf. The only order is the viewer's own follows first (from their stored kind 3),
     // then newest first with the event id as tie-break; the page cap is not a rank. A viewer= URL is private.

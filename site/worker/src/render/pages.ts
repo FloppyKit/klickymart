@@ -1,3 +1,4 @@
+import { CHANGELOG_ENTRIES } from "../changelog-data";
 import { APP_RELAYS } from "../nostr-app";
 import { anBadgeHtml, anSectionHtml } from "../agent-native";
 import { WALLET_GUIDE } from "../wallet";
@@ -497,6 +498,20 @@ export function renderClaim(origin: string, domain: string, resultHtml: string, 
 <form method="post" action="/claim"><label>Domain <input name="domain" value="${esc(domain)}" required></label><button type="submit">Check stored claim</button></form>
 ${resultHtml}`;
   return pageLayout({ title: "Claim", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/claim" }, shell);
+}
+
+
+export function renderChangelog(origin: string, shell: PageShell): string {
+  const rows = CHANGELOG_ENTRIES.map((e) => {
+    const refHtml = e.ref ? ` <code>${esc(e.ref)}</code>` : "";
+    return `<li><strong>${esc(e.date)}</strong> <span class="km-pill">${esc(e.category)}</span> <strong>${esc(e.title)}</strong>${refHtml}<br><span class="km-muted">${esc(e.summary)}</span></li>`;
+  }).join("");
+  const body = `
+<h1>Changelog.</h1>
+<p class="km-lead">Public, git-tracked log of protocol releases, crawl batches, site updates, and store-verdict or bug corrections. Machine-readable feed: <a href="/changelog.json">/changelog.json</a> (or request this page with <code>Accept: text/markdown</code>).</p>
+<p class="km-muted">Aggregate catalog metrics: <a href="/report/state.json">/report/state.json</a> · Live counts: <a href="/stats">/stats</a> · Data license: CC0-1.0.</p>
+<ul class="km-changelog">${rows}</ul>`;
+  return pageLayout({ title: "Changelog", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/changelog" }, shell);
 }
 
 export function renderContribute(origin: string, shell: PageShell): string {
