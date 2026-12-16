@@ -1,5 +1,5 @@
 /** O(1)-size Nostr REQ filter builders (zero unbounded #r/#a domain arrays; safe under strfry 128 KiB / 500-item caps). */
-import { ALL_CRAWL_NAMESPACES, MERCHANT_OFFERS_D_PREFIX, NIP_CRAWL_NAMESPACE, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_MERCHANT_OFFERS, NOSTR_KIND_NEED, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION, } from "./kinds.js";
+import { ALL_CRAWL_NAMESPACES, MERCHANT_OFFERS_D_PREFIX, NIP_CRAWL_NAMESPACE, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_MERCHANT_OFFERS, NOSTR_KIND_NEED, NOSTR_KIND_NIP99_LISTING, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION, } from "./kinds.js";
 /** Query crawl records (31420). Note: Nostr relays evaluate multiple values inside one "#l" array as OR,
  *  so pass at most one selective label in `label` and filter any additional labels client-side. */
 export function buildCrawlRecordFilter(opts = {}) {
@@ -73,4 +73,17 @@ export function buildCoreCatchupFilters(since) {
         { kinds: [NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM], since },
         { kinds: [NOSTR_KIND_STALL, NOSTR_KIND_OFFER, NOSTR_KIND_MERCHANT_OFFERS], since },
     ];
+}
+/** Query optional NIP-99 (kind 30402) classified listings for interop display. */
+export function buildNip99ListingsFilter(opts = {}) {
+    const f = { kinds: [NOSTR_KIND_NIP99_LISTING] };
+    if (opts.authors?.length)
+        f.authors = opts.authors.slice(0, 200);
+    if (opts.tags?.length)
+        f["#t"] = opts.tags.slice(0, 20).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    if (typeof opts.since === "number")
+        f.since = opts.since;
+    if (typeof opts.limit === "number")
+        f.limit = opts.limit;
+    return f;
 }

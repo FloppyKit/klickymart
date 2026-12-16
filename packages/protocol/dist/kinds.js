@@ -25,6 +25,8 @@ export const NOSTR_KIND_ENDPOINT_BINDING = 30422;
 /** Addressable domain-hosted merchant catalog manifest commitment (`/.well-known/klickymart-offers.json`).
  *  Separated from 30421 stall offers (locked 2026-12-07) so relay REQ filters stay unambiguous. */
 export const NOSTR_KIND_MERCHANT_OFFERS = 30423;
+/** Standard NIP-99 classified listing kind (optional interop bridge; never alters native ranking). */
+export const NOSTR_KIND_NIP99_LISTING = 30402;
 export const RECORD_SCHEMA_VERSION = "0.5-draft";
 export const MERCHANT_OFFERS_SCHEMA = "klickymart-offers/1";
 export const MERCHANT_OFFERS_PATH = "/.well-known/klickymart-offers.json";

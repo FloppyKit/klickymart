@@ -39,3 +39,10 @@ export declare function buildMerchantOffersFilter(opts?: {
 }): NostrFilter;
 /** O(1) catch-up filters for core KlickyMart kinds (never expands domain catalogs into #r/#a arrays). */
 export declare function buildCoreCatchupFilters(since: number): NostrFilter[];
+/** Query optional NIP-99 (kind 30402) classified listings for interop display. */
+export declare function buildNip99ListingsFilter(opts?: {
+    authors?: string[];
+    tags?: string[];
+    since?: number;
+    limit?: number;
+}): NostrFilter;

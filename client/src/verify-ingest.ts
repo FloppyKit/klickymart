@@ -2,9 +2,11 @@
 
 import {
   buildCrawlRecordFilter,
+  buildNip99ListingsFilter,
   buildStallBoardFilters,
   buildTaskResponsesFilter,
   parseCrawlRecordEvent,
+  parseNip99ListingEvent,
   parseStallEvent,
   parseStallOfferEvent,
   parseTaskAcceptanceEvent,
@@ -13,6 +15,7 @@ import {
   verifyNostrEvent,
   type NostrEvent,
   type ParsedCrawlRecord,
+  type ParsedNip99Listing,
   type ParsedStall,
   type ParsedStallOffer,
   type ParsedTaskAcceptance,
@@ -30,6 +33,7 @@ export interface Ingested {
   acceptances: ParsedTaskAcceptance[];
   stores: ParsedCrawlRecord[];
   reviews: StoreReview[];
+  nip99Listings: ParsedNip99Listing[];
 }
 
 function asEvent(raw: unknown, nowS: number): NostrEvent | null {
@@ -48,6 +52,7 @@ export function ingestEvents(rawEvents: readonly unknown[], nowS = Math.floor(Da
   const acceptances: ParsedTaskAcceptance[] = [];
   const stores: ParsedCrawlRecord[] = [];
   const reviews: StoreReview[] = [];
+  const nip99Listings: ParsedNip99Listing[] = [];
   const seen = new Set<string>();
   for (const raw of rawEvents) {
     const ev = asEvent(raw, nowS);
@@ -59,6 +64,9 @@ export function ingestEvents(rawEvents: readonly unknown[], nowS = Math.floor(Da
     } else if (ev.kind === 30421) {
       const p = parseStallOfferEvent(ev);
       if (p.ok) offers.push(p.value);
+    } else if (ev.kind === 30402) {
+      const p = parseNip99ListingEvent(ev);
+      if (p.ok) nip99Listings.push(p.value);
     } else if (ev.kind === 420) {
       const p = parseTaskNeedEvent(ev);
       if (p.ok) needs.push(p.value);
@@ -87,6 +95,7 @@ export function ingestEvents(rawEvents: readonly unknown[], nowS = Math.floor(Da
     acceptances,
     stores,
     reviews,
+    nip99Listings: newestByKey(nip99Listings, (l) => `${l.pubkey}:${l.d}`),
   };
 }
 
@@ -101,7 +110,7 @@ export function newestByKey<T extends { created_at: number; id: string }>(items:
   return [...map.values()];
 }
 
-export { buildCrawlRecordFilter, buildStallBoardFilters, buildTaskResponsesFilter };
+export { buildCrawlRecordFilter, buildNip99ListingsFilter, buildStallBoardFilters, buildTaskResponsesFilter };
 
 export function followsFromContact(ev: unknown, nowS = Math.floor(Date.now() / 1000)): string[] {
   const parsed = asEvent(ev, nowS);

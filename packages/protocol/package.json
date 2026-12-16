@@ -34,7 +34,11 @@
       "types": "./dist/filters.d.ts",
       "default": "./dist/filters.js"
     },
-    "./vectors": "./vectors/golden-vectors.json"
+    "./vectors": "./vectors/golden-vectors.json",
+    "./nip99": {
+      "types": "./dist/nip99.d.ts",
+      "default": "./dist/nip99.js"
+    }
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",

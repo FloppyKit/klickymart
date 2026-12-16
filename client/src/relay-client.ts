@@ -1,6 +1,6 @@
 /** Relay reads and writes against the active profile only. */
 
-import type { NostrEvent } from "@klickymart/protocol";
+import type { NostrEvent, ParsedNip99Listing } from "@klickymart/protocol";
 import { relaysForTransport, type RelayProfile } from "./profiles.js";
 import { EOSE_TIMEOUT_MS, publishToRelays, queryWithTimeout, withRelayPool, type PoolLike, type PublishResult } from "./pool.js";
 import { followSetFromEvents, followsFromEvents, ingestEvents, type Ingested } from "./verify-ingest.js";
@@ -56,6 +56,16 @@ export async function loadBoard(profile: RelayProfile, owner: string, slug: stri
     return ingestEvents([...first, ...more]);
   }
   return ingested;
+}
+
+export async function loadNip99Listings(
+  profile: RelayProfile,
+  factory?: () => PoolLike,
+  timeoutMs = EOSE_TIMEOUT_MS,
+): Promise<ParsedNip99Listing[]> {
+  const { buildNip99ListingsFilter } = await import("./verify-ingest.js");
+  const events = await fetchFilters(profile, [buildNip99ListingsFilter({ limit: 200 }) as unknown as Record<string, unknown>], factory, timeoutMs);
+  return ingestEvents(events).nip99Listings;
 }
 
 export async function loadShelf(profile: RelayProfile, factory?: () => PoolLike, timeoutMs = EOSE_TIMEOUT_MS): Promise<Ingested> {

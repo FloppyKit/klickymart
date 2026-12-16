@@ -1,4 +1,4 @@
-/** Family Task Board buckets. Ten-key Sybil claims cannot close a task. */
+/** Family Task Board buckets & v1.1 recurring blueprints. Ten-key Sybil claims cannot close a task. */
 
 import { npubEncode } from "nostr-tools/nip19";
 import {
@@ -18,21 +18,39 @@ export interface TaskBucket {
   collapsedClaims: ParsedTaskFulfillment[];
 }
 
+export interface RecurringBlueprint {
+  key: string;
+  template: ParsedTaskNeed;
+  recur: string;
+  hasActiveInstance: boolean;
+  dueToMint: boolean;
+  instanceCount: number;
+}
+
 export function bucketTask(
   need: ParsedTaskNeed,
   fulfillments: readonly ParsedTaskFulfillment[],
   acceptances: readonly ParsedTaskAcceptance[],
   follows: ReadonlySet<string>,
   onPublicRelay: boolean,
+  allowedWorkers?: ReadonlySet<string> | null,
 ): TaskBucket {
-  const derived = deriveTaskState(need, fulfillments, acceptances);
+  const hasAllowlist = Boolean(allowedWorkers && allowedWorkers.size > 0);
+  const derived = deriveTaskState(
+    need,
+    fulfillments,
+    acceptances,
+    hasAllowlist ? { allowedWorkers: allowedWorkers! } : undefined,
+  );
   const followedClaims = derived.valid_fulfillments.filter((f) => follows.has(f.pubkey.toLowerCase()) || follows.has(f.pubkey));
   const others = derived.valid_fulfillments.filter((f) => !follows.has(f.pubkey.toLowerCase()) && !follows.has(f.pubkey));
   return {
     need,
     derived,
     followedClaims,
-    collapsedClaims: onPublicRelay ? others : [],
+    // When a board declares an explicit worker allowlist, non-allowed keys were already dropped above;
+    // allowed workers are shown directly rather than collapsed as stranger spam.
+    collapsedClaims: !hasAllowlist && onPublicRelay ? others : [],
   };
 }
 
@@ -42,17 +60,75 @@ export function bucketTasks(
   acceptances: readonly ParsedTaskAcceptance[],
   follows: ReadonlySet<string>,
   onPublicRelay: boolean,
+  allowedWorkers?: ReadonlySet<string> | null,
 ): { open: TaskBucket[]; submitted: TaskBucket[]; completed: TaskBucket[] } {
   const open: TaskBucket[] = [];
   const submitted: TaskBucket[] = [];
   const completed: TaskBucket[] = [];
   for (const need of needs) {
-    const row = bucketTask(need, fulfillments, acceptances, follows, onPublicRelay);
+    const row = bucketTask(need, fulfillments, acceptances, follows, onPublicRelay, allowedWorkers);
     if (row.derived.state === "completed") completed.push(row);
     else if (row.derived.state === "submitted") submitted.push(row);
     else open.push(row);
   }
   return { open, submitted, completed };
+}
+
+function blueprintKey(need: ParsedTaskNeed): string {
+  return `${need.stall_owner.toLowerCase()}:${need.stall_d.toLowerCase()}:${need.title.trim().toLowerCase()}|${(need.recur ?? "").trim().toLowerCase()}`;
+}
+
+/** Extract deduplicated relay-synced recurring task blueprints from verified owner-signed 420s.
+ *  Relays never auto-sign; the parent's client uses these blueprints to 1-click mint fresh 420 instances. */
+export function extractRecurringBlueprints(
+  needs: readonly ParsedTaskNeed[],
+  fulfillments: readonly ParsedTaskFulfillment[],
+  acceptances: readonly ParsedTaskAcceptance[],
+  allowedWorkers?: ReadonlySet<string> | null,
+): RecurringBlueprint[] {
+  const hasAllowlist = Boolean(allowedWorkers && allowedWorkers.size > 0);
+  const groups = new Map<string, ParsedTaskNeed[]>();
+  for (const need of needs) {
+    if (!need.recur) continue;
+    // Defensive check: only the 30420 stall owner's 420s can form blueprints on that board.
+    if (need.pubkey.toLowerCase() !== need.stall_owner.toLowerCase()) continue;
+    const key = blueprintKey(need);
+    const list = groups.get(key) ?? [];
+    list.push(need);
+    groups.set(key, list);
+  }
+
+  const out: RecurringBlueprint[] = [];
+  for (const [key, group] of groups.entries()) {
+    const sorted = [...group].sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const template = sorted[0]!;
+    let hasActiveInstance = false;
+    for (const item of sorted) {
+      const derived = deriveTaskState(
+        item,
+        fulfillments,
+        acceptances,
+        hasAllowlist ? { allowedWorkers: allowedWorkers! } : undefined,
+      );
+      if (derived.state === "open" || derived.state === "submitted") {
+        hasActiveInstance = true;
+        break;
+      }
+    }
+    out.push({
+      key,
+      template,
+      recur: template.recur!,
+      hasActiveInstance,
+      dueToMint: !hasActiveInstance,
+      instanceCount: sorted.length,
+    });
+  }
+
+  return out.sort((a, b) =>
+    b.template.created_at - a.template.created_at
+    || (a.template.id < b.template.id ? -1 : a.template.id > b.template.id ? 1 : 0),
+  );
 }
 
 export function userFacingPayout(tags: readonly (readonly string[])[]): string | null {

@@ -4,12 +4,14 @@ import { CATEGORIES, COUNTRIES, METROS } from "./catalog.js";
 import { lightningQrDataUrl } from "./qr.js";
 import { el, lud16ToLightning, renderExternalLink, safeHttpsHref, safePaymentHref } from "./dom.js";
 import {
+  buildNip99ExportEvent,
   buildOfferEvent,
   buildRepostTaskEvent,
   buildStallEvent,
   buildTaskAcceptanceEvent,
   buildTaskClaimEvent,
   buildTaskNeedEvent,
+  parseWorkerInput,
   type PayoutChoice,
 } from "./events.js";
 import { decodeViewer, emptySession, installBunkerWipe, sessionPubkey, signInBunker, signInNip07, signOut, signTemplate, type Session } from "./identity.js";
@@ -25,9 +27,9 @@ import {
   type RelayProfile,
 } from "./profiles.js";
 import { validateRelayUrl } from "./relay-url.js";
-import { loadBoard, loadFollows, loadShelf, loadStores, publishEvent } from "./relay-client.js";
+import { loadBoard, loadFollowSet, loadFollows, loadNip99Listings, loadShelf, loadStores, publishEvent } from "./relay-client.js";
 import { areaMatches, filterOnly, orderFollowsFirst } from "./order.js";
-import { bucketTasks, renderClaimBlocks, userFacingPayout, type TaskBucket } from "./tasks.js";
+import { bucketTasks, extractRecurringBlueprints, renderClaimBlocks, userFacingPayout, type RecurringBlueprint, type TaskBucket } from "./tasks.js";
 import {
   DEFAULT_CRAWLER_PUBKEY,
   TRUSTED_CRAWLER_LIST_STORAGE_KEY,
@@ -40,7 +42,7 @@ import {
   type StoreFilters,
 } from "./stores.js";
 import { newestByKey, type Ingested } from "./verify-ingest.js";
-import type { ParsedCrawlRecord, ParsedStall, ParsedStallOffer, ParsedTaskAcceptance, ParsedTaskNeed } from "@klickymart/protocol";
+import { nip99ToOfferView, type ParsedCrawlRecord, type ParsedNip99Listing, type ParsedStall, type ParsedStallOffer, type ParsedTaskAcceptance, type ParsedTaskNeed } from "@klickymart/protocol";
 
 type ViewName = "stalls" | "tasks" | "stores";
 
@@ -53,6 +55,8 @@ interface AppState {
   status: string;
   stalls: ParsedStall[];
   offers: ParsedStallOffer[];
+  showNip99: boolean;
+  nip99Listings: ParsedNip99Listing[];
   ingested: Ingested;
   selected: string;
   country: string;
@@ -76,7 +80,9 @@ const state: AppState = {
   status: "Read-only. Nothing is published until you sign.",
   stalls: [],
   offers: [],
-  ingested: { stalls: [], offers: [], needs: [], fulfillments: [], acceptances: [], stores: [], reviews: [] },
+  showNip99: false,
+  nip99Listings: [],
+  ingested: { stalls: [], offers: [], needs: [], fulfillments: [], acceptances: [], stores: [], reviews: [], nip99Listings: [] },
   selected: "",
   country: "",
   metro: "",
@@ -121,6 +127,24 @@ function selectedBoard(): { pubkey: string; d: string } | null {
   const [pubkey, d] = state.selected.split(":");
   if (!pubkey || !d) return null;
   return { pubkey, d };
+}
+
+const VALID_CATEGORY_SLUGS = new Set(CATEGORIES.map(([slug]) => slug));
+
+function selectedStall(): ParsedStall | null {
+  const board = selectedBoard();
+  if (!board) return null;
+  const matches = newestByKey(
+    state.stalls.filter((s) => s.pubkey === board.pubkey && s.d === board.d),
+    (s) => boardKey(s.pubkey, s.d),
+  );
+  return matches[0] ?? null;
+}
+
+function boardAllowedWorkers(): ReadonlySet<string> | null {
+  const stall = selectedStall();
+  if (!stall || !stall.workers.length) return null;
+  return new Set(stall.workers.map((w) => w.toLowerCase()));
 }
 
 function renderShell(): void {
@@ -264,7 +288,11 @@ function filters(): HTMLElement {
   category.value = state.category;
   const tag = el("input", { attrs: { name: "tag", id: "filter-tag", placeholder: "tag" } });
   tag.value = state.tag;
-  form.append(el("label", { text: "Country" }), country, el("label", { text: "US metro" }), metro, el("label", { text: "Category" }), category, el("label", { text: "Tag" }), tag, button("Apply filters", "apply-filters"));
+  const nip99Box = el("input", { attrs: { type: "checkbox", name: "show-nip99", id: "toggle-nip99" } });
+  nip99Box.checked = state.showNip99;
+  const nip99Label = el("label", { className: "km-check" });
+  nip99Label.append(nip99Box, " Show NIP-99 (30402) interop listings");
+  form.append(el("label", { text: "Country" }), country, el("label", { text: "US metro" }), metro, el("label", { text: "Category" }), category, el("label", { text: "Tag" }), tag, nip99Label, button("Apply filters", "apply-filters"));
   return form;
 }
 
@@ -279,7 +307,8 @@ function stallForm(): HTMLFormElement {
   fillSelect(country, COUNTRIES, "Country");
   const metro = el("select", { attrs: { name: "metro" } });
   fillSelect(metro, METROS, "US metro (optional)");
-  form.append(el("label", { text: "Country" }), country, el("label", { text: "Metro" }), metro, el("button", { text: "Publish Task Board", attrs: { type: "submit" } }));
+  const workers = el("textarea", { attrs: { name: "workers", placeholder: "Optional worker allowlist (npub or 64-hex, one per line)" } });
+  form.append(el("label", { text: "Country" }), country, el("label", { text: "Metro" }), metro, el("label", { text: "Approved Workers (optional, v1.1)" }), workers, el("button", { text: "Publish Task Board", attrs: { type: "submit" } }));
   return form;
 }
 
@@ -307,6 +336,9 @@ function paintStalls(): void {
     const card = el("article", { className: "km-card", testid: "stall-card" });
     card.dataset.board = boardKey(stall.pubkey, stall.d);
     card.append(el("h3", { text: stall.name }), el("p", { text: stall.offer }), el("p", { text: `${stall.place} · ${stall.country}${stall.metro ? " · " + stall.metro : ""}` }), el("p", { text: stall.pay }), el("p", { className: "km-muted", text: stall.pubkey }));
+    if (stall.workers.length) {
+      card.append(el("p", { className: "km-muted", testid: "stall-workers-badge", text: `Worker allowlist: ${stall.workers.length} approved key${stall.workers.length === 1 ? "" : "s"}` }));
+    }
     if (stall.link) card.append(renderExternalLink(stall.link, stall.link));
     const offers = orderFollowsFirst(newestByKey(state.offers.filter((o) => o.pubkey === stall.pubkey && o.stall_d === stall.d), (o) => `${o.pubkey}:${o.d}`), state.follows);
     const filtered = filterOnly(offers, (o) => (!state.category || o.category === state.category) && (!state.tag || o.tags.includes(state.tag)));
@@ -315,12 +347,45 @@ function paintStalls(): void {
       row.append(el("p", { text: `${offer.name} ${offer.price}` }), el("p", { text: offer.category }));
       if (offer.note) row.append(el("p", { text: offer.note }));
       if (offer.link) row.append(renderExternalLink(offer.link, offer.link));
+      const me = sessionPubkey(state.session);
+      if (me && me === offer.pubkey) {
+        const exp = button("Export as NIP-99 (30402)", "export-nip99");
+        exp.dataset.offerKey = `${offer.pubkey}:${offer.d}`;
+        exp.dataset.location = stall.place;
+        row.append(exp);
+      }
       card.append(row);
     }
     const pick = button("Use this Task Board", "pick-board");
     pick.dataset.board = boardKey(stall.pubkey, stall.d);
     card.append(pick);
     host.append(card);
+  }
+  if (state.showNip99) {
+    const sec = el("section", { testid: "nip99-section" });
+    sec.append(el("h3", { text: "NIP-99 (30402) Interop Listings (read-only, follows first)" }));
+    const bridged = orderFollowsFirst(
+      state.nip99Listings.map((l) => nip99ToOfferView(l, VALID_CATEGORY_SLUGS)),
+      state.follows,
+    );
+    const filteredNip99 = filterOnly(
+      bridged,
+      (item) => (!state.category || item.category === state.category) && (!state.tag || item.tags.includes(state.tag)),
+    );
+    if (!filteredNip99.length) {
+      sec.append(el("p", { testid: "nip99-empty", text: "No verified NIP-99 listings in this view." }));
+    }
+    for (const item of filteredNip99) {
+      const card = el("article", { className: "km-card", testid: "nip99-card" });
+      card.append(
+        el("h4", { text: `${item.name} — ${item.price}` }),
+        el("p", { text: `${item.category}${item.location ? " · " + item.location : ""}${item.status === "sold" ? " · SOLD" : ""}` }),
+      );
+      if (item.note) card.append(el("p", { text: item.note }));
+      card.append(el("p", { className: "km-muted", text: `NIP-99 author: ${item.pubkey}` }));
+      sec.append(card);
+    }
+    host.append(sec);
   }
 }
 
@@ -352,8 +417,38 @@ function taskForm(): HTMLFormElement {
     const input = name === "description" ? el("textarea", { attrs: { name } }) : el("input", { attrs: { name, autocomplete: "off" } });
     form.append(el("label", { text: label }), input);
   }
-  form.append(el("button", { text: "Post Task", attrs: { type: "submit" } }));
+  const recur = el("select", { attrs: { name: "recur" } });
+  for (const [val, label] of [["", "One-time task"], ["daily", "Daily blueprint"], ["weekly", "Weekly blueprint"], ["biweekly", "Biweekly blueprint"], ["monthly", "Monthly blueprint"]] as const) {
+    recur.append(el("option", { text: label, attrs: { value: val } }));
+  }
+  form.append(el("label", { text: "Repeat / Blueprint (optional, v1.1)" }), recur, el("button", { text: "Post Task", attrs: { type: "submit" } }));
   return form;
+}
+
+function blueprintPanel(blueprints: RecurringBlueprint[], canMint: boolean): HTMLElement {
+  const sec = el("section", { className: "km-panel", testid: "blueprint-panel" });
+  sec.append(el("h3", { text: "Recurring Task Blueprints (v1.1)" }));
+  sec.append(el("p", { className: "km-muted", text: "Relays never auto-sign. Mint fresh 420 instances with one click from your signer." }));
+  const due = blueprints.filter((b) => b.dueToMint);
+  if (canMint && due.length > 0) {
+    const batch = button(`Mint due tasks (${due.length})`, "mint-due-blueprints");
+    sec.append(batch);
+  }
+  for (const bp of blueprints) {
+    const row = el("div", { className: "km-offer", testid: "blueprint-row" });
+    row.dataset.need = bp.template.id;
+    const statusText = bp.hasActiveInstance ? "Active instance open" : "Ready to mint";
+    row.append(
+      el("p", { text: `${bp.template.title} · repeats ${bp.recur}${bp.template.reward ? " · " + bp.template.reward : ""} · ${statusText}` }),
+    );
+    if (canMint) {
+      const mintOne = button("Mint now", "mint-blueprint");
+      mintOne.dataset.need = bp.template.id;
+      row.append(mintOne);
+    }
+    sec.append(row);
+  }
+  return sec;
 }
 
 function paintTasks(): void {
@@ -361,8 +456,26 @@ function paintTasks(): void {
   if (!host) return;
   host.replaceChildren();
   const board = selectedBoard();
+  const allowedWorkers = boardAllowedWorkers();
+  const policyText = allowedWorkers
+    ? `Worker allowlist active: ${allowedWorkers.size} approved key${allowedWorkers.size === 1 ? "" : "s"} (unlisted 421 claims ignored).`
+    : "Open board (follows first; no worker allowlist on 30420).";
+  host.append(el("p", { className: "km-muted", testid: "board-worker-policy", text: policyText }));
   const needs = board ? state.ingested.needs.filter((n) => n.stall_owner === board.pubkey && n.stall_d === board.d) : state.ingested.needs;
-  const buckets = bucketTasks(orderFollowsFirst(needs, state.follows), state.ingested.fulfillments, state.ingested.acceptances, state.follows, showsPublicTaskWarning(state.profile));
+  const blueprints = extractRecurringBlueprints(needs, state.ingested.fulfillments, state.ingested.acceptances, allowedWorkers);
+  const me = sessionPubkey(state.session);
+  const canMint = Boolean(me && board && me === board.pubkey);
+  if (blueprints.length > 0) {
+    host.append(blueprintPanel(blueprints, canMint));
+  }
+  const buckets = bucketTasks(
+    orderFollowsFirst(needs, state.follows),
+    state.ingested.fulfillments,
+    state.ingested.acceptances,
+    state.follows,
+    showsPublicTaskWarning(state.profile),
+    allowedWorkers,
+  );
   host.append(taskColumn("Open", "task-open", buckets.open), taskColumn("Submitted / Waiting Review", "task-submitted", buckets.submitted), taskColumn("Completed & Paid", "task-completed", buckets.completed));
 }
 
@@ -387,6 +500,7 @@ function taskCard(row: TaskBucket): HTMLElement {
   card.append(el("h4", { text: row.need.title }), el("p", { text: row.need.description }));
   if (row.need.reward) card.append(el("p", { text: `Reward: ${row.need.reward}` }));
   if (row.need.due) card.append(el("p", { text: `Due: ${row.need.due}` }));
+  if (row.need.recur) card.append(el("p", { className: "km-muted", testid: "task-recur", text: `Repeats: ${row.need.recur}` }));
   const me = sessionPubkey(state.session);
   card.append(renderClaimBlocks(row, Boolean(me && me === row.need.pubkey && row.derived.state === "submitted")));
   if (row.derived.state !== "completed") {
@@ -516,6 +630,7 @@ async function refreshShelf(): Promise<void> {
   const loaded = await loadShelf(state.profile);
   state.stalls = loaded.stalls;
   state.offers = loaded.offers;
+  state.nip99Listings = state.showNip99 ? await loadNip99Listings(state.profile) : [];
   paintStalls();
 }
 
@@ -584,6 +699,8 @@ function prefillTask(need: ParsedTaskNeed): void {
   (form.elements.namedItem("description") as HTMLTextAreaElement).value = need.description;
   (form.elements.namedItem("reward") as HTMLInputElement).value = need.reward ?? "";
   (form.elements.namedItem("due") as HTMLInputElement).value = need.due ?? "";
+  const recurEl = form.elements.namedItem("recur") as HTMLSelectElement | null;
+  if (recurEl) recurEl.value = need.recur ?? "";
 }
 
 async function handleClick(ev: Event): Promise<void> {
@@ -644,7 +761,70 @@ async function handleClick(ev: Event): Promise<void> {
       state.metro = field(form, "metro");
       state.category = field(form, "category");
       state.tag = field(form, "tag").trim().toLowerCase();
+      const wantNip99 = Boolean((form.elements.namedItem("show-nip99") as HTMLInputElement | null)?.checked);
+      const changedNip99 = wantNip99 !== state.showNip99;
+      state.showNip99 = wantNip99;
+      if (changedNip99 && state.showNip99) {
+        state.nip99Listings = await loadNip99Listings(state.profile);
+      } else if (!state.showNip99) {
+        state.nip99Listings = [];
+      }
       paintStalls();
+      return;
+    }
+    if (id === "export-nip99") {
+      const key = t.dataset.offerKey ?? "";
+      const offer = state.offers.find((o) => `${o.pubkey}:${o.d}` === key);
+      if (!offer) throw new Error("Offer not loaded");
+      const me = sessionPubkey(state.session);
+      if (!me || me !== offer.pubkey) throw new Error("Only the offer author can export as NIP-99");
+      const tpl = buildNip99ExportEvent({
+        d: offer.d,
+        name: offer.name,
+        price: offer.price,
+        note: offer.note,
+        link: offer.link,
+        category: offer.category,
+        tags: offer.tags,
+        location: t.dataset.location || null,
+      });
+      const signed = await signTemplate(state.session, tpl);
+      await onPublish(signed);
+      if (state.showNip99) await refreshShelf();
+      return;
+    }
+    if (id === "mint-blueprint") {
+      const need = state.ingested.needs.find((n) => n.id === t.dataset.need);
+      if (!need) throw new Error("Blueprint not loaded");
+      const me = sessionPubkey(state.session);
+      if (!me || me !== need.pubkey) throw new Error("Only the board owner can mint recurring tasks");
+      const signed = await signTemplate(state.session, buildRepostTaskEvent(need));
+      await onPublish(signed);
+      await refreshBoard();
+      return;
+    }
+    if (id === "mint-due-blueprints") {
+      const board = selectedBoard();
+      const me = sessionPubkey(state.session);
+      if (!me || !board || me !== board.pubkey) throw new Error("Only the board owner can mint recurring tasks");
+      const needs = state.ingested.needs.filter((n) => n.stall_owner === board.pubkey && n.stall_d === board.d);
+      const blueprints = extractRecurringBlueprints(needs, state.ingested.fulfillments, state.ingested.acceptances, boardAllowedWorkers());
+      const due = blueprints.filter((b) => b.dueToMint);
+      if (!due.length) {
+        setStatus("All recurring tasks already have an open or submitted instance.");
+        return;
+      }
+      let baseNow = Math.floor(Date.now() / 1000);
+      let minted = 0;
+      for (const bp of due) {
+        const ts = Math.max(baseNow, bp.template.created_at + 1);
+        baseNow = ts + 1;
+        const signed = await signTemplate(state.session, buildRepostTaskEvent(bp.template, ts));
+        await onPublish(signed);
+        minted++;
+      }
+      setStatus(`Minted ${minted} due recurring task${minted === 1 ? "" : "s"}.`);
+      await refreshBoard();
       return;
     }
     if (id === "pick-board" || id === "load-board") {
@@ -733,6 +913,7 @@ async function handleSubmit(ev: Event): Promise<void> {
         link: field(form, "link"),
         country: field(form, "country"),
         metro: field(form, "metro"),
+        workers: parseWorkerInput(field(form, "workers")),
       });
       if (field(form, "link") && !safeHttpsHref(field(form, "link"))) throw new Error("Link must be https");
       const signed = await signTemplate(state.session, draft);
@@ -773,6 +954,7 @@ async function handleSubmit(ev: Event): Promise<void> {
         description: field(form, "description"),
         reward: field(form, "reward"),
         due: field(form, "due"),
+        recur: field(form, "recur"),
       }));
       await onPublish(signed);
       await refreshBoard();
