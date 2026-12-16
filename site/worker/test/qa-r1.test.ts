@@ -37,7 +37,7 @@ describe("round-1 fixes", () => {
     for (const it of r.items) if (it.btc_route !== "indirect") expect(it.pay).toContain("btc");
   });
   it("every cat code in llms.txt is accepted by /q (btcnative)", async () => {
-    const txt = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const txt = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     const line = txt.split("\n").find((l) => l.includes("store-type codes"))!;
     const codes = line.match(/codes, comma-separated: ([^)]*)\)/)![1].split(", ");
     expect(codes).toContain("btcnative");

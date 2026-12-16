@@ -93,7 +93,7 @@ describe("agent-native stores (2026-10-30)", () => {
   it("HTTP: /q validates agent_native, llms.txt and openapi document it", async () => {
     expect((await SELF.fetch("https://example.com/q?agent_native=1")).status).toBe(200);
     expect((await SELF.fetch("https://example.com/q?agent_native=yes")).status).toBe(400);
-    const llms = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const llms = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     expect(llms).toContain("agent_native=1");
     expect(llms).toContain("verified-402");
     const oa = await (await SELF.fetch("https://example.com/openapi.json")).text();

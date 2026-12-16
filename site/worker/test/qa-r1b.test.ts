@@ -42,7 +42,7 @@ describe("MCP errors are JSON-RPC, never plain text or empty", () => {
 
 describe("one vocabulary across /q, MCP, llms.txt and openapi", () => {
   it("llms.txt, openapi and MCP schemas use the vocab lists", async () => {
-    const llms = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const llms = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     for (const c of [...PAY_CODES, ...Q_CATEGORIES, ...SUBCATEGORIES, ...BLOCKER_KINDS, ...Object.keys(ALT_PAY_FILTERS)]) expect(llms, c).toContain(c);
     const spec = await (await SELF.fetch("https://example.com/openapi.json")).json<any>();
     const qcat = spec.paths["/q"].get.parameters.find((p: any) => p.name === "category").schema.enum;

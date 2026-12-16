@@ -81,7 +81,7 @@ describe("/claim page: one canonical proof line, no NIP-05 how-to", () => {
   });
 
   it("llms.txt store-claim bullet names the same combined line and both endpoints", async () => {
-    const t = await body("/llms.txt");
+    const t = await body("/llms-full.txt");
     expect(t).toContain("klickymart-claim=<npub>;float=sha256:");
     expect(t).toContain("/claim/dns");
     expect(t).toContain("/claim/page");

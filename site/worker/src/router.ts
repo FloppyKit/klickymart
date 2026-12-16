@@ -43,7 +43,7 @@ import { validateClaimDomain, hexToNpub } from "./claim";
 import { licenseMetaBlock, licenseResponseHeaders } from "./license-meta";
 import { buildKlickymartWellKnown, buildNostrWellKnown } from "./agent-capabilities";
 import { buildSummaryJson } from "./summary-json";
-import { buildLlmsTxt, withLlmsLinks } from "./llms";
+import { buildLlmsCompact, buildLlmsTxt, withLlmsLinks } from "./llms";
 import { checkDomain, checkTrustFields } from "./check";
 import { findAlternatives } from "./alternatives";
 import { SELFTEST_DOMAIN } from "./experience";
@@ -1415,12 +1415,13 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/llms.txt") {
     const relays = (env.RELAY_URLS ?? "").replace(/[\[\]"]/g, "").split(",").map((x) => x.trim()).filter(Boolean);
-    return new Response(withLlmsLinks(buildLlmsTxt(origin, env.CONTACT || "bot@klickymart.com", relays, aTagFor("example.com") ?? undefined, siteTipAddress(env)), origin), { headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+    return new Response(withLlmsLinks(buildLlmsCompact(origin, env.CONTACT || "bot@klickymart.com", relays, siteTipAddress(env)), origin), { headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   }
 
   if (path === "/llms-full.txt") {
-    // Site-audit 10-31: genuinely fuller than llms.txt: the guide, then every MCP tool with its input schema, then the API path list.
-    const base = await (await handleRequest(new Request(`${origin}/llms.txt`), env)).text();
+    // Site-audit 10-31 + Beacon Step 1: full reference guide, then every MCP tool with its input schema, then the API path list.
+    const relays = (env.RELAY_URLS ?? "").replace(/[\[\]"]/g, "").split(",").map((x) => x.trim()).filter(Boolean);
+    const base = withLlmsLinks(buildLlmsTxt(origin, env.CONTACT || "bot@klickymart.com", relays, aTagFor("example.com") ?? undefined, siteTipAddress(env)), origin);
     const tools = (mcpToolsList({ facilitate: facilitationEnabled(env) }) as { tools: { name: string; description?: string; inputSchema?: unknown }[] }).tools;
     const oa = buildOpenApi(origin, activeFlags()) as { paths?: Record<string, Record<string, { summary?: string; description?: string }>> };
     const toolTxt = tools.map((t) => `### ${t.name}\n${t.description ?? ""}\n\nInput schema:\n${JSON.stringify(t.inputSchema ?? {}, null, 1)}\n`).join("\n");

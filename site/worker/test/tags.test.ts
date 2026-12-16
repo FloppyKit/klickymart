@@ -435,7 +435,8 @@ describe("relay, filters and /offers stay put", () => {
     expect(opening.indexOf("/q")).toBeGreaterThan(-1);
     expect(opening.indexOf("/q")).toBeLessThan(opening.indexOf("/local"));
     expect(t).toContain("there is no score");
-    const line = t.split("\n").find((l) => l.includes("/local/items") && l.includes("category"));
+    const full = await (await SELF.fetch(`${O}/llms-full.txt`)).text();
+    const line = full.split("\n").find((l) => l.includes("/local/items") && l.includes("category"));
     expect(line, "llms.txt documents the /local/items query").toBeTruthy();
     expect(line!).toContain("tag=");
     expect(line!).toContain("country");

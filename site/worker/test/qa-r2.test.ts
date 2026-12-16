@@ -55,7 +55,7 @@ describe("validation, vocab and docs", () => {
     expect(r.error).toBeUndefined();
   });
   it("llms.txt documents /landed and get_landed_price", async () => {
-    const t = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const t = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     expect(t).toContain("/landed?zip="); expect(t).toContain("get_landed_price"); expect(t).toContain("btc_indirect=0|1");
   });
   it(".well-known/klickymart.json endpoints match active openapi paths (excluding paused /facilitate), schema 0.5", async () => {

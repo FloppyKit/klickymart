@@ -50,7 +50,7 @@ describe("customer audit 2026-10-31", () => {
     expect(r.ok).toBe(true);
   });
   it("dry run explains counts_toward_chart; llms documents guest=1 and the UA note", async () => {
-    const llms = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const llms = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     expect(llms).toMatch(/guest=1 semantics/);
     expect(llms).toMatch(/descriptive User-Agent/);
   });

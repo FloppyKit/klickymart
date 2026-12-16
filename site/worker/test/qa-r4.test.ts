@@ -104,7 +104,7 @@ describe("r4 check + docs", () => {
     expect(c.steps_count).toBe(c.steps.length); expect(Array.isArray(c.steps)).toBe(true); expect(c.steps.length).toBeGreaterThan(3);
   });
   it("llms.txt describes every stop reason", async () => {
-    const t = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const t = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     expect(t).toMatch(/no-checkout-button: /); expect(t).toMatch(/probe-error: /);
   });
 });

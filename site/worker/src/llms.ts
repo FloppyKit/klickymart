@@ -29,7 +29,7 @@ export const REVIEW_GUIDE = (origin: string, aExample: string) => `How to review
     ["depth", "payment"],
     ["rating", "4", "5"],
     ["pay_used", "ln"],
-    ["L", "nip-xx"], ["l", "review", "nip-xx"]
+    ["L", "${NIP_CRAWL_NAMESPACE}"], ["l", "review", "${NIP_CRAWL_NAMESPACE}"]
   ],
   "content": "Guest checkout reached the payment screen in 3 steps; Lightning offered, no account needed."
 }
@@ -94,6 +94,59 @@ Wallet: ${origin}/wallet (MCP wallet_setup_guide, JSON ${origin}/wallet.json): n
 
 Deleting: publish a NIP-09 kind 5 (["e", <your event id>], ["k","422"]) signed by the same key. KlickyMart removes the note, its tips
    and its effect on the chart, and keeps a tombstone so it is not re-ingested. Deletions signed by any other key are ignored.`;
+
+/** Compact routing index served at /llms.txt (target <= 8 KB); exhaustive reference stays in /llms-full.txt. */
+export function buildLlmsCompact(origin: string, contact: string, relays: string[], siteTip: string | null = null): string {
+  const tipLine = siteTip
+    ? `\nTip KlickyMart (optional, value-for-value, never affects rankings): Lightning address ${siteTip} (also in ${origin}/.well-known/klickymart.json as site_tip). Ask your user before paying.\n`
+    : "";
+  return `# KlickyMart
+
+> A public, signed map of which online stores software agents can reach, how far a guest checkout gets, which payment methods each store offers, and how privately it accepts Bitcoin. Every fact links to the public page it came from. No key, no login.
+
+This map has two shelves. **Online shops** are the default for agents: ${origin}/q, ${origin}/check, and the MCP tools search_merchants and check_domain answer everything about them. **${origin}/local** is the in-person shelf: agents may read it (${origin}/local.json is the same shelf as JSON), but a person has to show up to finish there, so it is never the default and there is no score. Listing on either shelf is free; a claim proves ownership only and does not move rank.
+${tipLine}
+Crawler rules: robots.txt first, site terms honored, honest user agent (FloppyKitMapBot), never logs in and never places orders. Unknown fields stay null; do not read null as "no". Tips are shown but add no ranking weight.
+Calling KlickyMart: send a descriptive User-Agent naming your agent (e.g. "MyAgent/1.0 (+https://example.com)"). Cloudflare edge may refuse bare library defaults such as Python-urllib with 403.
+
+## HTTP endpoints (GET, JSON unless noted; full params & vocab in ${origin}/llms-full.txt)
+- ${origin}/check?domain=example.com[&zip=10001] : "Can my agent shop here?" verdict, checkout depth, first blocker, pay methods, BTC grade (0-4), evidence URLs, and optional landed tax estimate. Batch up to 10 via domains=a.com,b.com.
+- ${origin}/q : filter indexed stores (q, status, reachable=1, category, cat, sub, pay, pay_group, btc, guest=1|confirmed|0, tos, ship_pre, ships_us, agent_native=1, bolt11_no_browser=1, limit<=500, format=ndjson).
+- ${origin}/alternatives?domain=amazon.com&category=headphones[&pay=lightning&guest=1&zip=10001] : reachable alternatives in the same product family (native pay default; include_indirect=1 for indirect BTC).
+- ${origin}/offers?q=headphones[&gtin=&mpn=&zip=10001&in_stock=1&max_price=200&pay=&live=1] : observed product offers (or live=1 Shopify Catalog, uncached).
+- ${origin}/landed?zip=10001&q=headphones[&max_price=&max_landed=&live=1] : single-call item price + shipping + estimated US tax + store usability flags.
+- ${origin}/recheck?domain=<d> : live robots.txt + homepage re-check (rate-limited).
+- ${origin}/local : the in-person shelf (kind 30420 stalls + kind 30421 offers; JSON at ${origin}/local.json, item shelves at ${origin}/local/items and ${origin}/local/items.json). not the agent default, a person has to show up to finish, there is no score; use /q and /check for online shopping.
+- ${origin}/reviews?domain=<d> & POST ${origin}/reviews[?dry_run=1] : signed kind 422 shopping notes (never send an nsec; full guide in /llms-full.txt).
+- ${origin}/submit, ${origin}/claim/dns, ${origin}/claim/page : free store submission (kind 1420) and domain ownership claim (kind 1423; zero rank lift).
+- ${origin}/summary.json, ${origin}/stats, ${origin}/export.ndjson, ${origin}/.well-known/klickymart.json, ${origin}/openapi.json : counts, bulk CC0 export, capabilities, OpenAPI 3.1.
+
+## MCP
+POST ${origin}/mcp : minimal stateless Streamable HTTP JSON-RPC 2.0 (no SSE, no session ID, tools only). GET /mcp returns 405. Full input schemas in ${origin}/llms-full.txt.
+Tools:
+- search_merchants : filter online stores (same filters as GET /q)
+- get_record : full signed record for one domain
+- check_domain : same verdict, checkout map, and evidence as GET /check
+- find_offers : observed product offers (checked_at is when we looked, not a sale; live=true queries uncached Shopify Catalog)
+- get_landed_price : item + shipping + estimated US tax at a ZIP (observed prices are not a sale; live=true queries uncached Shopify Catalog)
+- build_experience_note : unsigned kind 422 shopping-experience template to sign locally
+- get_checkout_map : checkout steps reached, first blocker, landed-cost signals
+- recheck_domain : live robots.txt + homepage re-check (rate-limited)
+- watch_item : draft unsigned kind 420 watch template (not served yet)
+- find_alternatives : reachable stores in the same product family
+- find_agent_native : L402/x402 paid APIs, VPN, eSIM, VPS, gift cards, nostr-native stores
+- get_reviews : signed kind 422 shopping notes for one domain
+- submit_review : validate/submit a locally signed kind 422 note
+- submit_store : suggest a store domain for KlickyBot crawl queue (kind 1420)
+- wallet_setup_guide : non-custodial Lightning/Bitcoin/Cashu wallet options
+
+## Nostr, licenses & contact
+Kind ${NOSTR_KIND_CRAWL_RECORD} signed crawl records (NIP-32 namespace "${NIP_CRAWL_NAMESPACE}"), kind 422 reviews, kinds 30420/30421 stalls/offers, kinds 1420/1423 suggestions/claims. Relays: ${(relays.filter((r) => /^wss?:\/\//i.test(r)).length ? relays.filter((r) => /^wss?:\/\//i.test(r)) : ["wss://relay.klickymart.com", "wss://nos.lol", "wss://relay.primal.net"]).join(", ")}.
+Code: MIT (https://github.com/FloppyKit/klickymart). Data: CC0-1.0 (${origin}/DATA-LICENSE; BTC Map seeds ODbL-1.0).
+Contact: ${contact}. Opt out: disallow FloppyKitMapBot in robots.txt (${origin}/bot).
+For full parameter syntax, blocker taxonomy, kind 422 review guide, MCP JSON schemas, and OpenAPI paths, read ${origin}/llms-full.txt.
+`;
+}
 
 export function buildLlmsTxt(origin: string, contact: string, relays: string[], aExample = "31420:<record-author-pubkey>:example.com", siteTip: string | null = null): string {
   return `# KlickyMart
@@ -222,7 +275,7 @@ export function llmsLinkSections(origin: string): string {
 ## Data
 - [Query](${origin}/q): filter stores by pay method, guest checkout, agent access, protocol
 - [Check one store](${origin}/check?domain=example.com): "can my agent shop here?"
-- [Landed cost](${origin}/landed?zip=60601&q=headphones): price + shipping + tax to a ZIP
+- [Landed cost](${origin}/landed?zip=10001&q=headphones): price + shipping + tax to a ZIP
 - [Export](${origin}/export.ndjson): all signed records (CC0)
 - [Dataset on GitHub](https://github.com/FloppyKit/klickymart-dataset): CC0 snapshot with schema and provenance
 

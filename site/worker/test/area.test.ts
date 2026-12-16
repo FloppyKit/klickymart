@@ -320,7 +320,8 @@ describe("the page and the copy", () => {
 
   it("the wall sentence is unchanged and llms.txt still names /q before /local and says there is no score", async () => {
     const t = await (await SELF.fetch(`${O}/llms.txt`)).text();
-    const shelf = t.split("\n").find((l) => l.includes("/local : the in-person shelf"));
+    const full = await (await SELF.fetch(`${O}/llms-full.txt`)).text();
+    const shelf = full.split("\n").find((l) => l.includes("/local : the in-person shelf"));
     expect(shelf, "llms.txt documents /local").toBeTruthy();
     expect(shelf!).toContain("country");
     expect(shelf!).toContain("metro");

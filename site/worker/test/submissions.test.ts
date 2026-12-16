@@ -295,7 +295,7 @@ describe("trust ladder", () => {
     if (ch.items.length) expect(ch.items[0]).toHaveProperty("trust_tier");
     const html = await (await SELF.fetch("https://km.test/merchant/amazon.com", { headers: { Accept: "text/html" } })).text();
     expect(html).toContain('data-trust-tier="unverified"');
-    const llms = await (await SELF.fetch("https://km.test/llms.txt")).text();
+    const llms = await (await SELF.fetch("https://km.test/llms-full.txt")).text();
     expect(llms).toMatch(/Trust tiers \(trust_tier\)/); expect(llms).toMatch(/kind 1420/); expect(llms).toMatch(/kind 1423/); expect(llms).toMatch(/submit_store/);
     const oa = await (await SELF.fetch("https://km.test/openapi.json")).json() as { paths: Record<string, unknown> };
     expect(oa.paths["/submit"]).toBeTruthy();

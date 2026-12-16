@@ -79,7 +79,7 @@ describe("POST /reviews", () => {
     expect(m.result.structuredContent).toMatchObject({ ok: true, dry_run: true });
   });
   it("is documented for agents", async () => {
-    const t = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const t = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     for (const s of ["kind 422", "POST", "/reviews", "fresh Nostr keypair", "never send an nsec", "signed claims"]) expect(t).toContain(s);
     const about = await (await SELF.fetch("https://example.com/about", { headers: { Accept: "text/html" } })).text();
     expect(about).toContain('id="reviews"');

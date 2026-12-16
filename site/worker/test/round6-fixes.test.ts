@@ -360,7 +360,7 @@ describe("GO-KM-TIPS-ZERO-R6-F1A A2: GET /offers pay= is documented and behaves 
     expect(String(p.description)).toMatch(/never observed/i);
     expect(String(p.description)).toMatch(/left out/i);
     expect(String(p.description)).toMatch(/one_time_link_card/i);
-    const llms = await (await SELF.fetch("https://example.com/llms.txt")).text();
+    const llms = await (await SELF.fetch("https://example.com/llms-full.txt")).text();
     const line = llms.split("\n").find((l) => l.includes("/offers?gtin="))!;
     expect(line).toContain("pay=<code>");
     expect(line).toMatch(/left out, not assumed/);

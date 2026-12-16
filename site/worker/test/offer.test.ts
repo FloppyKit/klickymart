@@ -320,7 +320,8 @@ describe("relay ingest of kind 30421", () => {
 describe("llms.txt and /offers stay put", () => {
   it("names /q before /local, says there is no score, and says the crawler draft is not served", async () => {
     const t = await (await SELF.fetch(`${O}/llms.txt`)).text();
-    const shelf = t.split("\n").find((l) => l.includes("/local : the in-person shelf"));
+    const full = await (await SELF.fetch(`${O}/llms-full.txt`)).text();
+    const shelf = full.split("\n").find((l) => l.includes("/local : the in-person shelf"));
     expect(shelf, "llms.txt documents /local").toBeTruthy();
     expect(shelf!).toContain("offers");
     expect(shelf!).toContain("/local/offer");
@@ -329,10 +330,10 @@ describe("llms.txt and /offers stay put", () => {
     const opening = t.slice(t.indexOf("This map has two shelves."), t.indexOf("\n", t.indexOf("This map has two shelves.")));
     expect(opening.indexOf("/q")).toBeGreaterThan(-1);
     expect(opening.indexOf("/q")).toBeLessThan(opening.indexOf("/local"));
-    const draftLine = t.split("\n").find((l) => l.includes("crawler product-offer draft"));
+    const draftLine = full.split("\n").find((l) => l.includes("crawler product-offer draft"));
     expect(draftLine, "llms.txt splits the draft sentence").toBeTruthy();
     expect(draftLine!).toMatch(/not served/);
-    expect(t).toContain("30420:");
+    expect(full).toContain("30420:");
   });
 
   it("a stored stall offer does not need to appear on GET /offers", async () => {
