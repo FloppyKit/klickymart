@@ -20,3 +20,6 @@ data/.ledger.lock
 
 # Build-generated verified static catalog assets (embed-fixtures.js)
 site/public/_catalog/
+
+community-node/dist/
+community-node/data/

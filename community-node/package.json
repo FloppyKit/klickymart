@@ -1,0 +1,29 @@
+{
+  "name": "@klickymart/community-node",
+  "version": "0.1.0",
+  "description": "Portable self-hostable KlickyMart SQLite HTTP + MCP indexer backed by a local strfry relay. Zero Cloudflare lock-in.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "klicky-node": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@klickymart/core": "file:../packages/core",
+    "@klickymart/protocol": "file:../packages/protocol",
+    "@noble/hashes": "^2.4.0",
+    "@noble/secp256k1": "^3.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0",
+    "ws": "^8.18.0"
+  }
+}

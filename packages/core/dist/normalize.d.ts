@@ -1,0 +1,50 @@
+import { type StatusValue } from "./codes.js";
+export interface RecordRow {
+    d: string;
+    name: string | null;
+    name_ev: string | null;
+    status: StatusValue;
+    status_code: number;
+    ts: number;
+    v: string;
+    cat_mask: number;
+    ag: number | null;
+    co: number | null;
+    steps: number | null;
+    guest: number | null;
+    kyc: string | null;
+    tos: string | null;
+    tos_url: string | null;
+    tos_q: string | null;
+    btc: number | null;
+    btc_any: number | null;
+    btc_conf: string | null;
+    conf: string | null;
+    pay_any: number;
+    pay_online: number;
+    pay_instore: number;
+    pay_unscoped: number;
+    pay_no: number;
+    ar_mask: number;
+    anw_type: string | null;
+    ease: number | null;
+    search: string;
+    raw_json: string;
+    source: string;
+    event_id: string | null;
+    pubkey: string | null;
+    sig: string | null;
+    ingested_at: number;
+}
+export type RawRecord = Record<string, unknown>;
+export declare function computeEase(status: StatusValue, co: number | null, ag: number | null): number | null;
+export type NormalizeResult = {
+    ok: true;
+    row: RecordRow;
+} | {
+    ok: false;
+    reason: string;
+};
+export declare function normalize(raw: RawRecord, source: string, ingestedAt: number): NormalizeResult;
+export declare function isExampleDomain(d: string): boolean;
+export declare function rejectExampleUnlessAllowed(d: string, allowSynthetic: boolean): string | null;

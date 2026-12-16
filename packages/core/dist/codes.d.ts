@@ -1,0 +1,22 @@
+/** Bit assignments — append-only; published at /docs/api#codes */
+export declare const PAY_CODES: readonly ["card", "apay", "gpay", "spay", "pp", "venmo", "cashapp", "zelle", "ach", "check", "cod", "gift", "bnpl", "ebt", "btc", "ln", "lnurl", "bolt12", "sp", "ark", "cashu", "fedi", "liq", "usdc", "usdt", "eth", "xmr", "ltc", "crypto", "oth", "hsa", "link"];
+export type PayCode = (typeof PAY_CODES)[number];
+export declare const AR_CODES: readonly ["rb_ai", "rb_ck", "cf", "ak", "px", "cap", "cap!", "403", "429", "tarpit", "hl", "js", "net", "tos", "acct", "geo", "block"];
+export type ArCode = (typeof AR_CODES)[number];
+export declare const CAT_CODES: readonly ["gen", "elec", "groc", "appr", "home", "beau", "food", "trav", "tix", "auto", "pet", "toy", "book", "sw", "mkt", "oth", "btcnative", "gift", "sport", "office", "craft", "jewel"];
+export type CatCode = (typeof CAT_CODES)[number];
+export declare const STATUS_VALUES: readonly ["crawled", "blocked-tos", "agents-not-welcome", "error"];
+export type StatusValue = (typeof STATUS_VALUES)[number];
+export declare const STATUS_CODE: Record<StatusValue, number>;
+export declare const PAY_BIT: Record<string, number>;
+export declare const AR_BIT: Record<string, number>;
+export declare const CAT_BIT: Record<string, number>;
+export declare const PAY_GROUPS: Record<string, number>;
+export declare function payCodeToBit(code: string): number;
+export declare function arCodeToBit(code: string): number;
+export declare function catCodeToBit(code: string): number;
+export declare function maskToPayCodes(mask: number): string[];
+export declare function maskToArCodes(mask: number): string[];
+export declare const PAY_LABELS: Record<string, string>;
+export declare const AR_LABELS: Record<string, string>;
+export declare const BTC_GRADE_MEANINGS: readonly ["No bitcoin", "Via a custodial or KYC converter", "Custodial processor, no buyer account", "Self-hosted, no buyer account", "Grade 3 plus privacy features"];

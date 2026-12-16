@@ -15,9 +15,11 @@
     "isolatedModules": true,
     "paths": {
       "@noble/hashes/*": [
+        "./node_modules/@noble/hashes/*",
         "../../site/node_modules/@noble/hashes/*"
       ],
       "@noble/secp256k1": [
+        "./node_modules/@noble/secp256k1/index.d.ts",
         "../../site/node_modules/@noble/secp256k1/index.d.ts"
       ]
     }
