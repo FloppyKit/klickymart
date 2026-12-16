@@ -94,3 +94,80 @@ export function selectBestCrawlEvents(events, trustedCrawlers) {
     }
     return byDomain;
 }
+/** NIP-51 Follow Set kind used for curated trusted-crawler lists (`30000:<owner>:<d>`). */
+export const NOSTR_KIND_FOLLOW_SET = 30000;
+/** Parse a NIP-51 kind-30000 coordinate (`30000:<64-hex-pubkey>:<d-tag>`). */
+export function parseNip51Coordinate(raw) {
+    if (typeof raw !== "string")
+        return null;
+    const s = raw.trim();
+    if (!s || /[\x00-\x1f\x7f\s]/.test(s))
+        return null;
+    const parts = s.split(":");
+    if (parts.length < 3 || parts[0] !== "30000")
+        return null;
+    const pubkey = parts[1].toLowerCase();
+    if (!HEX64.test(pubkey))
+        return null;
+    const d = parts.slice(2).join(":");
+    if (!d || d.length > 200)
+        return null;
+    return { kind: 30000, pubkey, d, raw: `30000:${pubkey}:${d}` };
+}
+/**
+ * Pick the winning NIP-51 kind-30000 follow-set event for (ownerPubkey, dTag):
+ * - Rejects any author != ownerPubkey (Sybil defense).
+ * - Uses strict NIP-01 addressable tie-breaking (highest created_at, lowest id).
+ * Caller MUST verify BIP-340 event signatures before passing events here.
+ */
+export function selectBestFollowSetEvent(events, ownerPubkey, dTag) {
+    const owner = ownerPubkey.trim().toLowerCase();
+    if (!HEX64.test(owner) || !dTag)
+        return null;
+    let best = null;
+    for (const ev of events) {
+        if (ev.kind !== NOSTR_KIND_FOLLOW_SET)
+            continue;
+        if (ev.pubkey.toLowerCase() !== owner)
+            continue;
+        const d = ev.tags.find((t) => Array.isArray(t) && t[0] === "d" && typeof t[1] === "string")?.[1];
+        if (d !== dTag)
+            continue;
+        if (!best || isNewerReplaceable(ev, best)) {
+            best = ev;
+        }
+    }
+    return best;
+}
+/** Extract ordered unique 64-hex crawler pubkeys from a verified NIP-51 follow-set event. */
+export function extractFollowSetPubkeys(event, maxPubkeys = 500) {
+    const out = [];
+    const cap = Math.max(1, Math.min(500, maxPubkeys));
+    for (const t of event.tags) {
+        if (!Array.isArray(t) || t[0] !== "p" || typeof t[1] !== "string")
+            continue;
+        const pk = t[1].trim().toLowerCase();
+        if (!HEX64.test(pk) || out.includes(pk))
+            continue;
+        out.push(pk);
+        if (out.length >= cap)
+            break;
+    }
+    return out;
+}
+/** Merge two ordered trusted-crawler lists preserving primary priority first. */
+export function mergeTrustedCrawlers(primary, secondary, maxPubkeys = 500) {
+    const out = [];
+    const cap = Math.max(1, Math.min(500, maxPubkeys));
+    for (const list of [primary, secondary]) {
+        for (const raw of list) {
+            const pk = raw.trim().toLowerCase();
+            if (!HEX64.test(pk) || out.includes(pk))
+                continue;
+            out.push(pk);
+            if (out.length >= cap)
+                return out;
+        }
+    }
+    return out;
+}

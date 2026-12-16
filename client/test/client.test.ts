@@ -17,9 +17,9 @@ import { createPool, publishToRelays, queryWithTimeout, withRelayPool, PUBLISH_T
 import { paymentQrText, lightningQrDataUrl } from "../src/qr";
 import { filtersForStoreReviews, loadBoard, loadFollows, loadShelf, loadStores } from "../src/relay-client";
 import { validateRelayUrl } from "../src/relay-url";
-import { DEFAULT_CRAWLER_PUBKEY, filterStores, trustedAuthorSet, type StoreFilters } from "../src/stores";
+import { DEFAULT_CRAWLER_PUBKEY, filterStores, parseNip51Coord, trustedAuthorSet, type StoreFilters } from "../src/stores";
 import { bucketTasks, claimViews, renderClaimBlocks, userFacingPayout } from "../src/tasks";
-import { followsFromEvents, ingestEvents, newestByKey } from "../src/verify-ingest";
+import { followSetFromEvents, followsFromEvents, ingestEvents, newestByKey } from "../src/verify-ingest";
 
 function sk() {
   return generateSecretKey();
@@ -776,5 +776,32 @@ describe("sign-in still renders when follows refresh fails", () => {
     await renderAfterSignIn({ kind: "nip07", pubkey: pk }, async () => { throw new Error("eose-timeout"); }, "Signed in with NIP-07.");
     expect(document.querySelector("[data-testid='status']")?.textContent).toContain("Signed in with NIP-07.");
     expect(document.getElementById("app")?.childElementCount).toBeGreaterThan(0);
+  });
+});
+
+describe("NIP-51 kind-30000 trusted crawler follow-sets", () => {
+  it("parses valid coordinates and verifies owner-signed kind-30000 lists with Sybil rejection", () => {
+    const ownerSk = new Uint8Array(32).fill(0x11);
+    const ownerPk = getPublicKey(ownerSk);
+    const attackerSk = new Uint8Array(32).fill(0x22);
+    const crawlerA = "aa".repeat(32);
+    const crawlerB = "bb".repeat(32);
+    const sybilCrawler = "cc".repeat(32);
+    const now = 1_796_828_274;
+
+    const coord = parseNip51Coord(`30000:${ownerPk}:klickymart-crawlers`, (x) => x.toLowerCase());
+    expect(coord).toEqual({ pubkey: ownerPk, d: "klickymart-crawlers", raw: `30000:${ownerPk}:klickymart-crawlers` });
+    expect(parseNip51Coord("30001:" + ownerPk + ":bad", (x) => x)).toBeNull();
+
+    const makeList = (sk: Uint8Array, d: string, ps: string[], created_at: number) =>
+      finalizeEvent({ kind: 30000, created_at, tags: [["d", d], ...ps.map((pk) => ["p", pk])], content: "" }, sk);
+
+    const valid = makeList(ownerSk, "klickymart-crawlers", [crawlerA, crawlerB, crawlerA], now);
+    const wrongD = makeList(ownerSk, "other-list", [sybilCrawler], now + 10);
+    const forged = makeList(attackerSk, "klickymart-crawlers", [sybilCrawler], now + 20);
+    const future = makeList(ownerSk, "klickymart-crawlers", [sybilCrawler], now + 3600);
+
+    const res = followSetFromEvents([forged, wrongD, future, valid], ownerPk, "klickymart-crawlers", now + 30);
+    expect(res).toEqual([crawlerA, crawlerB]);
   });
 });

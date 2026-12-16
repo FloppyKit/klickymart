@@ -17,7 +17,8 @@ async function main(): Promise<void> {
   const host = process.env.HOST || "127.0.0.1";
   const port = Number(process.env.PORT || "8787");
   const dbPath = process.env.KM_DB_PATH || "./data/community.sqlite";
-  const trustedCrawlers = parseTrustedCrawlers(process.env.KM_TRUSTED_CRAWLERS, true);
+  const trustedCrawlersList = process.env.KM_TRUSTED_CRAWLERS_LIST?.trim() || null;
+  const trustedCrawlers = parseTrustedCrawlers(process.env.KM_TRUSTED_CRAWLERS, !trustedCrawlersList);
   const allowInsecure = parseAllowInsecureHosts(process.env.KM_ALLOW_INSECURE_WS_HOSTS);
   const rawRelays = parseList(process.env.KM_RELAYS ?? "ws://127.0.0.1:7777");
   const relays = rawRelays.map((u) => validateRelayUrl(u, allowInsecure));
@@ -27,7 +28,7 @@ async function main(): Promise<void> {
     : (process.env.KM_CLIENT_DIR || resolveDefaultClientDir(process.cwd()));
   const syncIntervalSec = Math.max(0, Number(process.env.KM_SYNC_INTERVAL_S || "86400"));
 
-  const store = new CommunityStore({ dbPath, trustedCrawlers });
+  const store = new CommunityStore({ dbPath, trustedCrawlers, trustedCrawlersList });
 
   for (const f of seedFiles) {
     const r = store.loadNdjsonFile(f);

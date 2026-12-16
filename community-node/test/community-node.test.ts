@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -396,6 +397,97 @@ describe("same-timestamp batch catalog sync (regression for >500 events)", () =>
       await new Promise<void>((r) => wssCap500.close(() => r()));
       storeFull.close();
       storeCap.close();
+    }
+  });
+});
+
+describe("NIP-51 trusted crawler lists & klicky-crawl Python<->Node interop", () => {
+  it("loads curator NIP-51 kind-30000 list, ignores Sybil forgery, and verifies Python-signed events", async () => {
+    const dir = makeTmpDir();
+    const cli = join(__dirname, "../../crawler/klicky_crawl.py");
+    const opKey = join(dir, "op.nsec");
+    const kgRaw = execFileSync("python3", [cli, "keygen", "--key-file", opKey], { encoding: "utf8" });
+    const opMeta = JSON.parse(kgRaw) as { pubkey: string; npub: string };
+
+    const recPath = join(dir, "rec.ndjson");
+    const evPath = join(dir, "ev.ndjson");
+    const listPath = join(dir, "list.json");
+    writeFileSync(recPath, JSON.stringify({
+      d: "py-federated.example",
+      name: "Py Federated Shop",
+      url: "https://py-federated.example/",
+      v: "0.5-draft",
+      status: "crawled",
+      ts: 1_796_828_274,
+      tos: "ok",
+      ag: 2,
+      pay: ["ln", "btc"],
+      guest: true,
+      cat: ["electronics"],
+      ar: [],
+    }) + "\n");
+
+    execFileSync("python3", [cli, "sign", recPath, "--out", evPath, "--key-file", opKey], { encoding: "utf8" });
+    const listMeta = JSON.parse(execFileSync("python3", [
+      cli, "list-event",
+      "--pubkeys", `${opMeta.npub},${PUB_B}`,
+      "--d", "klickymart-crawlers",
+      "--key-file", opKey,
+      "--out", listPath,
+    ], { encoding: "utf8" })) as { coordinate: string };
+
+    const pyCrawlEv = JSON.parse(readFileSync(evPath, "utf8").trim()) as NostrEvent;
+    const pyListEv = JSON.parse(readFileSync(listPath, "utf8").trim()) as NostrEvent;
+
+    // Sybil attacker forges a newer kind-30000 with the same d-tag pointing to PRIV_SYBIL
+    const sybilPub = bytesToHex(schnorr.getPublicKey(hexToBytes(PRIV_SYBIL)));
+    const forgedList = signEvent(PRIV_SYBIL, 30000, [["d", "klickymart-crawlers"], ["p", sybilPub]], "", pyListEv.created_at + 100);
+    const sybilCrawl = makeCrawlEvent(PRIV_SYBIL, "sybil-fed.example", pyCrawlEv.created_at + 50);
+
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    wss.on("connection", (ws) => {
+      ws.on("message", (buf) => {
+        const msg = JSON.parse(buf.toString());
+        if (msg[0] === "REQ") {
+          const [, subId, filter] = msg;
+          if (Array.isArray(filter.kinds) && filter.kinds.includes(30000)) {
+            ws.send(JSON.stringify(["EVENT", subId, forgedList]));
+            ws.send(JSON.stringify(["EVENT", subId, pyListEv]));
+          } else if (Array.isArray(filter.kinds) && filter.kinds.includes(31420)) {
+            ws.send(JSON.stringify(["EVENT", subId, sybilCrawl]));
+            ws.send(JSON.stringify(["EVENT", subId, pyCrawlEv]));
+          }
+          ws.send(JSON.stringify(["EOSE", subId]));
+        }
+      });
+    });
+
+    await new Promise<void>((r) => wss.once("listening", r));
+    const port = (wss.address() as AddressInfo).port;
+    const store = new CommunityStore({
+      dbPath: join(dir, "fed.sqlite"),
+      trustedCrawlersList: listMeta.coordinate,
+    });
+    const server = createCommunityServer({ store, host: "127.0.0.1", port: 0, relays: [`ws://127.0.0.1:${port}`], clientDir: null });
+    try {
+      const report = await syncFromRelay(store, `ws://127.0.0.1:${port}`);
+      expect(report.trustListApplied).toBe(true);
+      expect(store.trustedCrawlers).toEqual([opMeta.pubkey, PUB_B]);
+      const snap = store.getSnapshot();
+      expect(snap.rows.map((r) => r.d)).toEqual(["py-federated.example"]);
+
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+      const httpPort = (server.address() as AddressInfo).port;
+      const health = await (await fetch(`http://127.0.0.1:${httpPort}/health`)).json() as {
+        trusted_crawlers_list: string | null;
+        trusted_crawlers: string[];
+      };
+      expect(health.trusted_crawlers_list).toBe(listMeta.coordinate);
+      expect(health.trusted_crawlers).toEqual([opMeta.pubkey, PUB_B]);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await new Promise<void>((r) => wss.close(() => r()));
+      store.close();
     }
   });
 });

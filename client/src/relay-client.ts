@@ -3,7 +3,7 @@
 import type { NostrEvent } from "@klickymart/protocol";
 import { relaysForTransport, type RelayProfile } from "./profiles.js";
 import { EOSE_TIMEOUT_MS, publishToRelays, queryWithTimeout, withRelayPool, type PoolLike, type PublishResult } from "./pool.js";
-import { followsFromEvents, ingestEvents, type Ingested } from "./verify-ingest.js";
+import { followSetFromEvents, followsFromEvents, ingestEvents, type Ingested } from "./verify-ingest.js";
 
 export async function publishEvent(
   profile: RelayProfile,
@@ -29,6 +29,20 @@ export async function fetchFilters(
 export async function loadFollows(profile: RelayProfile, pubkey: string, factory?: () => PoolLike, timeoutMs = EOSE_TIMEOUT_MS): Promise<Set<string>> {
   const events = await fetchFilters(profile, [{ kinds: [3], authors: [pubkey.toLowerCase()], limit: 20 }], factory, timeoutMs);
   return new Set(followsFromEvents(events, pubkey));
+}
+
+export async function loadFollowSet(
+  profile: RelayProfile,
+  ownerPubkey: string,
+  dTag: string,
+  factory?: () => PoolLike,
+  timeoutMs = EOSE_TIMEOUT_MS,
+): Promise<string[]> {
+  const owner = ownerPubkey.trim().toLowerCase();
+  const slug = dTag.trim();
+  if (!/^[0-9a-f]{64}$/.test(owner) || !slug) return [];
+  const events = await fetchFilters(profile, [{ kinds: [30000], authors: [owner], "#d": [slug], limit: 20 }], factory, timeoutMs);
+  return followSetFromEvents(events, owner, slug);
 }
 
 export async function loadBoard(profile: RelayProfile, owner: string, slug: string, factory?: () => PoolLike, timeoutMs = EOSE_TIMEOUT_MS): Promise<Ingested> {

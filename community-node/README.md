@@ -39,4 +39,5 @@ KM_SEED_FILES=../data/events.ndjson KM_RELAYS="" node dist/cli.js
 
 - **Localhost only by default:** Both `strfry` (`127.0.0.1:7777`) and the indexer (`127.0.0.1:8787`) bind to loopback so private family chore boards stay off the public internet.
 - **Trusted crawlers (Sybil defense):** Kind `31420` store records are verified with BIP-340 Schnorr signatures and accepted only from pubkeys listed in `KM_TRUSTED_CRAWLERS` (priority order, comma-separated 64-hex pubkeys; defaults to `FloppyKitMapBot`). No global reputation score; tips and claims never affect ranking.
+- **NIP-51 crawler trust lists:** Set `KM_TRUSTED_CRAWLERS_LIST=30000:<curator-pubkey-hex>:<d-tag>` to subscribe to a signed NIP-51 kind `30000` follow-set of crawler pubkeys (verified by BIP-340 signature and exact curator pubkey; build one with `klicky-crawl list-event`). Override host loopback ports with `KM_PORT` and `KM_RELAY_PORT` if `8787`/`7777` are in use.
 - **No secrets:** The indexer never asks for or stores an `nsec`. All writes stay client-signed and relay-first.

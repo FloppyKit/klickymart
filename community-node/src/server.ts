@@ -177,6 +177,7 @@ export function createCommunityServer(opts: CommunityServerOptions): Server {
           version: snap.version,
           relays,
           trusted_crawlers: store.trustedCrawlers,
+          trusted_crawlers_list: store.trustedCrawlersList?.raw ?? null,
           last_sync_at: store.getMeta("last_sync_at"),
         });
         return;
@@ -188,6 +189,7 @@ export function createCommunityServer(opts: CommunityServerOptions): Server {
           version: snap.version,
           relays,
           trusted_crawlers: store.trustedCrawlers,
+          trusted_crawlers_list: store.trustedCrawlersList?.raw ?? null,
           last_sync_at: store.getMeta("last_sync_at"),
           events_by_kind: store.eventCountsByKind(),
           catalog: computeStats(snap.rows),

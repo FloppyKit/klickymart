@@ -30,7 +30,9 @@ import { areaMatches, filterOnly, orderFollowsFirst } from "./order.js";
 import { bucketTasks, renderClaimBlocks, userFacingPayout, type TaskBucket } from "./tasks.js";
 import {
   DEFAULT_CRAWLER_PUBKEY,
+  TRUSTED_CRAWLER_LIST_STORAGE_KEY,
   TRUSTED_CRAWLER_STORAGE_KEY,
+  parseNip51Coord,
   emptyStoreFilters,
   filterStores,
   parsePubkeyList,
@@ -59,6 +61,7 @@ interface AppState {
   tag: string;
   storeFilters: StoreFilters;
   trusted: string[];
+  crawlerListCoord: string;
   includeFollows: boolean;
   stores: ParsedCrawlRecord[];
   reviews: Ingested["reviews"];
@@ -81,6 +84,7 @@ const state: AppState = {
   tag: "",
   storeFilters: emptyStoreFilters(),
   trusted: [DEFAULT_CRAWLER_PUBKEY],
+  crawlerListCoord: "",
   includeFollows: false,
   stores: [],
   reviews: [],
@@ -434,6 +438,16 @@ function storeView(): HTMLElement {
   const follows = el("input", { attrs: { type: "checkbox", name: "include-follows" } });
   follows.checked = state.includeFollows;
   follows.dataset.testid = "include-follows";
+  const listCoord = el("input", {
+    attrs: {
+      type: "text",
+      name: "crawler-list",
+      id: "crawler-list-coord",
+      placeholder: "30000:<npub-or-hex>:klickymart-crawlers",
+      autocomplete: "off",
+    },
+  });
+  listCoord.value = state.crawlerListCoord;
   const trusted = el("textarea", { attrs: { name: "trusted", id: "trusted-crawlers", rows: "2" } });
   trusted.value = state.trusted.join("\n");
   form.append(
@@ -444,6 +458,8 @@ function storeView(): HTMLElement {
     el("label", { text: "tos:ok" }), tos,
     el("label", { text: "Reachable" }), reachable,
     el("label", { text: "Include NIP-02 follows as trusted crawlers" }), follows,
+    el("label", { text: "NIP-51 crawler list (optional)" }), listCoord,
+    button("Load crawler list", "load-crawler-list"),
     el("label", { text: "Trusted crawler pubkeys" }), trusted,
     button("Apply store filters", "apply-store-filters"),
     button("Load stores", "load-stores"),
@@ -658,6 +674,26 @@ async function handleClick(ev: Event): Promise<void> {
       await refreshBoard();
       return;
     }
+    if (id === "load-crawler-list") {
+      const form = document.getElementById("store-filter") as HTMLFormElement;
+      const rawCoord = field(form, "crawler-list");
+      const parsed = parseNip51Coord(rawCoord, decodeViewer);
+      if (!parsed) throw new Error("Crawler list must be 30000:<npub-or-hex>:<d-tag>");
+      state.crawlerListCoord = parsed.raw;
+      localStorage.setItem(TRUSTED_CRAWLER_LIST_STORAGE_KEY, parsed.raw);
+      const loaded = await loadFollowSet(state.profile, parsed.pubkey, parsed.d);
+      if (!loaded.length) {
+        setStatus(`No verified NIP-51 crawler list found for ${parsed.raw}.`);
+        return;
+      }
+      state.trusted = loaded;
+      localStorage.setItem(TRUSTED_CRAWLER_STORAGE_KEY, JSON.stringify(state.trusted));
+      const ta = document.getElementById("trusted-crawlers") as HTMLTextAreaElement | null;
+      if (ta) ta.value = state.trusted.join("\n");
+      setStatus(`Loaded ${loaded.length} trusted crawlers from NIP-51 list.`);
+      await refreshStores();
+      return;
+    }
     if (id === "apply-store-filters" || id === "load-stores") {
       const form = document.getElementById("store-filter") as HTMLFormElement;
       state.storeFilters = {
@@ -762,6 +798,8 @@ async function handleSubmit(ev: Event): Promise<void> {
 function boot(): void {
   state.profile = loadRelayProfile(localStorage);
   try {
+    const savedList = localStorage.getItem(TRUSTED_CRAWLER_LIST_STORAGE_KEY);
+    if (savedList) state.crawlerListCoord = savedList;
     const raw = localStorage.getItem(TRUSTED_CRAWLER_STORAGE_KEY);
     if (raw) {
       const parsed = parsePubkeyList(JSON.parse(raw).join?.("\n") ?? String(raw));

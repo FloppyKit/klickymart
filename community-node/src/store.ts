@@ -22,11 +22,17 @@ import {
 } from "@klickymart/protocol";
 import {
   DEFAULT_CRAWLER_PUBKEY_HEX,
+  NOSTR_KIND_FOLLOW_SET,
+  extractFollowSetPubkeys,
   isNewerReplaceable,
+  mergeTrustedCrawlers,
   normalize,
+  parseNip51Coordinate,
   parseTrustedCrawlers,
   rowsToSnapshot,
   selectBestCrawlEvents,
+  selectBestFollowSetEvent,
+  type Nip51Coordinate,
   type RecordRow,
   type Snapshot,
 } from "@klickymart/core";
@@ -54,6 +60,8 @@ export interface IngestResult {
 export interface CommunityStoreOptions {
   dbPath: string;
   trustedCrawlers?: readonly string[];
+  /** Optional NIP-51 kind-30000 coordinate (`30000:<owner-hex>:<d-tag>`). */
+  trustedCrawlersList?: string | null;
   acceptLegacyNamespace?: boolean;
 }
 
@@ -76,16 +84,28 @@ function dTagOf(ev: NostrEvent): string {
 
 export class CommunityStore {
   readonly db: DatabaseSync;
-  readonly trustedCrawlers: string[];
-  readonly trustedSet: Set<string>;
+  readonly baseTrustedCrawlers: string[];
+  readonly trustedCrawlersList: Nip51Coordinate | null;
+  trustedCrawlers: string[];
+  trustedSet: Set<string>;
   readonly acceptLegacyNamespace: boolean;
   private cachedSnapshot: Snapshot | null = null;
   private snapshotVersion = 0;
 
   constructor(opts: CommunityStoreOptions) {
     this.db = new DatabaseSync(opts.dbPath);
-    this.trustedCrawlers = opts.trustedCrawlers?.length
-      ? parseTrustedCrawlers(opts.trustedCrawlers.join(","), true)
+    if (opts.trustedCrawlersList && opts.trustedCrawlersList.trim()) {
+      const coord = parseNip51Coordinate(opts.trustedCrawlersList);
+      if (!coord) throw new Error(`invalid KM_TRUSTED_CRAWLERS_LIST coordinate: ${opts.trustedCrawlersList}`);
+      this.trustedCrawlersList = coord;
+    } else {
+      this.trustedCrawlersList = null;
+    }
+    this.baseTrustedCrawlers = opts.trustedCrawlers?.length
+      ? parseTrustedCrawlers(opts.trustedCrawlers.join(","), false)
+      : [];
+    this.trustedCrawlers = this.baseTrustedCrawlers.length
+      ? [...this.baseTrustedCrawlers]
       : [DEFAULT_CRAWLER_PUBKEY_HEX];
     this.trustedSet = new Set(this.trustedCrawlers);
     this.acceptLegacyNamespace = opts.acceptLegacyNamespace !== false;
@@ -113,6 +133,43 @@ export class CommunityStore {
         value TEXT NOT NULL
       );
     `);
+  }
+
+  /**
+   * Apply verified NIP-51 kind-30000 follow-set candidates for `trustedCrawlersList`.
+   * Rejects bad signatures, future-skewed timestamps (>600s), and wrong authors/d-tags.
+   */
+  applyTrustedCrawlerList(
+    rawEvents: readonly unknown[],
+    nowSec = Math.floor(Date.now() / 1000),
+  ): { applied: boolean; count: number; eventId?: string } {
+    const coord = this.trustedCrawlersList;
+    if (!coord) return { applied: false, count: this.trustedCrawlers.length };
+    const verified: NostrEvent[] = [];
+    for (const raw of rawEvents) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const v = verifyNostrEvent(raw, NOSTR_KIND_FOLLOW_SET);
+      if (!v.ok) continue;
+      const ev = raw as NostrEvent;
+      if (ev.created_at > nowSec + 600) continue;
+      verified.push(ev);
+    }
+    const winner = selectBestFollowSetEvent(verified, coord.pubkey, coord.d);
+    if (!winner) return { applied: false, count: this.trustedCrawlers.length };
+    const fromList = extractFollowSetPubkeys(winner);
+    if (!fromList.length) return { applied: false, count: this.trustedCrawlers.length };
+    const merged = this.baseTrustedCrawlers.length
+      ? mergeTrustedCrawlers(this.baseTrustedCrawlers, fromList)
+      : fromList;
+    const changed = merged.length !== this.trustedCrawlers.length || merged.some((pk, i) => pk !== this.trustedCrawlers[i]);
+    this.trustedCrawlers = merged;
+    this.trustedSet = new Set(merged);
+    this.setMeta("trusted_crawlers_list_id", winner.id);
+    if (changed) {
+      this.cachedSnapshot = null;
+      this.snapshotVersion++;
+    }
+    return { applied: true, count: merged.length, eventId: winner.id };
   }
 
   close(): void {

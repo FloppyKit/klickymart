@@ -7,6 +7,22 @@ import { filterOnly } from "./order.js";
 export const DEFAULT_CRAWLER_PUBKEY = "3ac44bd91d4a0544403a0dfe4edc468c0f4e1ec8a26f2b2f58e979abe34d3242";
 
 export const TRUSTED_CRAWLER_STORAGE_KEY = "km-client-trusted-crawlers";
+export const TRUSTED_CRAWLER_LIST_STORAGE_KEY = "km-client-trusted-crawler-list";
+
+export function parseNip51Coord(
+  raw: string,
+  decodeKey: (input: string) => string | null,
+): { pubkey: string; d: string; raw: string } | null {
+  const s = raw.trim();
+  if (!s || /[\x00-\x1f\x7f\s]/.test(s)) return null;
+  const parts = s.split(":");
+  if (parts.length < 3 || parts[0] !== "30000") return null;
+  const pubkey = decodeKey(parts[1]!);
+  if (!pubkey || !HEX64.test(pubkey)) return null;
+  const d = parts.slice(2).join(":");
+  if (!d || d.length > 200) return null;
+  return { pubkey, d, raw: `30000:${pubkey}:${d}` };
+}
 
 const HEX64 = /^[0-9a-f]{64}$/;
 

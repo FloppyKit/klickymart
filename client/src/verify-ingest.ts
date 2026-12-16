@@ -123,3 +123,34 @@ export function followsFromEvents(events: readonly unknown[], viewerPubkey: stri
   const newest = verified[0];
   return newest ? followsFromContact(newest, nowS) : [];
 }
+
+/** Verify every NIP-51 kind-30000 follow-set candidate (sig, skew, author, d-tag) before picking newest. */
+export function followSetFromEvents(
+  events: readonly unknown[],
+  ownerPubkey: string,
+  dTag: string,
+  nowS = Math.floor(Date.now() / 1000),
+): string[] {
+  const owner = ownerPubkey.trim().toLowerCase();
+  const slug = dTag.trim();
+  if (!/^[0-9a-f]{64}$/.test(owner) || !slug) return [];
+  const verified: NostrEvent[] = [];
+  for (const raw of events) {
+    const ev = asEvent(raw, nowS);
+    if (!ev || ev.kind !== 30000 || ev.pubkey.toLowerCase() !== owner) continue;
+    const d = ev.tags.find((t) => t[0] === "d" && typeof t[1] === "string")?.[1];
+    if (d !== slug) continue;
+    verified.push(ev);
+  }
+  verified.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const newest = verified[0];
+  if (!newest) return [];
+  const out: string[] = [];
+  for (const t of newest.tags) {
+    if (t[0] !== "p" || typeof t[1] !== "string") continue;
+    const pk = t[1].trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(pk) && !out.includes(pk)) out.push(pk);
+    if (out.length >= 500) break;
+  }
+  return out;
+}

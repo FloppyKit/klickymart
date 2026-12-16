@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "klicky-crawl"
+version = "0.1.0"
+description = "Federated KlickyMart store crawler, NIP-32 kind-31420 signer, and NIP-51 crawler trust-list CLI"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+crawl = ["playwright>=1.45"]
+fast = ["coincurve>=20.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+klicky-crawl = "klicky_crawl:main"
+
+[tool.setuptools]
+py-modules = [
+  "klicky_crawl",
+  "bip340",
+  "kinds",
+  "nostr_tags",
+  "url_redact",
+  "publish_relay",
+  "crawl",
+  "extract",
+  "egress",
+  "gate",
+  "ua",
+  "tos",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
