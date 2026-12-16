@@ -1,8 +1,7 @@
 import type { RecordRow } from "./normalize.js";
 
 /** Canonical FloppyKitMapBot public key (hex). Not a secret. */
-export const DEFAULT_CRAWLER_PUBKEY_HEX =
-  "3ac44bd91d4a0544403a0dfe4edc468c0f4e1ec8a26f2b2f58e979abe34d3242";
+export const DEFAULT_CRAWLER_PUBKEY_HEX = "3ac44bd91d4a0544403a0dfe4edc468c0f4e1ec8a26f2b2f58e979abe34d3242";
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 

@@ -39,11 +39,11 @@ afterEach(() => {
 });
 
 // Deterministic test keys (never used in production; generated from fixed hex bytes)
-const PRIV_A = "1111111111111111111111111111111111111111111111111111111111111111";
+const PRIV_A = "11".repeat(32);
 const PUB_A = bytesToHex(schnorr.getPublicKey(hexToBytes(PRIV_A)));
-const PRIV_B = "2222222222222222222222222222222222222222222222222222222222222222";
+const PRIV_B = "22".repeat(32);
 const PUB_B = bytesToHex(schnorr.getPublicKey(hexToBytes(PRIV_B)));
-const PRIV_SYBIL = "3333333333333333333333333333333333333333333333333333333333333333";
+const PRIV_SYBIL = "33".repeat(32);
 
 function signEvent(privHex: string, kind: number, tags: string[][], content: string, created_at: number): NostrEvent {
   const priv = hexToBytes(privHex);
