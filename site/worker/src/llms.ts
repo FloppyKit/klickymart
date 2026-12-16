@@ -119,7 +119,7 @@ Calling KlickyMart: send a descriptive User-Agent naming your agent (e.g. "MyAge
 - ${origin}/local : the in-person shelf (kind 30420 stalls + kind 30421 offers; JSON at ${origin}/local.json, item shelves at ${origin}/local/items and ${origin}/local/items.json). not the agent default, a person has to show up to finish, there is no score; use /q and /check for online shopping.
 - ${origin}/reviews?domain=<d> & POST ${origin}/reviews[?dry_run=1] : signed kind 422 shopping notes (never send an nsec; full guide in /llms-full.txt).
 - ${origin}/submit, ${origin}/claim/dns, ${origin}/claim/page : free store submission (kind 1420) and domain ownership claim (kind 1423; zero rank lift).
-- ${origin}/summary.json, ${origin}/stats, ${origin}/report/state.json, ${origin}/changelog, ${origin}/export.ndjson, ${origin}/.well-known/klickymart.json, ${origin}/openapi.json : counts, aggregate checkout report, public changelog, bulk CC0 export, capabilities, OpenAPI 3.1.
+- ${origin}/summary.json, ${origin}/stats, ${origin}/report/state.json, ${origin}/changelog, ${origin}/export.ndjson, ${origin}/.well-known/klickymart.json, ${origin}/.well-known/agent-card.json, ${origin}/openapi.json : counts, aggregate checkout report, public changelog, bulk CC0 export, capabilities, OpenAPI 3.1.
 
 ## MCP
 POST ${origin}/mcp : minimal stateless Streamable HTTP JSON-RPC 2.0 (no SSE, no session ID, tools only). GET /mcp returns 405. Full input schemas in ${origin}/llms-full.txt.

@@ -1453,6 +1453,32 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return new Response(`${base}\n\n## MCP tools (${tools.length}) at ${origin}/mcp\n\n${toolTxt}\n## HTTP API paths (from ${origin}/openapi.json)\n\n${pathTxt}\n\n## Crawl rubric\nField-by-field rubric: https://github.com/FloppyKit/klickymart/blob/main/CRAWL-RUBRIC.md\n`, { headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   }
 
+  if (path === "/.well-known/agent-card.json") {
+    return Response.json({
+      name: "KlickyMart",
+      description: "Public, signed map of which online stores software agents can reach, checkout depth, payment methods, and landed cost. Read-only, no key, CC0 data.",
+      url: `${origin}/`,
+      version: snap.version,
+      documentationUrl: `${origin}/llms.txt`,
+      capabilities: { streaming: false, pushNotifications: false, stateTransitionHistory: false },
+      authentication: { schemes: ["none"] },
+      defaultInputModes: ["application/json", "text/plain"],
+      defaultOutputModes: ["application/json", "text/plain", "text/markdown"],
+      endpoints: {
+        mcp: `${origin}/mcp`,
+        mcp_server_card: `${origin}/.well-known/mcp/server-card.json`,
+        openapi: `${origin}/openapi.json`,
+        llms_txt: `${origin}/llms.txt`,
+        llms_full_txt: `${origin}/llms-full.txt`,
+        klickymart_well_known: `${origin}/.well-known/klickymart.json`,
+        changelog: `${origin}/changelog`,
+        state_report: `${origin}/report/state.json`,
+      },
+      license: { code: "MIT", data: "CC0-1.0" },
+      contact: env.CONTACT || "bot@klickymart.com",
+    }, { headers: { ...apiHeaders(snap.version, 0), "Access-Control-Allow-Origin": "*" } });
+  }
+
   if (path === "/.well-known/mcp/server-card.json") {
     const tools = (mcpToolsList({ facilitate: facilitationEnabled(env) }) as { tools: { name: string; description?: string }[] }).tools;
     return Response.json({
