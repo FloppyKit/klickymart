@@ -79,6 +79,24 @@ describe("/check", () => {
     expect((await SELF.fetch("https://example.com/check?domain=%20")).status).toBe(400);
     expect(normalizeDomainInput("localhost")).toBeNull();
   });
+
+  it("GET /check with no domain is an HTML form for browsers and JSON 400 for API callers", async () => {
+    const page = await SELF.fetch("https://example.com/check", { headers: { accept: "text/html" } });
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    const html = await page.text();
+    expect(html).toContain('data-testid="check-prompt"');
+    expect(html).toContain('name="domain"');
+    expect(html).toContain('action="/check"');
+    const api = await SELF.fetch("https://example.com/check");
+    expect(api.status).toBe(400);
+    expect(api.headers.get("content-type")).toContain("application/json");
+    const body = await api.json<{ error: { code: string; param: string } }>();
+    expect(body.error.code).toBe("bad_param");
+    expect(body.error.param).toBe("domain");
+    const asJson = await SELF.fetch("https://example.com/check?format=json", { headers: { accept: "text/html" } });
+    expect(asJson.status).toBe(400);
+  });
   it("renders an html result and the homepage box", async () => {
     const home = await (await SELF.fetch("https://example.com/", { headers: { Accept: "text/html" } })).text();
     expect(home).toContain('data-testid="check-form"');

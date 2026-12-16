@@ -667,6 +667,16 @@ export function checkSummaryHtml(b: Record<string, unknown>): string {
 <li>Recorded ${esc(String(b.record_time).slice(0, 10))} · ${ev} · <a href="${esc(String(b.record))}">record</a></li></ul>${altBlock}</div>`;
 }
 
+
+/** Browser form for GET /check with no domain. API callers still get JSON 400. */
+export function renderCheckPrompt(origin: string, shell: PageShell): string {
+  const body = `<h1>Can my agent shop here?</h1>
+<p class="km-lead">Type a store domain. KlickyMart looks it up in the index. It does not start a crawl.</p>
+<form class="km-search km-check" method="get" action="/check" data-testid="check-prompt"><label class="km-sr-only" for="check-domain">Domain</label><input id="check-domain" name="domain" placeholder="example.com" autocomplete="off" required><input type="hidden" name="format" value="html"><button type="submit">Check</button></form>
+<p class="km-muted">Agents: <code>GET /check?domain=example.com</code> · MCP tool <code>check_domain</code></p>`;
+  return pageLayout({ title: "Check a store", origin, version: "—", tsMin: 0, tsMax: 0, body, path: "/check" }, shell);
+}
+
 export function renderCheckResult(origin: string, b: Record<string, unknown>, shell: PageShell): string {
   const body = `<h1>Can my agent shop here?</h1>
 <form class="km-search km-check" method="get" action="/check"><label class="km-sr-only" for="check-domain">Domain</label><input id="check-domain" name="domain" value="${esc(String(b.domain))}" required><input type="hidden" name="format" value="html"><button type="submit">Check</button></form>

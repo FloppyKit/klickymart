@@ -96,6 +96,7 @@ import {
   renderDocsRelayFilters,
   renderQueryResults,
   renderCheckResult,
+  renderCheckPrompt,
   renderAlternatives,
   renderLandedGoods,
   renderChart, renderReport, renderWallet, REPORT_RELAYS,
@@ -1192,7 +1193,15 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       for (const x of items as Record<string, unknown>[]) if (!x.error && x.verdict !== "not-in-index") Object.assign(x, checkTrustFields(x, tierFields(tb.get(String(x.domain)))));
       return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: apiHeaders(snap.version, 0) });
     }
-    const res0 = checkDomain(snap, url.searchParams.get("domain") ?? "", origin);
+    const domainRaw = url.searchParams.get("domain");
+    const checkFormat = url.searchParams.get("format");
+    const checkAccept = request.headers.get("Accept") ?? "";
+    const wantsCheckHtml = checkFormat === "html" || (checkAccept.includes("text/html") && checkFormat !== "json");
+    // A browser click on "Check a domain" has no domain. Show the form. JSON and API callers stay on 400.
+    if ((domainRaw === null || domainRaw.trim() === "") && wantsCheckHtml) {
+      return new Response(renderCheckPrompt(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" } });
+    }
+    const res0 = checkDomain(snap, domainRaw ?? "", origin);
     if (!res0.ok) return err400("domain", res0.message);
     const res = res0;
     const zipQ = url.searchParams.get("zip");
