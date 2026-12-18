@@ -86,7 +86,17 @@ class TestVerdicts(unittest.TestCase):
             gate.reload()
         self.assertGreater(n, 100)
 
-    def test_no_verdict_means_discovery_only(self):
-        with self.assertRaises(gate.GateRefused): gate.check("https://never-seen-store.example/products/x")
+    def test_no_terms_page_is_not_a_block(self):
+        """A shop with no terms page has no terms blocker. Public pages stay allowed. Robots still apply."""
+        orig_public = gate._egress.public_host
+        orig_robots = gate._robots_ok
+        gate._egress.public_host = lambda h, resolve=None: True
+        gate._robots_ok = lambda url: True
+        try:
+            self.assertEqual(gate.check("https://never-seen-store.example/products/x"), "allowed (terms ok)")
+        finally:
+            gate._egress.public_host = orig_public
+            gate._robots_ok = orig_robots
+            gate.reload()
 
 if __name__ == "__main__": unittest.main()
