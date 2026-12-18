@@ -93,10 +93,19 @@ export async function nonEmpty(res: Response, req: Request): Promise<Response> {
 
 /** KM-006: every HTML response gets a strict CSP unless the route already set its own (e.g. /report's stricter one). */
 export function withCsp(res: Response): Response {
-  if (!/text\/html/i.test(res.headers.get("content-type") ?? "") || res.headers.has("Content-Security-Policy")) return res;
+  if (!/text\/html/i.test(res.headers.get("content-type") ?? "")) return res;
+  // A route with its own CSP (for example /local) used to skip this wrapper entirely, so it also
+  // skipped nosniff. Keep that route's CSP and referrer, and still mark the page nosniff.
+  const hasCsp = res.headers.has("Content-Security-Policy");
+  const hasSniff = (res.headers.get("X-Content-Type-Options") ?? "").toLowerCase() === "nosniff";
+  if (hasCsp && hasSniff) return res;
   const out = new Response(res.body, res);
-  out.headers.set("Content-Security-Policy", HTML_CSP);
-  out.headers.set("X-Content-Type-Options", "nosniff");
-  out.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!hasCsp) {
+    out.headers.set("Content-Security-Policy", HTML_CSP);
+    out.headers.set("X-Content-Type-Options", "nosniff");
+    out.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  } else if (!hasSniff) {
+    out.headers.set("X-Content-Type-Options", "nosniff");
+  }
   return out;
 }

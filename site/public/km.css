@@ -430,11 +430,12 @@ h1{font-size:var(--km-fs-3xl);line-height:var(--km-lh-tight);letter-spacing:var(
   .km-page-home .km-doors{margin-top:max(var(--km-s-4),calc(56vh - 267px))}
 }
 /* Phones: one column, compact type, and a tighter header so the sky band lasts under the extra nav
-   item ("Local") and both doors stay fully on the first screen. */
+   item ("Local") and both doors stay fully on the first screen. 96vw ignored the 24px side
+   padding on .km-main and the hero stuck out 8px at 390px. */
 @media(max-width:640px){
   .km-header{padding:var(--km-s-2) var(--km-s-4)}
   .km-nav{gap:var(--km-s-2)}
-  .km-page-home .km-home-hero{max-width:min(26rem,96vw);padding:0 var(--km-s-2) var(--km-s-1)}
+  .km-page-home .km-home-hero{max-width:min(26rem,calc(100vw - 2 * var(--km-s-5)));padding:0 var(--km-s-2) var(--km-s-1)}
   .km-page-home .km-home-hero h1{font-size:1.375rem;margin-bottom:var(--km-s-1)}
   .km-hero-head{padding:var(--km-s-1) var(--km-s-2)}
   /* On a phone the sky band is too short for the headline AND two doors, so the doors sit below the

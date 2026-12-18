@@ -29,6 +29,13 @@ describe("static client mirror", () => {
     expect(js.headers.get("Content-Security-Policy")).toBe(CSP);
   });
 
+  it("sends nosniff on /local even though that page sets its own CSP", async () => {
+    const page = await SELF.fetch("https://klickymart.com/local", { headers: { accept: "text/html" } });
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Content-Security-Policy")).toContain("script-src 'self'");
+    expect(page.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+
   it("links the client from /about and /local", async () => {
     const phrase = "Zero-Server Static Client & Family Task Board — runs straight on relays";
     for (const path of ["/about", "/local"]) {
