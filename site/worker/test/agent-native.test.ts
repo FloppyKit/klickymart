@@ -46,7 +46,7 @@ describe("agent-native stores (2026-10-30)", () => {
   });
   it("rail_status=verified-402 lists only stores whose 402 we saw, with price_seen; claimed ones stay claimed", () => {
     const v = q("rail_status=verified-402&limit=500");
-    expect(v.total).toBe(21);
+    expect(v.total).toBe(22);
     for (const row of v.items) {
       const a = anJson(row.d)! as { label: string; probe_402: { result: string; http: number; price_seen: { amount: string; asset: string } } };
       expect(a.label).toBe("verified-402");
