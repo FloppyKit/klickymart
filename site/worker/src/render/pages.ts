@@ -440,6 +440,7 @@ export function renderAbout(origin: string, snap: Snapshot, shell: PageShell): s
 <li><code>get_checkout_map</code>, <code>recheck_domain</code></li>
 <li><code>get_reviews</code>, <code>submit_review</code>, <code>build_experience_note</code></li>
 <li><code>submit_store</code></li>
+<li><code>flag_stale_checkout</code> (unsigned crawler recheck; never public, ranking weight 0)</li>
 ${(mcpToolsList() as { tools: { name: string }[] }).tools.some((t) => t.name === "watch_item") ? "<li><code>watch_item</code> (draft: unsigned kind 420 watch template; watches are not served yet)</li>\n" : ""}<li><code>wallet_setup_guide</code></li>
 </ul>
 <div class="km-codeblock"><span class="km-code-label">Claude Desktop</span><pre><code>${esc(MCP_SNIPPETS.claude)}</code></pre></div>

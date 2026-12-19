@@ -249,7 +249,8 @@ function pageKey(path: string, sp: URLSearchParams, accept: string): string | nu
   return `${KEY_ORIGIN}/${VERSION}/${m[1]}/${encodeURIComponent(d)}?${sortedJson(p)}`;
 }
 
-/** Read-only MCP tools: same inputs, same answer, no session. Everything else on /mcp is left uncached. */
+/** Read-only MCP tools: same inputs, same answer, no session. Everything else on /mcp is left uncached.
+ * flag_stale_checkout must stay out: a cached 200 would replay the write and skip the rate limit. */
 export const CACHED_MCP_TOOLS = ["search_merchants", "find_offers", "get_record"] as const;
 
 function mcpKey(body: string): string | null {

@@ -36,7 +36,9 @@ import { ingestFromNdjsonText, persistIngest } from "./ingest";
 import { clearAgentNative, mergeAgentNative } from "./agent-native";
 import { querySnapshot, validateQueryParams } from "./query";
 import { rowToCompact, computeStats, parseRaw, suggestDomains } from "./records-api";
-import { buildOpenApi, createMcpHandler, parseMcpRequest, type OpenApiFlags } from "./mcp";
+import { buildOpenApi, createMcpHandler, parseMcpRequest, MCP_BODY_MAX, type OpenApiFlags } from "./mcp";
+import { readCapped } from "./capped-read";
+import { bearerOk, contributeHintFor, demandItemsFromChecks, handleFlagStale, isSelfDemandSource, readDemandQueue, recordDemand } from "./demand";
 import { keyRecordsEnabled } from "./key-records";
 import { snapshotDigestEnabled } from "./snapshot-tree";
 import { validateClaimDomain, hexToNpub } from "./claim";
@@ -600,7 +602,19 @@ async function countVisit(db: D1Database | undefined, request: Request, path: st
 }
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
-  const bodyText = request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text().catch(() => "");
+  const earlyPath = new URL(request.url).pathname.replace(/\/$/, "") || "/";
+  let bodyText: string | undefined;
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    if (request.method === "POST" && earlyPath === "/mcp") {
+      const capped = await readCapped(request.clone(), MCP_BODY_MAX);
+      if (capped === null) {
+        return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "body too large" } }, { status: 413, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
+      }
+      bodyText = capped;
+    } else {
+      bodyText = await request.clone().text().catch(() => "");
+    }
+  }
   const plan = planEdgeCache(request, env, bodyText);
   if (!plan) return withRequestMemo(request, env);
   const hit = await readEdgeCache(plan);
@@ -717,6 +731,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return { ...snap, rows: snap.rows.filter((r) => meetsMinTrust(t.get(r.d)?.trust_tier, minTrust)) };
   };
   const submitCtx = (via: "post" | "mcp" | "nostr", dryRun: boolean) => ({ db: env.DB, indexed: new Set(snap.rows.map((r) => r.d)), salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), via, dryRun, origin });
+  // Misses and shallow stores only. Self header skips telemetry, never rate limits. Deep-store hits never reach this (edge cache returns first).
+  const queueCheckDemand = (bodies: Record<string, unknown>[]) => {
+    if (isSelfDemandSource(request.headers.get("X-KM-Source"))) return Promise.resolve();
+    const items = demandItemsFromChecks(bodies);
+    if (!items.length) return Promise.resolve();
+    return recordDemand(env.DB, items);
+  };
+  const flagCtx = () => ({ salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), inIndex: (host: string) => findRow(snap, host)?.d ?? null, productionSaltMissing: saltRequiredButMissing(env) });
   const handleSubmit = async (body: Record<string, unknown>, via: "post" | "mcp", dryRun: boolean) => {
     const evIn = body.event ?? (typeof body.kind === "number" ? body : null);
     if (evIn) {
@@ -773,6 +795,15 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const d = (url.searchParams.get("domain") ?? "").toLowerCase().replace(/^www\./, "");
     if (!d) return Response.json({ how: `1) Publish one proof line: ${claimLine("<npub>")} in https://<domain>/.well-known/klickymart.txt or as <meta name="klickymart-claim" content="${claimLine("<npub>")}"> on the homepage (the bare npub or the 64-hex key also counts, but the ${CLAIM_FLOAT_TOKEN} token must be on the same line; a key alone, a float alone or a wrong hash is no proof). 2) POST /claim/page {event} with a kind 1423 you signed: tags [["r", <domain>], ["claim", "page"]]. Revoke with ["claim", "revoke"] signed by the same key. POST {domain} re-checks the page; if the line is gone the claim becomes page-removed. ?dry_run=1 validates without storing. robots.txt is read first and a disallow means no proof.` }, { headers: { "Access-Control-Allow-Origin": "*" } });
     return Response.json({ domain: d, claims: await claimStatus(env.DB, d) }, { headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+  }
+  if (path === "/submit/demand.ndjson" && request.method === "GET") {
+    const noStore = { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
+    if (!env.INGEST_TOKEN) return Response.json({ ok: false, error: { code: "disabled", message: "demand pull is not enabled" } }, { status: 404, headers: noStore });
+    // Header only. A token in the query string is ignored (it would land in logs and cache keys).
+    if (!bearerOk(request.headers.get("Authorization"), env.INGEST_TOKEN)) return Response.json({ ok: false, error: { code: "unauthorized", message: "Bearer token required" } }, { status: 401, headers: noStore });
+    const rows = await readDemandQueue(env.DB);
+    const body = rows.map((x) => JSON.stringify(x)).join("\n") + (rows.length ? "\n" : "");
+    return new Response(body, { headers: { "Content-Type": "application/x-ndjson", ...noStore, "X-Count": String(rows.length), ...(rows.length ? {} : { "X-KM-Empty-OK": "1" }) } });
   }
   if ((path === "/submit/queue.ndjson" || path === "/submit/queue.json") && request.method === "GET") {
     const st = url.searchParams.get("state") ?? "pending";
@@ -888,7 +919,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   // R12-005: in production, rate-limited endpoints refuse to run without the SUBMIT_SALT secret (otherwise every caller
   // shares one "unsalted" bucket). Submissions and /facilitate already refuse on their own.
   if (saltRequiredButMissing(env) && ((path === "/feed/list-check" && request.method === "POST") || (path === "/tip-ready.json" && request.method === "GET")
-    || (path.startsWith("/.well-known/lnurlp/") && request.method === "GET") || (path === "/tip/invoice" && request.method === "POST")))
+    || (path.startsWith("/.well-known/lnurlp/") && request.method === "GET") || (path === "/tip/invoice" && request.method === "POST")
+    || (path === "/recheck-request" && request.method === "POST")))
     return Response.json({ ok: false, status: "ERROR", error: { code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" }, reason: "rate-limit salt not configured" }, { status: 503, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
   if (path === "/feed/list-check" && request.method === "POST") {
     const body = await request.json().catch(() => null);
@@ -1226,6 +1258,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return Response.json({ ...licenseMetaBlock(), ...body }, { headers: { ...apiHeaders(snap.version, 0), ...(live ? { "Cache-Control": "no-store" } : {}) } });
   }
 
+  if (path === "/recheck-request" && request.method === "POST") {
+    const raw = await request.text();
+    if (raw.length > 4096) return Response.json({ ok: false, error: { code: "too_large", message: "body too large" } }, { status: 413, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
+    let body: unknown;
+    try { body = JSON.parse(raw); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: "body must be JSON" } }, { status: 400, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } }); }
+    const r = await handleFlagStale(env.DB, body, flagCtx());
+    return Response.json(r.body, { status: r.status, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
+  }
   if (path === "/recheck" && (request.method === "GET" || request.method === "POST")) {
     const d = (url.searchParams.get("domain") ?? "").trim().toLowerCase().replace(/^www\./, "");
     const row = snap.rows.find((x) => x.d === d || x.d === `www.${d}`);
@@ -1268,6 +1308,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       });
       const tb = await tiersFor(items.map((x) => String((x as { domain?: unknown }).domain ?? "")));
       for (const x of items as Record<string, unknown>[]) if (!x.error && x.verdict !== "not-in-index") Object.assign(x, checkTrustFields(x, tierFields(tb.get(String(x.domain)))));
+      await queueCheckDemand(items as Record<string, unknown>[]);
       return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: apiHeaders(snap.version, 0) });
     }
     const domainRaw = url.searchParams.get("domain");
@@ -1309,6 +1350,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       try { const pd = String(res.body.domain ?? "").replace(/^www\./, ""); const pv = env.KV ? await env.KV.get<{ queued_at: string }>(`pending:${pd}`, "json") : null;
         if (pv) Object.assign(res.body, { pending_crawl: { status: "pending check", queued_at: pv.queued_at, note: "Surfaced by a live search or an agent's note; KlickyBot will check robots.txt first, then terms, then public pages." }, community_notes: `${origin}/reviews?domain=${pd}` }); } catch { /* KV optional */ }
     }
+    await queueCheckDemand([res.body]);
     if (url.searchParams.get("format") === "html") {
       return new Response(renderCheckResult(origin, res.body, shell), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
@@ -1655,7 +1697,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         const emptyNote = linkEmptyNote(origin, v.params.pay, result.total);
         return { body: { version: snap.version, total: result.total, count: result.count, items, filter_ms: result.filter_ms, ...(emptyNote ? { empty_note: emptyNote } : {}) }, filter_ms: result.filter_ms };
       },
-      checkDomain: async (domain) => { const r = checkDomain(snap, domain, origin); if (r.ok && r.body.verdict !== "not-in-index") Object.assign(r.body, checkTrustFields(r.body, tierFields((await tiersFor([String(r.body.domain)])).get(String(r.body.domain))))); return r; },
+      checkDomain: async (domain) => { const r = checkDomain(snap, domain, origin); if (r.ok && r.body.verdict !== "not-in-index") Object.assign(r.body, checkTrustFields(r.body, tierFields((await tiersFor([String(r.body.domain)])).get(String(r.body.domain))))); if (r.ok) await queueCheckDemand([r.body]); return r; },
       findAlternatives: async (args) => {
         const r = findAlternatives(snap, origin, altParams(args));
         const z = args.zip ? String(args.zip) : null;
@@ -1665,7 +1707,15 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       buildExperienceNote: (args) => { const d = String(args.domain ?? "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0]; return experienceTemplate(args, aTagFor(d)); },
       landedPrice: async (args) => {
         const r = await landedCall((k) => (args[k] === undefined || args[k] === null ? null : k === "live" ? (args[k] === true || args[k] === "1" ? "1" : null) : String(args[k])));
-        return r.ok ? r : { ok: false as const, message: `${r.param}: ${r.message}` };
+        if (!r.ok) return { ok: false as const, message: `${r.param}: ${r.message}` };
+        const items = (r.body as { items?: Record<string, unknown>[] }).items ?? [];
+        for (const item of items) {
+          const d = String((item.store as { d?: string } | undefined)?.d ?? item.domain ?? item.d ?? "");
+          const row = d ? (snap.rows.find((x) => x.d === d) ?? findRow(snap, d)) : null;
+          const hint = row ? contributeHintFor({ checkout_known: checkoutKnown(row, parseRaw(row.raw_json)), record_ts: row.ts }) : contributeHintFor({ verdict: "not-in-index" });
+          if (hint) item.contribute_hint = hint;
+        }
+        return r;
       },
       findOffers: async (args) => {
         const q = offerQuery((k) => (args[k] === undefined || args[k] === null ? null : String(args[k])));
@@ -1677,7 +1727,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         const row = snap.rows.find((r) => r.d === domain.toLowerCase() || r.d === `www.${domain.toLowerCase()}`);
         if (!row) return null;
         const raw = parseRaw(row.raw_json);
-        return { domain: row.d, checkout_depth: checkoutOf(row, raw), checkout_map: checkExtras(row, raw).checkout_map, landed_cost: checkExtras(row, raw).landed_cost };
+        const known = checkoutKnown(row, raw);
+        const body: Record<string, unknown> = { domain: row.d, checkout_known: known, record_ts: row.ts, checkout_depth: checkoutOf(row, raw), checkout_map: checkExtras(row, raw).checkout_map, landed_cost: checkExtras(row, raw).landed_cost };
+        const hint = contributeHintFor({ checkout_known: known, record_ts: row.ts });
+        if (hint) body.contribute_hint = hint;
+        return body;
       },
       recheckDomain: async (domain) => {
         const d = domain.toLowerCase().replace(/^www\./, "");
@@ -1688,8 +1742,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       checkDomainZip: async (domain, zip) => {
         const r = checkDomain(snap, domain, origin);
         if (r.ok && zip && validZip(zip)) { const row = snap.rows.find((x) => x.d === r.body.domain); if (row) r.body.landed = landedFor(parseRaw(row.raw_json), zip); }
+        if (r.ok) await queueCheckDemand([r.body]);
         return r;
       },
+      flagStaleCheckout: async (args) => handleFlagStale(env.DB, args, flagCtx()),
       submitReview: async (event, dryRun) => submitReview(env, snap, event, dryRun, request.headers.get("cf-connecting-ip")),
       submitStore: async (args: Record<string, unknown>) => handleSubmit({ ...args, submitter: args.agent_name ? { agent_name: args.agent_name } : (args.submitter as never) }, "mcp", args.dry_run === true),
       facilitate: !facilitationEnabled(env) ? undefined : async (args) => { const known = new Set([...snap.rows.map((r) => r.d), SELFTEST_DOMAIN]); return facilitate(env, args as FacilitateInput, (d) => known.has(d), request.headers.get("cf-connecting-ip") ?? "mcp"); },

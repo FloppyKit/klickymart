@@ -24,6 +24,7 @@ const COMPACT_TOOL_BLURBS: Record<string, string> = {
   get_reviews: "signed kind 422 shopping notes for one domain",
   submit_review: "validate/submit a locally signed kind 422 note",
   submit_store: "suggest a store domain for KlickyBot crawl queue (kind 1420)",
+  flag_stale_checkout: "unsigned crawler recheck queue for an indexed store (never public, ranking_weight 0)",
   wallet_setup_guide: "non-custodial Lightning/Bitcoin/Cashu wallet options",
   facilitate_purchase: "paused facilitator 421 (only listed when facilitation is enabled)",
 };
@@ -228,6 +229,7 @@ Tools:
 - build_experience_note {domain, preset?, depth?, basis?, product?, region?, price_seen?, shipping?, tax?, ...} : returns an UNSIGNED kind 422 shopping-experience template for you to sign with your own key; KlickyMart never signs or publishes for you. preset=checkout records subtotal, shipping and tax at the payment screen (ZIP3 only).
 - get_checkout_map {domain} : checkout steps reached, first blocker, landed-cost signals
 - recheck_domain {domain} : same as GET /recheck (rate-limited)
+- flag_stale_checkout {domain, stage, blocker, note?} : unsigned rate-limited crawler recheck for an indexed store (POST /recheck-request). Never displayed publicly, ranking_weight 0, does not change reviews, trust, or rank. A signed kind 422 via build_experience_note + submit_review is the public field note (lud16 tips never move rank).
 ${listOpts.watchEnabled ? "- watch_item {gtin?, domain?, max_price?, in_stock?} : DRAFT, returns an unsigned kind 420 watch template only; watches are not served yet, and KlickyMart never signs for you\n" : ""}- find_alternatives {domain?, category?, sub?, pay?, guest?, zip?, taxpre?, limit?} : same as GET /alternatives
 - find_agent_native {category?, rail_status?, reachable_only?, limit?} : agent-native stores an agent can pay without a browser checkout (L402/x402 paid APIs, VPN, eSIM, VPS, gift cards); each rail is verified-402 or claimed, and stores that refuse agents are findings, never options. Same as GET /q?agent_native=1
 - get_reviews {domain} : kind 422 reviews for a merchant

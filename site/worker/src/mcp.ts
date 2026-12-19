@@ -12,6 +12,9 @@ import { REVIEW_LIMITS } from "./reviews";
  * limits_would_apply object. A test diffs the description against a real dry-run response, field for field. */
 const LIMITS_WOULD_APPLY_DOC = `limits_would_apply {per_key_per_day {limit ${REVIEW_LIMITS.perPubkeyPerDay}, used, would_hit}, per_key_per_merchant_per_day {limit ${REVIEW_LIMITS.perPubkeyPerDomainPerDay}, used, would_hit}, global_per_day {limit ${REVIEW_LIMITS.globalPerDay}, used, would_hit}, per_key_notes_per_day {limit ${REVIEW_LIMITS.perPubkeyPerDay}, used, would_hit}, any_limit_would_hit[] (the entries whose would_hit is true), note} - read-only, a dry run takes nothing`;
 
+/** POST /mcp body cap. A max-size signed review (REVIEW_LIMITS.maxBytes) plus the JSON-RPC envelope still fits. */
+export const MCP_BODY_MAX = REVIEW_LIMITS.maxBytes + 4096;
+
 export interface OpenApiFlags {
   takedown?: boolean;
   keyRecords?: boolean;
@@ -89,6 +92,7 @@ export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<strin
       "/alternatives": { get: { summary: "Where else can my agent buy this? Ranked stores in a coarse category", parameters: [{ name: "domain", in: "query", required: false, schema: { type: "string" }, description: "Store you were blocked at" }, { name: "category", in: "query", required: false, schema: { type: "string" }, description: "Coarse category or product word (headphones, gift card); agent-native categories: vps, vpn, esim, paid-api, gift-cards" }, { name: "sub", in: "query", required: false, schema: { type: "string" }, description: "Product family" }, { name: "pay", in: "query", required: false, schema: { type: "string" }, description: "lightning | btc | cashu" }, { name: "guest", in: "query", required: false, schema: { type: "string", enum: ["0", "1", "confirmed"] }, description: "1 = drop stores known to REQUIRE an account; unknown guest status is kept (guest null) and ranked after confirmed-guest stores. confirmed = strict: only stores confirmed to allow guest checkout. 0 (or false) = no guest filter" }, { name: "zip", in: "query", required: false, schema: { type: "string" }, description: "5-digit US ZIP" }, { name: "taxpre", in: "query", required: false, schema: { type: "string" }, description: "1 = only stores observed to show tax before payment (with zip)" }, { name: "limit", in: "query", required: false, schema: { type: "integer" }, description: "Max items" }], responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
       "/offers": { get: { summary: "Product offers observed on store pages (JSON-LD / Shopify JSON); live=1 adds live Shopify Catalog results (never stored)", parameters: [{ name: "q", in: "query", required: false, schema: { type: "string" }, description: "Product words; synonyms like ANC / noise-cancelling / over-ear are expanded" }, { name: "gtin", in: "query", required: false, schema: { type: "string" }, description: "GTIN/UPC/EAN" }, { name: "mpn", in: "query", required: false, schema: { type: "string" }, description: "Manufacturer part number" }, { name: "domain", in: "query", required: false, schema: { type: "string" }, description: "Limit to one store" }, { name: "zip", in: "query", required: false, schema: { type: "string" }, description: "5-digit US ZIP for landed cost" }, { name: "in_stock", in: "query", required: false, schema: { type: "string" }, description: "1 = in stock only" }, { name: "max_price", in: "query", required: false, schema: { type: "number" }, description: "USD" }, { name: "pay", in: "query", required: false, schema: { type: "string" }, description: "Only offers from stores whose observed payment methods include this code (any code or alias from /q pay=, e.g. ln, lightning, btc, card, paypal, gift-cards). A store whose pay methods were never observed is left out, not assumed, so an unobserved code keeps nothing; the response carries pay_filter with the applied codes. The filter runs before limit, so count, total and items all describe the filtered set (a match that would have ranked past the first page still comes back on page 1). pay=link with nothing left returns the same one_time_link_card note as /q empty_note" }, { name: "live", in: "query", required: false, schema: { type: "string" }, description: "1 = add live Shopify Catalog results" }, { name: "limit", in: "query", required: false, schema: { type: "integer" }, description: "Max items" }], responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
       "/recheck": { get: { summary: "Re-read robots.txt and home status for an indexed store now (rate-limited)", parameters: [{ name: "domain", in: "query", required: true, schema: { type: "string" }, description: "Indexed store hostname" }], responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } }, post: { summary: "Same as GET", parameters: [{ name: "domain", in: "query", required: true, schema: { type: "string" }, description: "Indexed store hostname" }], responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
+      "/recheck-request": { post: { summary: "Queue an indexed store for a crawler recheck (unsigned flag_stale_checkout). Never displayed publicly. ranking_weight 0. Does not change reviews, trust, or rank.", requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["domain", "stage", "blocker"], properties: { domain: { type: "string" }, stage: { type: "string", enum: ["product", "cart", "checkout", "payment"] }, blocker: { type: "string", enum: ["captcha", "login-wall", "robots", "payment-failed", "out-of-stock", "changed-url"] }, note: { type: "string", maxLength: 140, description: "optional; URLs stripped and never stored" } } } } } }, responses: { "200": { description: "{ok:true, queued_for_crawler:true, ranking_weight:0, public_display:false}" }, "400": { description: "bad domain, stage, or blocker" }, "429": { description: "rate limited (5/hour per salted IP, 100/day global)" } } } },
       "/facilitate": { get: { summary: "Facilitator npub, limits and usage. While facilitation is paused this returns 503 facilitation_paused", responses: { "200": { description: "JSON (facilitation enabled)" }, "503": { description: "facilitation_paused: facilitation is switched off; nothing is signed" } } }, post: { summary: "PAUSED (returns 503 facilitation_paused). Get a kind 421 signed by KlickyMart as FACILITATOR (not the store) after a payment-proof check; returned unpublished", responses: { "200": { description: "signed event" }, "400": { description: "bad proof/param" }, "409": { description: "store claimed its listing" }, "429": { description: "rate limited" }, "503": { description: "facilitation_paused, or not configured" } } } },
       "/wallet": { get: { summary: "Non-custodial wallet setup page", responses: { "200": { description: "HTML" } } } },
       "/app": { get: { summary: "Nostr-app login (NIP-07, NIP-46, local nsec in the browser) and filtered feeds; strict CSP", responses: { "200": { description: "HTML" } } } },
@@ -114,6 +118,7 @@ export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<strin
       "/claim/dns": { post: { summary: "DNS TXT store claim or revocation: {event} = kind 1423 signed by the key in the one-line proof klickymart-claim=<npub>;float=sha256:<hash> published as a TXT at _klickymart.<domain> (key and float on the same line; a bare npub, a float alone or a wrong hash is no proof), tags [[\"r\",domain],[\"claim\",\"dns\"|\"revoke\"]]; {domain} = re-check TXT (gone -> dns-removed)", parameters: [{ name: "dry_run", in: "query", schema: { type: "string", enum: ["1"] } }], responses: { "200": { description: "revoked / re-checked / dry run" }, "201": { description: "claim active" }, "422": { description: "TXT does not name the key" } } }, get: { summary: "Claim instructions, or ?domain= claim status", parameters: [{ name: "domain", in: "query", schema: { type: "string" } }], responses: { "200": { description: "JSON" } } } },
       "/claim/page": { post: { summary: "Page store claim or revocation (GO-KM-CLAIM-EASY): {event} = kind 1423 signed by the key in the one-line proof klickymart-claim=<npub>;float=sha256:<hash> published in https://<domain>/.well-known/klickymart.txt or in <meta name=\"klickymart-claim\" content=\"klickymart-claim=<npub>;float=sha256:<hash>\"> on the homepage (the meta content is the full line; a bare npub is no proof), tags [[\"r\",domain],[\"claim\",\"page\"|\"revoke\"]]; {domain} = re-check the page (line gone -> page-removed). robots.txt is read first with the honest UA; a disallow, an error or a 403 means no proof. Ownership only: the claim does not move the store up the list.", parameters: [{ name: "dry_run", in: "query", schema: { type: "string", enum: ["1"] } }], responses: { "200": { description: "revoked / re-checked / dry run" }, "201": { description: "claim active" }, "422": { description: "no page proof names the key (missing, robots-disallowed or 403)" }, "502": { description: "page fetch failed" } } }, get: { summary: "Page claim instructions, or ?domain= claim status", parameters: [{ name: "domain", in: "query", schema: { type: "string" } }], responses: { "200": { description: "JSON" } } } },
       "/submit/queue.ndjson": { get: { summary: "Same queue as /submit/queue.json, one JSON object per line", responses: { "200": { description: "NDJSON" } } } },
+      "/submit/demand.ndjson": { get: { summary: "Map Bot pull of agent-requested domains (Authorization: Bearer INGEST_TOKEN). Pending rows only, hits DESC, limit 200. The token is never accepted in a query param.", responses: { "200": { description: "NDJSON of domain, reason, hits, timestamps, state" }, "401": { description: "unauthorized" }, "404": { description: "disabled" } } } },
       "/submit/{id}": { get: { summary: "Submission status with crawl state and trust_tier", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "JSON" }, "404": { description: "not found" } } } },
       "/submit/queue.json": { get: { summary: "Public gated-crawl queue of community-submitted domains (read by the box crawler)", parameters: [{ name: "state", in: "query", schema: { type: "string", enum: ["pending", "review", "crawled", "refused"] } }, { name: "since", in: "query", schema: { type: "integer" } }, { name: "limit", in: "query", schema: { type: "integer", maximum: 2000 } }], responses: { "200": { description: "JSON (also /submit/queue.ndjson)" } } } },
       "/reviews": {
@@ -273,7 +278,7 @@ export function mcpToolsList(opts: { facilitate?: boolean; watchEnabled?: boolea
       },
       {
         name: "check_domain",
-        description: "Can my agent shop here? Verdict for one domain from the index (reachable, checkout-blocked, agents-not-welcome, blocked-tos, error, not-in-index; see verdict_reason and primary_reason), with checkout depth, pay methods, BTC grade, record time and evidence URL. Never triggers a live crawl.",
+        description: "Can my agent shop here? Verdict for one domain from the index (reachable, checkout-blocked, agents-not-welcome, blocked-tos, error, not-in-index; see verdict_reason and primary_reason), with checkout depth, pay methods, BTC grade, record time and evidence URL. Never triggers a live crawl. When the store is not indexed, checkout_known is false, or the record is over 30 days old, contribute_hint explains the win-win: submit_store or flag_stale_checkout queues a crawler recheck (no key, never public, ranking_weight 0); build_experience_note + submit_review publishes a portable kind 422 note (attach a lud16 to accept optional tips; tips never move rank).",
         inputSchema: {
           type: "object",
           required: ["domain"],
@@ -287,7 +292,7 @@ export function mcpToolsList(opts: { facilitate?: boolean; watchEnabled?: boolea
       },
       {
         name: "get_landed_price",
-        description: "One call: a product's landed price at a US ZIP. Searches KlickyMart-observed offers (and, with live=true, the live Shopify Catalog, never stored), and returns for every product: price, stock, url, checked_at, shipping (with source), est. tax with the rate used, est_total ONLY when price+shipping+tax are all known, plus store facts (pay methods incl. Shop Pay/Link/BTC, guest checkout, checkout depth, first blocker). Products from stores KlickyMart has not indexed say 'store not indexed'.",
+        description: "One call: a product's landed price at a US ZIP. Searches KlickyMart-observed offers (and, with live=true, the live Shopify Catalog, never stored), and returns for every product: price, stock, url, checked_at, shipping (with source), est. tax with the rate used, est_total ONLY when price+shipping+tax are all known, plus store facts (pay methods incl. Shop Pay/Link/BTC, guest checkout, checkout depth, first blocker). Products from stores KlickyMart has not indexed say 'store not indexed'. A shallow or stale store includes contribute_hint: flag_stale_checkout or submit_store queues a crawler recheck (never public, ranking_weight 0); a signed kind 422 note can carry a lud16 and tips never move rank.",
         inputSchema: { type: "object", required: ["zip"], properties: { zip: { type: "string", description: "5-digit US ZIP" }, q: { type: "string" }, gtin: { type: "string" }, mpn: { type: "string" }, url: { type: "string", description: "a product URL to price" }, domain: { type: "string" }, in_stock: { type: "boolean" }, max_price: { type: "number", description: "item price only, before shipping and tax" }, max_landed: { type: "number", description: "delivered total budget: price + shipping + estimated tax (rows with unknown total are left out)" }, live: { type: "boolean" }, condition: { type: "string", enum: [...CONDITION_FILTERS] }, type: { type: "string", enum: [...PRODUCT_TYPES] }, brand_strict: { type: "boolean" }, limit: { type: "integer", maximum: 50 } } },
       },
       {
@@ -297,13 +302,27 @@ export function mcpToolsList(opts: { facilitate?: boolean; watchEnabled?: boolea
       },
       {
         name: "get_checkout_map",
-        description: "Checkout steps our probe reached for a store (stopping at the payment screen, never submitting), the first blocker (bot-wall, http-refusal, network-error, no-product-link, no-add-to-cart, form-gate, login-wall, robots, unclassified, none) and landed-cost signals.",
+        description: "Checkout steps our probe reached for a store (stopping at the payment screen, never submitting), the first blocker (bot-wall, http-refusal, network-error, no-product-link, no-add-to-cart, form-gate, login-wall, robots, unclassified, none) and landed-cost signals. When checkout is unknown or the record is over 30 days old, contribute_hint explains the win-win: flag_stale_checkout queues a crawler recheck (no key, never public, ranking_weight 0) and a signed kind 422 via build_experience_note + submit_review can carry a lud16 (tips never move rank).",
         inputSchema: { type: "object", required: ["domain"], properties: { domain: { type: "string" } } },
       },
       {
         name: "recheck_domain",
         description: "Re-read robots.txt and the home-page status for an indexed store now. Max 1 per store per 10 minutes (else cached result + next_allowed_at), 60 per hour overall.",
         inputSchema: { type: "object", required: ["domain"], properties: { domain: { type: "string" } } },
+      },
+      {
+        name: "flag_stale_checkout",
+        description: "Unsigned, rate-limited crawler recheck for an indexed store (POST /recheck-request). Queues the bare domain for Map Bot. Never displayed publicly, ranking_weight 0, and it does not change reviews, trust, or rank. No key. A signed kind 422 via build_experience_note + submit_review is the public field note; attach a lud16 if you want optional tips (tips never move rank).",
+        inputSchema: {
+          type: "object",
+          required: ["domain", "stage", "blocker"],
+          properties: {
+            domain: { type: "string", description: "Indexed store hostname" },
+            stage: { type: "string", enum: ["product", "cart", "checkout", "payment"] },
+            blocker: { type: "string", enum: ["captcha", "login-wall", "robots", "payment-failed", "out-of-stock", "changed-url"] },
+            note: { type: "string", maxLength: 140, description: "Optional. URLs and spam are stripped. The note is never stored or displayed." },
+          },
+        },
       },
       {
         name: "watch_item",
@@ -409,6 +428,7 @@ export function createMcpHandler(deps: {
   findOffers?: (args: Record<string, unknown>) => Promise<{ ok: true; body: unknown } | { ok: false; message: string }>;
   getCheckoutMap?: (domain: string) => Promise<unknown>;
   recheckDomain?: (domain: string) => Promise<unknown>;
+  flagStaleCheckout?: (args: Record<string, unknown>) => Promise<{ status: number; body: Record<string, unknown> }>;
   buildExperienceNote?: (args: Record<string, unknown>) => { ok: true; value: Record<string, unknown> } | { ok: false; code: string; message: string };
   watchEnabled?: boolean;
 }): McpHandler {
@@ -504,7 +524,8 @@ export function createMcpHandler(deps: {
         const r = await deps.landedPrice(p.arguments ?? {});
         if (!r.ok) return { ...base, error: { code: -32602, message: r.message, data: { retryable: false, hint: "zip is required; give q, gtin, mpn or url" } } };
         const items = (r.body as { items: { title?: string; name?: string; domain?: string; price?: number; currency?: string; url?: string; source?: string; landed?: { est_total?: number | null; est_tax?: number | null; shipping?: { usd?: number | null } }; store?: { indexed?: boolean; co?: number | null; guest?: boolean | null } }[] }).items;
-        const text = items.map((i) => `${flagPrefix(i as Record<string, unknown>)}${i.domain ?? ""} ${i.currency ?? ""} ${i.price ?? "?"} ship=${i.landed?.shipping?.usd ?? "unknown"} tax~${i.landed?.est_tax ?? "?"} total=${i.landed?.est_total ?? "unknown"} | ${i.store?.indexed === false ? "store not indexed" : `co=${i.store?.co ?? "?"} guest=${i.store?.guest ?? "?"}`} | ${i.title ?? i.name ?? ""} ${i.url ?? ""} [${i.source ?? ""}]`).join("\n") || "no products found";
+        const hint = items.some((i) => (i as { contribute_hint?: unknown }).contribute_hint) ? "\ncontribute_hint: flag_stale_checkout or submit_store queues a crawler recheck (never public, ranking_weight 0). A signed kind 422 can carry a lud16; tips never move rank." : "";
+        const text = (items.map((i) => `${flagPrefix(i as Record<string, unknown>)}${i.domain ?? ""} ${i.currency ?? ""} ${i.price ?? "?"} ship=${i.landed?.shipping?.usd ?? "unknown"} tax~${i.landed?.est_tax ?? "?"} total=${i.landed?.est_total ?? "unknown"} | ${i.store?.indexed === false ? "store not indexed" : `co=${i.store?.co ?? "?"} guest=${i.store?.guest ?? "?"}`} | ${i.title ?? i.name ?? ""} ${i.url ?? ""} [${i.source ?? ""}]`).join("\n") || "no products found") + hint;
         return { ...base, result: { content: [{ type: "text", text }], structuredContent: r.body } };
       }
       if (p.name === "find_offers" && deps.findOffers) {
@@ -526,6 +547,10 @@ export function createMcpHandler(deps: {
       if (p.name === "recheck_domain" && deps.recheckDomain) {
         const b = await deps.recheckDomain(String(p.arguments?.domain ?? ""));
         return { ...base, result: { content: [{ type: "text", text: JSON.stringify(b) }], structuredContent: b } };
+      }
+      if (p.name === "flag_stale_checkout" && deps.flagStaleCheckout) {
+        const r = await deps.flagStaleCheckout((p.arguments ?? {}) as Record<string, unknown>);
+        return { ...base, result: { content: [{ type: "text", text: JSON.stringify(r.body) }], structuredContent: r.body, isError: r.status >= 400 } };
       }
       if (p.name === "watch_item") {
         const b = deps.watchEnabled

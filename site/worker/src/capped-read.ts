@@ -1,5 +1,5 @@
-/** Read a response body as UTF-8, or null as soon as it exceeds max bytes (the rest is cancelled, not buffered). */
-export async function readCapped(r: Response, max: number): Promise<string | null> {
+/** Read a request or response body as UTF-8, or null as soon as it exceeds max bytes (the rest is cancelled, not buffered). */
+export async function readCapped(r: { body: ReadableStream<Uint8Array> | null; headers: Headers }, max: number): Promise<string | null> {
   const cl = Number(r.headers.get("content-length")); if (Number.isFinite(cl) && cl > max) { try { await r.body?.cancel(); } catch { /* */ } return null; }
   if (!r.body) return "";
   const reader = r.body.getReader(); const parts: Uint8Array[] = []; let n = 0;

@@ -6,6 +6,7 @@ import type { Snapshot } from "./index-mem";
 import { parseRaw, rowToCompact } from "./records-api";
 import { TRUST_SCOPE_NOTE } from "./submissions";
 import { checkExtras, checkoutOf, deriveVerdict, checkoutKnown } from "./explain";
+import { contributeHintFor } from "./demand";
 
 export type Verdict = "reachable" | "checkout-blocked" | "agents-not-welcome" | "blocked-tos" | "error" | "not-in-index";
 
@@ -39,6 +40,7 @@ export function checkDomain(snap: Snapshot, input: string, origin: string): { ok
         key_required: false,
         github_issue: GITHUB_SUGGEST,
         submit_note: "Not indexed. POST /submit {domain} or call MCP submit_store. Nothing is submitted unless you ask. No key required.",
+        contribute_hint: contributeHintFor({ verdict: "not-in-index" }),
       },
     };
   }
@@ -49,8 +51,8 @@ export function checkDomain(snap: Snapshot, input: string, origin: string): { ok
   const evu = Array.isArray(raw.evu) ? (raw.evu as string[]) : [];
   const anw = raw.anw as { url?: string } | null | undefined;
   const evidence = evu[0] ?? anw?.url ?? (typeof raw.tos_url === "string" ? raw.tos_url : null);
-  return {
-    ok: true,
+  const res = {
+    ok: true as const,
     body: {
       domain: row.d,
       ...(row.d !== d && row.d !== candidates[1] ? { requested: d, matched_via: `${d} -> ${row.d} (same registrable domain)` } : {}),
@@ -89,8 +91,10 @@ export function checkDomain(snap: Snapshot, input: string, origin: string): { ok
           note: "Checkout depth was not established. recheck_domain refreshes robots.txt and the homepage (rate-limited). After you visit, build_experience_note and submit_review share a signed kind 422 checkout observation. Signing stays on your side.",
         },
       } : {}),
+      ...(contributeHintFor({ verdict, checkout_known: checkoutKnown(row, raw), record_ts: row.ts }) ? { contribute_hint: contributeHintFor({ verdict, checkout_known: checkoutKnown(row, raw), record_ts: row.ts }) } : {}),
     },
   };
+  return res;
 }
 
 export const PAY_NOT_OBSERVED = "payment methods not observed: our crawl did not read this store's payment options (for example the checkout asks for an address before showing them). An empty pay list here means unknown, not none.";

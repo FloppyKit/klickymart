@@ -1,4 +1,6 @@
 import { handleRequest, loadSnapshot, mcpErrorFor, type Env as RouterEnv } from "./router";
+import { MCP_BODY_MAX } from "./mcp";
+import { readCapped } from "./capped-read";
 import { writeDailyHead } from "./open-store";
 import { relayQuery, runTrustJob, trustBuysEnabled } from "./trust-tier";
 import { workerConnect } from "./relay-ingest";
@@ -26,8 +28,15 @@ export default {
       return withCsp(await env.ASSETS.fetch(request));
     }
 
-    const isMcp = path === "/mcp" && request.method === "POST";
-    const body = isMcp ? await request.clone().text().catch(() => "") : "";
+    const isMcp = (path.replace(/\/$/, "") || "/") === "/mcp" && request.method === "POST";
+    let body = "";
+    if (isMcp) {
+      const capped = await readCapped(request.clone(), MCP_BODY_MAX);
+      if (capped === null) {
+        return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "body too large" } }, { status: 413, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
+      }
+      body = capped;
+    }
     try {
       return withCsp(await nonEmpty(await handleRequest(request, env), request));
     } catch (e) {
