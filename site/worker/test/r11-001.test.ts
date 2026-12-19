@@ -32,7 +32,11 @@ describe("R11-001 checkout-blocked is consistent across surfaces", () => {
     const inc = findAlternatives(snap, O, { domain: "target.com", limit: 50, include_blocked: true });
     if (!inc.ok) throw new Error("alt failed");
     const items = (inc.body as any).items as { d: string; verdict: string }[];
-    expect((inc.body as any).total).toBe(b.total + b.blocked_excluded.length);
+    expect(b.blocked_excluded.length).toBeLessThanOrEqual(20);
+    expect(b.blocked_excluded_n).toBeGreaterThanOrEqual(b.blocked_excluded.length);
+    // The page names at most 20 blocked shops. The count is the full set, so two new blocks still add up.
+    expect((inc.body as any).total).toBe(b.total + b.blocked_excluded_n);
+    expect((inc.body as any).blocked_excluded_n).toBe(0);
     expect((inc.body as any).blocked_excluded).toEqual([]);
     const firstBlocked = items.findIndex((i) => i.verdict === "checkout-blocked");
     if (firstBlocked >= 0) expect(items.slice(firstBlocked).every((i) => i.verdict === "checkout-blocked")).toBe(true);

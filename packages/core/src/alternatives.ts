@@ -161,7 +161,7 @@ export function findAlternatives(snap: Snapshot, origin: string, p: AltParams, e
       ranking: "checkout reached (co) desc, terms-restricted stores after equals, major retailer first among equals, product family is the store's main line, agent access (ag) desc, guest confirmed (if guest=1), BTC grade desc, ease desc",
       note: "Store-level, not product-level: a match means the store sells that product family (signed `sub` in v0.4 records), not that a specific item is in stock. guest=1 excludes stores known to require an account; unknown guest status is kept and marked null. guest=confirmed is the strict form: only stores confirmed to allow guest checkout (unknown is dropped too). category= (or q=) with no domain= resolves a product word to the same sub as the domain= form (headphones -> audio, category electronics). B2B wholesale stores are excluded.",
       items,
-      include_blocked: !!p.include_blocked, blocked_excluded: p.include_blocked ? [] : blockedExcluded.slice(0, 20),
+      include_blocked: !!p.include_blocked, blocked_excluded: p.include_blocked ? [] : blockedExcluded.slice(0, 20), blocked_excluded_n: p.include_blocked ? 0 : blockedExcluded.length,
       ...(blockedExcluded.length && !p.include_blocked ? { blocked_hint: `${blockedExcluded.length} store(s) in this category have checkout blocked (bot wall or refusal); add include_blocked=1 to list them last.` } : {}),
       turned_away: turnedAway.slice(0, 10),
       turned_away_note: "Stores in the same category/sub that refuse agents or could not be read; listed so you know they exist, not as options.",
