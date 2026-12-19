@@ -100,6 +100,25 @@ describe("POST /submit/follow-set", () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("cache-control")).toContain("no-store");
   });
+
+  it("on equal created_at keeps the lower id and ignores a higher id", async () => {
+    const sk = key();
+    const pk = pkOf(sk);
+    const member = pkOf(key());
+    const ts = 1_700_000_500;
+    const a = sign(sk, 30000, [["d", "eq-tie"], ["p", member], ["title", "a"]], "a", ts);
+    const b = sign(sk, 30000, [["d", "eq-tie"], ["p", member], ["title", "b"]], "b", ts);
+    const [low, high] = a.id < b.id ? [a, b] : [b, a];
+    expect((await post("/submit/follow-set", high, "203.0.113.53")).status).toBe(201);
+    const replaced = await post("/submit/follow-set", low, "203.0.113.54");
+    expect(replaced.status).toBe(201);
+    expect(await replaced.json()).toMatchObject({ stored: true });
+    const kept = await post("/submit/follow-set", high, "203.0.113.55");
+    expect(kept.status).toBe(200);
+    expect(await kept.json()).toMatchObject({ stored: false });
+    const row = await env.DB.prepare("SELECT id FROM follow_sets WHERE pubkey = ? AND d = ?").bind(pk, "eq-tie").first<{ id: string }>();
+    expect(row?.id).toBe(low.id);
+  });
 });
 
 describe("relay kind 30000", () => {
