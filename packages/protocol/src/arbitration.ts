@@ -18,8 +18,23 @@ import {
 export const ARBITRATION_RAIL = "ruling-only" as const;
 export const ARBITRATION_MAX_EVENTS = 16;
 export const ARBITRATION_THREAD_MAX_BYTES = 16 * 1024;
+export const ARBITRATION_DISPUTE_EMBED_MAX_BYTES = 18 * 1024;
 export const ARBITRATION_MAX_DISPUTES = 6;
 export const ARBITRATION_MAX_RULINGS = 4;
+/** created_at may lead the verifier clock by at most this many seconds. */
+export const ARBITRATION_FUTURE_SKEW_S = 600;
+
+/** Operator pubkeys that must never arbitrate or fulfill. Hardcoded so third-party
+ *  callers cannot forget the worker list. Public keys only (not secrets):
+ *  facilitator, default crawler, default site zap. In-repo custodial zapper list is empty. */
+const FACILITATOR_PUBKEY = "138fdf32b9275166bf20083f97e1fa31a6c271dd0c15725a26258084c3b52dcb";
+const DEFAULT_CRAWLER_PUBKEY_HEX = "3ac44bd91d4a0544403a0dfe4edc468c0f4e1ec8a26f2b2f58e979abe34d3242";
+const SITE_ZAP_PUBKEY_HEX_DEFAULT = "8a9cdf5624acbed82094d5954137d7febc8f1c41f9cad1ce665bdf40236fd8e4";
+export const KLICKYMART_OPERATOR_PUBKEYS: readonly string[] = [
+  FACILITATOR_PUBKEY,
+  DEFAULT_CRAWLER_PUBKEY_HEX,
+  SITE_ZAP_PUBKEY_HEX_DEFAULT,
+];
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX128 = /^[0-9a-f]{128}$/;
@@ -30,7 +45,8 @@ const SECRET_KEY_RE = /"(?:nsec|privkey|seckey)"/i;
 const PROOF_TYPES = new Set(["url", "sha256", "tracking", "event", "order"]);
 const REASONS = new Set(["non_delivery", "not_as_described", "non_payment", "other"]);
 const VERDICTS = new Set(["requester", "fulfiller", "split", "dismissed"]);
-const PROFILE_KEYS = new Set(["name", "summary", "rails", "fee_policy", "sla_hours"]);
+const PROFILE_KEYS = new Set(["name", "summary", "rails", "fee_policy", "sla_hours", "rail_keys", "self_resolve_hours"]);
+const EMBED_PAYLOAD_TAGS = new Set(["thread", "dispute_embed"]);
 const BLOCKING_MARKS = new Set(["orphan", "requester_mismatch", "not_directed", "self_fulfillment", "late_fulfilment"]);
 const MAX_MSAT = 21_000_000n * 100_000_000n * 1000n;
 
@@ -93,6 +109,7 @@ export interface ParsedRuling {
   split_pct_requester: string | null;
   evidence_hashes: string[];
   rationale: string;
+  embedded_dispute: ParsedDispute | null;
 }
 
 export interface ArbitrationDispute {
@@ -135,6 +152,11 @@ export interface ArbitrationBinding {
   disputes: ArbitrationDispute[];
   withdrawn_by_filer: boolean;
   embedded_thread_used: boolean;
+  embedded_dispute_used: boolean;
+  /** Set when valid disputes or agreeing rulings exceed the fail-closed caps. */
+  truncated: boolean;
+  /** Present only when 2+ agreeing rulings were compared. */
+  rationale_differs?: boolean;
 }
 
 export interface ArbitrationThreadResult extends ArbitrationBinding {
@@ -146,6 +168,9 @@ export interface VerifyArbitrationInput {
   targetNeedId?: string;
   targetFulfillmentId?: string;
   excludedOperatorPubkeys?: readonly string[];
+  /** Verifier clock in unix seconds. Defaults to Math.floor(Date.now() / 1000). */
+  nowS?: number;
+  /** Optional sync signature hook. verifyArbitrationThread memoizes it by event id. */
   verifySignature?: (ev: NostrEvent) => boolean;
 }
 
@@ -183,12 +208,23 @@ function hasSecretValue(value: unknown): boolean {
 function tagsDirty(tags: string[][], content: string): string | null {
   if (hasBidi(content) || hasSecretText(content)) return hasBidi(content) ? "bidi" : "secret";
   for (const tag of tags) {
-    for (const part of tag) {
+    const skipPayload = EMBED_PAYLOAD_TAGS.has(tag[0] ?? "");
+    for (let i = 0; i < tag.length; i++) {
+      if (skipPayload && i >= 1) continue;
+      const part = tag[i] ?? "";
       if (hasBidi(part)) return "bidi";
       if (hasSecretText(part)) return "secret";
     }
   }
   return null;
+}
+
+function hasExpiration(tags: string[][]): boolean {
+  return tags.some((t) => t[0] === "expiration");
+}
+
+function hasMarkup(s: string): boolean {
+  return /[<>]/.test(s) || /:\/\//.test(s);
 }
 
 function forbiddenGraphTag(tags: string[][]): boolean {
@@ -213,12 +249,28 @@ function oneHex(rows: string[][]): string | null {
 
 function excludedSet(keys: readonly string[] | undefined): Set<string> {
   const out = new Set<string>();
-  for (const key of keys ?? []) {
+  for (const key of [...(keys ?? []), ...KLICKYMART_OPERATOR_PUBKEYS]) {
     if (typeof key !== "string") continue;
     const norm = key.trim().toLowerCase();
     if (HEX64.test(norm)) out.add(norm);
   }
   return out;
+}
+
+/** Each event id is signature-checked at most once per verifyArbitrationThread call. */
+function memoizeVerify(verify: (ev: NostrEvent) => boolean): (ev: NostrEvent) => boolean {
+  const cache = new Map<string, boolean>();
+  return (ev) => {
+    const hit = cache.get(ev.id);
+    if (hit !== undefined) return hit;
+    const ok = verify(ev);
+    cache.set(ev.id, ok);
+    return ok;
+  };
+}
+
+function byId<T extends { id: string }>(rows: readonly T[]): T[] {
+  return [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export function authenticateEvent(ev: unknown, verifySignature?: (ev: NostrEvent) => boolean): NostrEvent | null {
@@ -254,13 +306,14 @@ export function classifyArbiterTags(tags: readonly string[][]): ArbiterTagClass 
   return { status: "ok", pubkey, rail: ARBITRATION_RAIL, slug, pinned_id: pinned };
 }
 
-function decodeBase64Url(s: string): Uint8Array | null {
-  if (s.length === 0 || s.length > 22000 || !/^[A-Za-z0-9_-]+={0,2}$/.test(s)) return null;
+function decodeBase64Url(s: string, maxBytes: number): Uint8Array | null {
+  const maxChars = Math.ceil(maxBytes / 3) * 4 + 8;
+  if (s.length === 0 || s.length > maxChars || !/^[A-Za-z0-9_-]+={0,2}$/.test(s)) return null;
   const body = s.replace(/=+$/g, "");
   const pad = body.length % 4 === 0 ? "" : "=".repeat(4 - (body.length % 4));
   try {
     const bin = atob(body.replace(/-/g, "+").replace(/_/g, "/") + pad);
-    if (bin.length > ARBITRATION_THREAD_MAX_BYTES) return null;
+    if (bin.length > maxBytes) return null;
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
     return out;
@@ -270,7 +323,7 @@ function decodeBase64Url(s: string): Uint8Array | null {
 }
 
 function decodeThread(raw: string, needId: string, fulfillmentId: string, verifySignature?: (ev: NostrEvent) => boolean): { need: NostrEvent; fulfillment: NostrEvent } | null {
-  const bytes = decodeBase64Url(raw);
+  const bytes = decodeBase64Url(raw, ARBITRATION_THREAD_MAX_BYTES);
   if (!bytes) return null;
   const text = new TextDecoder().decode(bytes);
   let parsed: unknown;
@@ -314,20 +367,40 @@ export function parseArbiterProfileEvent(ev: unknown, opts: ParseOpts = {}): Par
   const rails = rec.rails;
   const fee = rec.fee_policy;
   const sla = rec.sla_hours;
-  if (typeof name !== "string" || chars(name) < 1 || chars(name) > 80 || /[<>]/.test(name) || /https?:\/\//i.test(name)) {
-    return fail("bad_fields", "profile name must be 1..80 chars without <> or URLs");
+  if (typeof name !== "string" || chars(name) < 1 || chars(name) > 80 || hasMarkup(name) || hasBidi(name)) {
+    return fail(typeof name === "string" && hasBidi(name) ? "bidi" : "bad_fields", "profile name must be 1..80 chars without <> , URLs, or bidi/zero-width");
   }
-  if (typeof summary !== "string" || chars(summary) < 1 || chars(summary) > 280 || /[<>]/.test(summary) || /https?:\/\//i.test(summary)) {
-    return fail("bad_fields", "profile summary must be 1..280 chars without <> or URLs");
+  if (typeof summary !== "string" || chars(summary) < 1 || chars(summary) > 280 || hasMarkup(summary) || hasBidi(summary)) {
+    return fail(typeof summary === "string" && hasBidi(summary) ? "bidi" : "bad_fields", "profile summary must be 1..280 chars without <> , URLs, or bidi/zero-width");
   }
-  if (!Array.isArray(rails) || rails.length === 0 || rails.some((r) => r !== ARBITRATION_RAIL)) {
-    return fail("bad_fields", "profile rails must be a non-empty array containing only ruling-only");
+  if (!Array.isArray(rails) || rails.length === 0 || rails.some((r) => typeof r !== "string" || chars(r) < 1 || hasBidi(r))) {
+    return fail("bad_fields", "profile rails must be a non-empty array of strings");
   }
-  if (typeof fee !== "string" || chars(fee) < 1 || chars(fee) > 160) return fail("bad_fields", "fee_policy must be 1..160 chars");
+  const railList = rails as string[];
+  if (!railList.includes(ARBITRATION_RAIL)) {
+    return fail("bad_fields", "profile rails must include ruling-only");
+  }
+  if (typeof fee !== "string" || chars(fee) < 1 || chars(fee) > 160 || hasMarkup(fee) || hasBidi(fee)) {
+    return fail(typeof fee === "string" && hasBidi(fee) ? "bidi" : "bad_fields", "fee_policy must be 1..160 chars without <> , URLs, or bidi/zero-width");
+  }
   if (typeof sla !== "number" || !Number.isInteger(sla) || sla < 1 || sla > 168) return fail("bad_fields", "sla_hours must be an integer 1..168");
+  if ("rail_keys" in rec) {
+    const railKeys = rec.rail_keys;
+    if (!railKeys || typeof railKeys !== "object" || Array.isArray(railKeys)) return fail("bad_fields", "rail_keys must be an object of strings");
+    for (const [k, v] of Object.entries(railKeys)) {
+      if (hasBidi(k) || (typeof v === "string" && hasBidi(v))) return fail("bidi", "rail_keys contains bidi/zero-width characters");
+      if (typeof v !== "string") return fail("bad_fields", "rail_keys values must be strings");
+    }
+  }
+  if ("self_resolve_hours" in rec) {
+    const hours = rec.self_resolve_hours;
+    if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 168) {
+      return fail("bad_fields", "self_resolve_hours must be an integer 1..168");
+    }
+  }
   return {
     ok: true,
-    value: { id: e.id, pubkey: e.pubkey, created_at: e.created_at, slug: d[0]![1]!, name, summary, rails: rails as string[], fee_policy: fee, sla_hours: sla },
+    value: { id: e.id, pubkey: e.pubkey, created_at: e.created_at, slug: d[0]![1]!, name, summary, rails: railList, fee_policy: fee, sla_hours: sla },
   };
 }
 
@@ -337,6 +410,7 @@ export function parseDisputeEvent(ev: unknown, opts: ParseOpts = {}): ParseResul
   const dirty = tagsDirty(e.tags, e.content);
   if (dirty) return fail(dirty, "dispute contains secret material or bidi/zero-width characters");
   if (forbiddenGraphTag(e.tags)) return fail("forbidden_tag", "disputes cannot carry r or a 31420 tags");
+  if (hasExpiration(e.tags)) return fail("forbidden_tag", "disputes cannot carry a NIP-40 expiration tag");
   if (!hasLabel(e.tags, "dispute")) return fail("bad_label", "dispute requires L=klickymart and l=dispute");
   if (chars(e.content) > 140 || /[<>@]/.test(e.content) || /https?:\/\//i.test(e.content)) {
     return fail("bad_content", "dispute content must be empty or <= 140 chars without <> @ or URLs");
@@ -394,6 +468,7 @@ export function parseArbiterRulingEvent(ev: unknown, opts: ParseOpts = {}): Pars
   const dirty = tagsDirty(e.tags, e.content);
   if (dirty) return fail(dirty, "ruling contains secret material or bidi/zero-width characters");
   if (forbiddenGraphTag(e.tags) || e.tags.some((t) => t[0] === "settlement_ref")) return fail("forbidden_tag", "rulings cannot carry r, a 31420, or settlement_ref tags");
+  if (hasExpiration(e.tags)) return fail("forbidden_tag", "rulings cannot carry a NIP-40 expiration tag");
   if (!hasLabel(e.tags, "arbiter-ruling")) return fail("bad_label", "ruling requires L=klickymart and l=arbiter-ruling");
   if (chars(e.content) < 1 || chars(e.content) > 1000 || /[<>]/.test(e.content)) {
     return fail("bad_content", "rationale must be 1..1000 chars without <>");
@@ -419,6 +494,13 @@ export function parseArbiterRulingEvent(ev: unknown, opts: ParseOpts = {}): Pars
   }
   const hashes = e.tags.filter((t) => t[0] === "evidence_hash");
   if (hashes.length > 4 || hashes.some((t) => t.length !== 2 || !HEX64.test(t[1] ?? ""))) return fail("bad_evidence", "ruling allows 0..4 lowercase evidence hashes");
+  const embeds = e.tags.filter((t) => t[0] === "dispute_embed");
+  if (embeds.length > 1 || embeds.some((t) => t.length !== 2)) return fail("bad_dispute_embed", "at most one dispute_embed tag");
+  let embedded_dispute: ParsedDispute | null = null;
+  if (embeds.length === 1) {
+    embedded_dispute = decodeDisputeEmbed(embeds[0]![1] ?? "", disputeId, opts.verifySignature);
+    if (!embedded_dispute) return fail("bad_dispute_embed", "dispute_embed must be base64url of the signed kind 1424 within 18 KiB");
+  }
   return {
     ok: true,
     value: {
@@ -435,8 +517,23 @@ export function parseArbiterRulingEvent(ev: unknown, opts: ParseOpts = {}): Pars
       split_pct_requester: verdict === "split" ? splits[0]![1]! : null,
       evidence_hashes: hashes.map((t) => t[1]!),
       rationale: e.content,
+      embedded_dispute,
     },
   };
+}
+
+function decodeDisputeEmbed(raw: string, disputeId: string, verifySignature?: (ev: NostrEvent) => boolean): ParsedDispute | null {
+  const bytes = decodeBase64Url(raw, ARBITRATION_DISPUTE_EMBED_MAX_BYTES);
+  if (!bytes) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+  const result = parseDisputeEvent(parsed, { verifySignature });
+  if (!result.ok || result.value.id !== disputeId) return null;
+  return result.value;
 }
 
 function parseMsat(v: unknown): bigint | null {
@@ -473,6 +570,7 @@ interface HsAcc {
   fulfillmentId: string | null;
   fulfiller: string | null;
   review: boolean;
+  status: "accepted" | "rejected";
 }
 
 function validateNeed(ev: NostrEvent): HsNeed | null {
@@ -561,7 +659,7 @@ function validateAcceptance(ev: NostrEvent): HsAcc | null {
   const zap = ev.tags.find((t) => t[0] === "zap")?.[1];
   if (pre !== undefined && !HEX64.test(pre)) return null;
   if (zap !== undefined && !HEX64.test(zap)) return null;
-  return { pubkey: ev.pubkey, needId: needs[0]?.[1] ?? null, fulfillmentId: fuls[0]?.[1] ?? null, fulfiller: ps[0]?.[1] ?? null, review };
+  return { pubkey: ev.pubkey, needId: needs[0]?.[1] ?? null, fulfillmentId: fuls[0]?.[1] ?? null, fulfiller: ps[0]?.[1] ?? null, review, status: st };
 }
 
 function fulfillmentMarks(ful: HsFul, need: HsNeed | null): string[] {
@@ -598,6 +696,8 @@ function blank(partial: Partial<ArbitrationBinding> = {}): ArbitrationBinding {
     disputes: [],
     withdrawn_by_filer: false,
     embedded_thread_used: false,
+    embedded_dispute_used: false,
+    truncated: false,
     ...partial,
   };
 }
@@ -629,6 +729,37 @@ function rulingTuple(r: ArbitrationRuling): string {
   return `${r.verdict}\0${r.split_pct_requester ?? ""}\0${r.rail}`;
 }
 
+function evidenceKey(r: ArbitrationRuling): string {
+  return [...r.evidence_hashes].sort().join("\0");
+}
+
+function rationaleDiffers(rows: readonly ArbitrationRuling[]): boolean {
+  const base = rows[0]!;
+  const key = evidenceKey(base);
+  return rows.some((r) => r.rationale !== base.rationale || evidenceKey(r) !== key);
+}
+
+interface ProfileRef {
+  id: string;
+  pubkey: string;
+  created_at: number;
+  slug: string;
+}
+
+function profileSlug(ev: NostrEvent): string | null {
+  const d = ev.tags.filter((t) => t[0] === "d");
+  if (d.length !== 1 || !SLUG_RE.test(d[0]?.[1] ?? "")) return null;
+  return d[0]![1]!;
+}
+
+/** NIP-01 newest (created_at, then lowest id) among every authenticated 30424, parsed or not. */
+function profileChanged(refs: readonly ProfileRef[], pubkey: string, slug: string, pinned: string): boolean {
+  const rows = refs.filter((p) => p.pubkey === pubkey && p.slug === slug);
+  if (rows.length === 0) return false;
+  const newest = [...rows].sort((a, b) => (b.created_at - a.created_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0]!;
+  return newest.id !== pinned;
+}
+
 export function verifyArbitrationThread(input: VerifyArbitrationInput): ArbitrationThreadResult {
   const events = input.events;
   if (!Array.isArray(events)) return { ...blank({ error: "bad_input" }), bindings: [] };
@@ -638,7 +769,8 @@ export function verifyArbitrationThread(input: VerifyArbitrationInput): Arbitrat
   if (targetNeed !== undefined && !HEX64.test(targetNeed)) return { ...blank({ error: "malformed_target" }), bindings: [] };
   if (targetFul !== undefined && !HEX64.test(targetFul)) return { ...blank({ error: "malformed_target" }), bindings: [] };
   const excluded = excludedSet(input.excludedOperatorPubkeys);
-  const hook = input.verifySignature;
+  const nowS = typeof input.nowS === "number" && Number.isFinite(input.nowS) ? input.nowS : Math.floor(Date.now() / 1000);
+  const hook = memoizeVerify(input.verifySignature ?? ((ev) => verifyNostrEvent(ev).ok));
 
   const authed: NostrEvent[] = [];
   const seen = new Set<string>();
@@ -652,7 +784,7 @@ export function verifyArbitrationThread(input: VerifyArbitrationInput): Arbitrat
   const topNeeds = new Map<string, NostrEvent>();
   const topFuls = new Map<string, NostrEvent>();
   const acceptances: NostrEvent[] = [];
-  const profiles: ParsedArbiterProfile[] = [];
+  const profileRefs: ProfileRef[] = [];
   const disputes: ParsedDispute[] = [];
   const rulings: ParsedRuling[] = [];
   for (const ev of authed) {
@@ -660,15 +792,25 @@ export function verifyArbitrationThread(input: VerifyArbitrationInput): Arbitrat
     else if (ev.kind === NOSTR_KIND_FULFILLMENT && !topFuls.has(ev.id)) topFuls.set(ev.id, ev);
     else if (ev.kind === NOSTR_KIND_ACCEPTANCE) acceptances.push(ev);
     else if (ev.kind === NOSTR_KIND_ARBITER_PROFILE) {
-      const parsed = parseArbiterProfileEvent(ev, { verifySignature: () => true, excludedOperatorPubkeys: [...excluded] });
-      if (parsed.ok) profiles.push(parsed.value);
+      const slug = profileSlug(ev);
+      if (slug) profileRefs.push({ id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, slug });
     } else if (ev.kind === NOSTR_KIND_DISPUTE) {
       const parsed = parseDisputeEvent(ev, { verifySignature: hook });
       if (parsed.ok) disputes.push(parsed.value);
     } else if (ev.kind === NOSTR_KIND_ARBITER_RULING) {
-      const parsed = parseArbiterRulingEvent(ev, { verifySignature: () => true });
+      const parsed = parseArbiterRulingEvent(ev, { verifySignature: hook });
       if (parsed.ok) rulings.push(parsed.value);
     }
+  }
+
+  const recoveredDisputeIds = new Set<string>();
+  const disputeIds = new Set(disputes.map((d) => d.id));
+  for (const ruling of rulings) {
+    const embedded = ruling.embedded_dispute;
+    if (!embedded || disputeIds.has(embedded.id)) continue;
+    disputes.push(embedded);
+    disputeIds.add(embedded.id);
+    recoveredDisputeIds.add(embedded.id);
   }
 
   const embeddedNeeds = new Map<string, NostrEvent>();
@@ -694,7 +836,7 @@ export function verifyArbitrationThread(input: VerifyArbitrationInput): Arbitrat
   if (candidates.length === 0) return { ...blank(), bindings: [] };
 
   const bindings = candidates.map((fulEv) => bindOne(fulEv, {
-    topNeeds, topFuls, embeddedNeeds, acceptances, profiles, disputes, rulings, excluded,
+    topNeeds, topFuls, embeddedNeeds, acceptances, profileRefs, disputes, rulings, excluded, nowS, recoveredDisputeIds,
   }));
   if (!targetFul && bindings.length > 1) {
     return { ...blank({ error: "multiple_fulfillments" }), bindings };
@@ -708,11 +850,14 @@ function bindOne(fulEv: NostrEvent, ctx: {
   topFuls: Map<string, NostrEvent>;
   embeddedNeeds: Map<string, NostrEvent>;
   acceptances: NostrEvent[];
-  profiles: ParsedArbiterProfile[];
+  profileRefs: ProfileRef[];
   disputes: ParsedDispute[];
   rulings: ParsedRuling[];
   excluded: Set<string>;
+  nowS: number;
+  recoveredDisputeIds: Set<string>;
 }): ArbitrationBinding {
+  const futureDated = (createdAt: number) => createdAt > ctx.nowS + ARBITRATION_FUTURE_SKEW_S;
   const fulParsed = validateFulfillment(fulEv);
   const needId = fulParsed?.needId ?? eByMarker(fulEv.tags, "need")[0]?.[1] ?? null;
   const topNeed = needId ? ctx.topNeeds.get(needId) ?? null : null;
@@ -720,34 +865,55 @@ function bindOne(fulEv: NostrEvent, ctx: {
   const needEv = topNeed ?? embeddedNeed;
   const needParsed = needEv ? validateNeed(needEv) : null;
   const embeddedThreadUsed = !ctx.topFuls.has(fulEv.id) || (!!needId && !ctx.topNeeds.has(needId) && !!embeddedNeed);
+  const pairPreview = ctx.disputes.filter((d) => d.need_id === (needParsed?.id ?? needId) && d.fulfillment_id === fulEv.id);
   const base = blank({
     need_id: needParsed?.id ?? (HEX64.test(needId ?? "") ? needId : null),
     fulfillment_id: fulEv.id,
     embedded_thread_used: embeddedThreadUsed,
+    embedded_dispute_used: pairPreview.some((d) => ctx.recoveredDisputeIds.has(d.id)),
   });
-  if (!fulParsed) return { ...base, error: "invalid", handshake_marks: ["invalid"] };
-  if (!needParsed) return { ...base, error: "orphan", handshake_marks: ["orphan"] };
+  const threadFuture = futureDated(fulEv.created_at) || (!!needEv && futureDated(needEv.created_at));
+  if (!fulParsed) return { ...base, error: threadFuture ? "future_dated" : "invalid", handshake_marks: ["invalid"], status: "none" };
+  if (!needParsed) return { ...base, error: threadFuture ? "future_dated" : "orphan", handshake_marks: ["orphan"], status: "none" };
 
   const marks = fulfillmentMarks(fulParsed, needParsed);
   const blocking = marks.find((m) => BLOCKING_MARKS.has(m)) ?? null;
   const tagA = classifyArbiterTags(needParsed.tags);
   const tagB = classifyArbiterTags(fulParsed.tags);
   const agreed = tagA.status === "ok" && tagB.status === "ok" && tagError(tagA, tagB) === null ? tagA : null;
-  const profileChanged = agreed
-    ? ctx.profiles.some((p) => p.pubkey === agreed.pubkey && p.slug === agreed.slug && p.id !== agreed.pinned_id)
-    : false;
+  const changed = agreed ? profileChanged(ctx.profileRefs, agreed.pubkey, agreed.slug, agreed.pinned_id) : false;
   const tagged = agreed
     ? {
       arbiter_pubkey: agreed.pubkey,
       rail: agreed.rail,
       arbiter_slug: agreed.slug,
       pinned_profile_id: agreed.pinned_id,
-      profile_changed: profileChanged,
+      profile_changed: changed,
     }
     : { profile_changed: false };
 
   const pairDisputes = ctx.disputes.filter((d) => d.need_id === needParsed.id && d.fulfillment_id === fulParsed.id);
-  const { accepted, rejected } = acceptDisputes(pairDisputes, needParsed, fulParsed);
+  const { accepted, rejected } = acceptDisputes(pairDisputes, needParsed, fulParsed, ctx.nowS, agreed?.pubkey ?? null);
+  const disputeViews = byId([
+    ...accepted.map((d) => disputeView(d, null)),
+    ...rejected,
+  ]);
+  const embeddedDisputeUsed = pairDisputes.some((d) => ctx.recoveredDisputeIds.has(d.id));
+  if (threadFuture) {
+    return {
+      ...base,
+      ...tagged,
+      embedded_dispute_used: embeddedDisputeUsed,
+      bound: false,
+      error: "future_dated",
+      handshake_marks: marks,
+      status: "none",
+      disputes: disputeViews,
+      canonical_ruling: null,
+      rulings: [],
+    };
+  }
+
   const consent = needParsed.directedTo.includes(fulParsed.pubkey)
     || ctx.acceptances.some((ev) => consents(ev, needParsed, fulParsed))
     || accepted.some((d) => d.stage === "escalated" && d.pubkey === needParsed.pubkey);
@@ -760,17 +926,14 @@ function bindOne(fulEv: NostrEvent, ctx: {
   const bound = error === null && !!agreed && consent;
   if (!bound && error === null && agreed && !consent) error = "no_requester_consent";
 
-  const disputeViews: ArbitrationDispute[] = [
-    ...accepted.map((d) => disputeView(d, null)),
-    ...rejected,
-  ];
   if (!bound || !agreed) {
     return {
       ...base,
       ...tagged,
+      embedded_dispute_used: embeddedDisputeUsed,
       error,
       handshake_marks: marks,
-      status: agreed ? statusFrom(accepted, []) : "none",
+      status: "none",
       disputes: disputeViews,
       canonical_ruling: null,
       rulings: [],
@@ -780,7 +943,7 @@ function bindOne(fulEv: NostrEvent, ctx: {
   const escalated = new Map(accepted.filter((d) => d.stage === "escalated").map((d) => [d.id, d]));
   const validRulings: ArbitrationRuling[] = [];
   for (const r of ctx.rulings) {
-    if (validRulings.length >= ARBITRATION_MAX_RULINGS) break;
+    if (futureDated(r.created_at)) continue;
     if (r.pubkey !== agreed.pubkey) continue;
     if (r.need_id !== needParsed.id || r.fulfillment_id !== fulParsed.id) continue;
     if (r.requester !== needParsed.pubkey || r.fulfiller !== fulParsed.pubkey || r.rail !== agreed.rail) continue;
@@ -788,12 +951,62 @@ function bindOne(fulEv: NostrEvent, ctx: {
     if (!dispute || r.created_at < dispute.created_at) continue;
     validRulings.push(toRuling(r));
   }
+  const sortedRulings = byId(validRulings);
   const withdrawnIds = new Set(accepted.filter((d) => d.stage === "withdrawn").map((d) => d.references_dispute));
-  const withdrawnByFiler = validRulings.some((r) => withdrawnIds.has(r.dispute_id));
-  if (validRulings.length === 0) {
+  const withdrawnByFiler = sortedRulings.some((r) => withdrawnIds.has(r.dispute_id));
+  const disagree = sortedRulings.length >= 2 && sortedRulings.some((r) => rulingTuple(r) !== rulingTuple(sortedRulings[0]!));
+  if (disagree) {
     return {
       ...base,
       ...tagged,
+      embedded_dispute_used: embeddedDisputeUsed,
+      bound: true,
+      error: null,
+      handshake_marks: marks,
+      status: "arbiter_equivocated",
+      canonical_ruling: null,
+      rulings: sortedRulings,
+      disputes: disputeViews,
+      withdrawn_by_filer: withdrawnByFiler,
+    };
+  }
+  if (accepted.length > ARBITRATION_MAX_DISPUTES) {
+    return {
+      ...base,
+      ...tagged,
+      embedded_dispute_used: embeddedDisputeUsed,
+      bound: true,
+      error: "too_many_disputes",
+      handshake_marks: marks,
+      status: "none",
+      canonical_ruling: null,
+      rulings: [],
+      disputes: disputeViews,
+      withdrawn_by_filer: false,
+      truncated: true,
+    };
+  }
+  if (sortedRulings.length > ARBITRATION_MAX_RULINGS) {
+    return {
+      ...base,
+      ...tagged,
+      embedded_dispute_used: embeddedDisputeUsed,
+      bound: true,
+      error: "too_many_rulings",
+      handshake_marks: marks,
+      status: "none",
+      canonical_ruling: null,
+      rulings: sortedRulings,
+      disputes: disputeViews,
+      withdrawn_by_filer: withdrawnByFiler,
+      truncated: true,
+    };
+  }
+  if (sortedRulings.length === 0) {
+    return {
+      ...base,
+      ...tagged,
+      embedded_dispute_used: embeddedDisputeUsed,
       bound: true,
       error: null,
       handshake_marks: marks,
@@ -804,33 +1017,20 @@ function bindOne(fulEv: NostrEvent, ctx: {
       withdrawn_by_filer: false,
     };
   }
-  const same = validRulings.every((r) => rulingTuple(r) === rulingTuple(validRulings[0]!));
-  if (!same) {
-    return {
-      ...base,
-      ...tagged,
-      bound: true,
-      error: null,
-      handshake_marks: marks,
-      status: "arbiter_equivocated",
-      canonical_ruling: null,
-      rulings: validRulings,
-      disputes: disputeViews,
-      withdrawn_by_filer: withdrawnByFiler,
-    };
-  }
-  const canonical = validRulings[0]!;
+  const canonical = sortedRulings[0]!;
   return {
     ...base,
     ...tagged,
+    embedded_dispute_used: embeddedDisputeUsed,
     bound: true,
     error: null,
     handshake_marks: marks,
     status: "ruled",
     canonical_ruling: canonical,
-    rulings: [canonical],
+    rulings: sortedRulings,
     disputes: disputeViews,
     withdrawn_by_filer: withdrawnByFiler,
+    ...(sortedRulings.length > 1 ? { rationale_differs: rationaleDiffers(sortedRulings) } : {}),
   };
 }
 
@@ -847,18 +1047,31 @@ function disputeView(d: ParsedDispute, error: string | null): ArbitrationDispute
   };
 }
 
-function acceptDisputes(rows: ParsedDispute[], need: HsNeed, ful: HsFul): { accepted: ParsedDispute[]; rejected: ArbitrationDispute[] } {
+function acceptDisputes(
+  rows: ParsedDispute[],
+  need: HsNeed,
+  ful: HsFul,
+  nowS: number,
+  arbiterPubkey: string | null,
+): { accepted: ParsedDispute[]; rejected: ArbitrationDispute[] } {
   const floor = Math.max(need.created_at, ful.created_at);
   const party = new Set([need.pubkey, ful.pubkey]);
-  const escalated: ParsedDispute[] = [];
   const accepted: ParsedDispute[] = [];
   const rejected: ArbitrationDispute[] = [];
-  const structuralEscalations = rows.filter((d) => d.stage === "escalated" && d.created_at >= floor && party.has(d.pubkey));
+  const future = (createdAt: number) => createdAt > nowS + ARBITRATION_FUTURE_SKEW_S;
+  const structuralEscalations = rows.filter((d) => d.stage === "escalated" && d.created_at >= floor && !future(d.created_at) && party.has(d.pubkey) && (arbiterPubkey === null || d.arbiter_pubkey === arbiterPubkey));
   const escalationById = new Map(structuralEscalations.map((d) => [d.id, d]));
   for (const d of rows) {
-    if (accepted.length >= ARBITRATION_MAX_DISPUTES) break;
+    if (future(d.created_at)) {
+      rejected.push(disputeView(d, "future_dated"));
+      continue;
+    }
     if (d.created_at < floor) {
       rejected.push(disputeView(d, "clock_skew"));
+      continue;
+    }
+    if (arbiterPubkey !== null && d.arbiter_pubkey !== arbiterPubkey) {
+      rejected.push(disputeView(d, "arbiter_mismatch"));
       continue;
     }
     if (!party.has(d.pubkey)) {
@@ -867,7 +1080,6 @@ function acceptDisputes(rows: ParsedDispute[], need: HsNeed, ful: HsFul): { acce
     }
     if (d.stage === "escalated") {
       accepted.push(d);
-      escalated.push(d);
       continue;
     }
     const ref = d.references_dispute ? escalationById.get(d.references_dispute) : undefined;
@@ -886,7 +1098,7 @@ function acceptDisputes(rows: ParsedDispute[], need: HsNeed, ful: HsFul): { acce
 
 function consents(ev: NostrEvent, need: HsNeed, ful: HsFul): boolean {
   const acc = validateAcceptance(ev);
-  if (!acc || acc.review) return false;
+  if (!acc || acc.review || acc.status !== "accepted") return false;
   return acc.pubkey === need.pubkey && acc.needId === need.id && acc.fulfillmentId === ful.id && acc.fulfiller === ful.pubkey;
 }
 

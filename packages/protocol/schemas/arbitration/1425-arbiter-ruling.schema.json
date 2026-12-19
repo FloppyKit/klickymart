@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/arbitration/1425-arbiter-ruling.schema.json",
   "title": "KlickyMart Arbiter Ruling (Kind 1425)",
-  "description": "Regular ruling-only verdict. split_pct_requester is required exactly when verdict is split and must match ^[1-9][0-9]?$. settlement_ref and inconclusive are not v1. Parser rejects r tags, a 31420:* tags, secrets, and bidi/zero-width characters.",
+  "description": "Regular ruling-only verdict. split_pct_requester is required exactly when verdict is split and must match ^[1-9][0-9]?$. settlement_ref and inconclusive are not v1. Parser rejects r tags, a 31420:* tags, NIP-40 expiration, secrets, and bidi/zero-width characters. Optional dispute_embed is base64url(JSON signed 1424) at most 18 KiB decoded so a ruling stays verifiable after the filer deletes the carrier.",
   "type": "object",
   "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
   "additionalProperties": false,
@@ -94,6 +94,16 @@
             "prefixItems": [{ "const": "l" }, { "const": "arbiter-ruling" }, { "const": "klickymart" }]
           },
           "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [{ "const": "dispute_embed" }, { "type": "string", "minLength": 1 }]
+          },
+          "minContains": 0,
           "maxContains": 1
         }
       ]

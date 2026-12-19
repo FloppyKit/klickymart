@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/arbitration/30424-arbiter-profile.schema.json",
   "title": "KlickyMart Arbiter Profile (Kind 30424)",
-  "description": "Addressable ruling-only arbiter profile keyed by d = slug. Closed content. BIP-340, operator-key exclusion, secret rejection, and bidi checks are enforced by parseArbiterProfileEvent. Kept beside the top-level schema set so the existing 12-file protocol-kit count stays stable.",
+  "description": "Addressable arbiter profile keyed by d = slug. v1 requires ruling-only in rails and ignores optional v2 keys rail_keys and self_resolve_hours. Additional rail strings are allowed only when ruling-only is also present. Unknown keys are still rejected. BIP-340, operator-key exclusion, secret rejection, and bidi checks (including JSON unicode escapes) are enforced by parseArbiterProfileEvent. Kept beside the top-level schema set so the existing 12-file protocol-kit count stays stable.",
   "type": "object",
   "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
   "additionalProperties": false,
@@ -57,10 +57,16 @@
           "rails": {
             "type": "array",
             "minItems": 1,
-            "items": { "type": "string", "const": "ruling-only" }
+            "contains": { "const": "ruling-only" },
+            "items": { "type": "string", "minLength": 1 }
           },
           "fee_policy": { "type": "string", "minLength": 1, "maxLength": 160 },
-          "sla_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
+          "sla_hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+          "rail_keys": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "self_resolve_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
         }
       }
     },

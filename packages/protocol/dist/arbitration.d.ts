@@ -4,8 +4,12 @@ import { type NostrEvent, type ParseResult } from "./verify.js";
 export declare const ARBITRATION_RAIL: "ruling-only";
 export declare const ARBITRATION_MAX_EVENTS = 16;
 export declare const ARBITRATION_THREAD_MAX_BYTES: number;
+export declare const ARBITRATION_DISPUTE_EMBED_MAX_BYTES: number;
 export declare const ARBITRATION_MAX_DISPUTES = 6;
 export declare const ARBITRATION_MAX_RULINGS = 4;
+/** created_at may lead the verifier clock by at most this many seconds. */
+export declare const ARBITRATION_FUTURE_SKEW_S = 600;
+export declare const KLICKYMART_OPERATOR_PUBKEYS: readonly string[];
 export type ArbitrationStage = "escalated" | "withdrawn";
 export type ArbitrationReason = "non_delivery" | "not_as_described" | "non_payment" | "other";
 export type ArbitrationVerdict = "requester" | "fulfiller" | "split" | "dismissed";
@@ -67,6 +71,7 @@ export interface ParsedRuling {
     split_pct_requester: string | null;
     evidence_hashes: string[];
     rationale: string;
+    embedded_dispute: ParsedDispute | null;
 }
 export interface ArbitrationDispute {
     id: string;
@@ -106,6 +111,11 @@ export interface ArbitrationBinding {
     disputes: ArbitrationDispute[];
     withdrawn_by_filer: boolean;
     embedded_thread_used: boolean;
+    embedded_dispute_used: boolean;
+    /** Set when valid disputes or agreeing rulings exceed the fail-closed caps. */
+    truncated: boolean;
+    /** Present only when 2+ agreeing rulings were compared. */
+    rationale_differs?: boolean;
 }
 export interface ArbitrationThreadResult extends ArbitrationBinding {
     bindings: ArbitrationBinding[];
@@ -115,6 +125,9 @@ export interface VerifyArbitrationInput {
     targetNeedId?: string;
     targetFulfillmentId?: string;
     excludedOperatorPubkeys?: readonly string[];
+    /** Verifier clock in unix seconds. Defaults to Math.floor(Date.now() / 1000). */
+    nowS?: number;
+    /** Optional sync signature hook. verifyArbitrationThread memoizes it by event id. */
     verifySignature?: (ev: NostrEvent) => boolean;
 }
 export interface ParseOpts {

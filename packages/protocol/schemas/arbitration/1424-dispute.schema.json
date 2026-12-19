@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://klickymart.com/schemas/arbitration/1424-dispute.schema.json",
   "title": "KlickyMart Dispute (Kind 1424)",
-  "description": "Regular dispute escalation or filer withdrawal. Markers identify need, fulfillment, and arbiter. r tags and a 31420:* tags are rejected by parseDisputeEvent, as are secrets and bidi/zero-width characters. Optional thread is base64url(JSON [signed 420, signed 421]) at most 16 KiB decoded.",
+  "description": "Regular dispute escalation or filer withdrawal. Markers identify need, fulfillment, and arbiter. r tags, a 31420:* tags, and NIP-40 expiration are rejected by parseDisputeEvent, as are secrets and bidi/zero-width characters. Optional thread is base64url(JSON [signed 420, signed 421]) at most 16 KiB decoded. The thread payload is not secret-scanned as raw base64.",
   "type": "object",
   "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
   "additionalProperties": false,
