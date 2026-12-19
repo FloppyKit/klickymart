@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klickymart.com/schemas/arbitration/1425-arbiter-ruling.schema.json",
+  "title": "KlickyMart Arbiter Ruling (Kind 1425)",
+  "description": "Regular ruling-only verdict. split_pct_requester is required exactly when verdict is split and must match ^[1-9][0-9]?$. settlement_ref and inconclusive are not v1. Parser rejects r tags, a 31420:* tags, secrets, and bidi/zero-width characters.",
+  "type": "object",
+  "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "created_at": { "type": "integer", "minimum": 1 },
+    "kind": { "type": "integer", "const": 1425 },
+    "tags": {
+      "type": "array",
+      "items": { "type": "array", "items": { "type": "string" } },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "e" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "need" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "e" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "fulfillment" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "e" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "dispute" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "p" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "requester" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "p" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "fulfiller" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "rail" }, { "const": "ruling-only" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "verdict" }, { "type": "string", "pattern": "^(requester|fulfiller|split|dismissed)$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "L" }, { "const": "klickymart" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 3,
+            "prefixItems": [{ "const": "l" }, { "const": "arbiter-ruling" }, { "const": "klickymart" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      ]
+    },
+    "content": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+  }
+}

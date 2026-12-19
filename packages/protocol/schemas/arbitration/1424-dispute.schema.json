@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klickymart.com/schemas/arbitration/1424-dispute.schema.json",
+  "title": "KlickyMart Dispute (Kind 1424)",
+  "description": "Regular dispute escalation or filer withdrawal. Markers identify need, fulfillment, and arbiter. r tags and a 31420:* tags are rejected by parseDisputeEvent, as are secrets and bidi/zero-width characters. Optional thread is base64url(JSON [signed 420, signed 421]) at most 16 KiB decoded.",
+  "type": "object",
+  "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "created_at": { "type": "integer", "minimum": 1 },
+    "kind": { "type": "integer", "const": 1424 },
+    "tags": {
+      "type": "array",
+      "items": { "type": "array", "items": { "type": "string" } },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "e" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "need" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "e" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "fulfillment" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 4,
+            "prefixItems": [{ "const": "p" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "string" }, { "const": "arbiter" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "stage" }, { "type": "string", "pattern": "^(escalated|withdrawn)$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "reason" }, { "type": "string", "pattern": "^(non_delivery|not_as_described|non_payment|other)$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "L" }, { "const": "klickymart" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 3,
+            "prefixItems": [{ "const": "l" }, { "const": "dispute" }, { "const": "klickymart" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      ]
+    },
+    "content": { "type": "string", "maxLength": 140 },
+    "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+  }
+}
