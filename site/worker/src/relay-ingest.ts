@@ -10,7 +10,9 @@ import { NOSTR_KIND_ENDPOINT_BINDING } from "./nostr-kinds";
 export const INGEST_NOTE = "Daily scheduled catch-up from primary relay wss://relay.klickymart.com and backup relays wss://nos.lol and wss://relay.primal.net (live WebSocket subscriptions only when LIVE_INGEST is on). Kinds include 31420 records, 30420 stalls, 30421 offers, 422 reviews, and 420/421 events that reference indexed stores. Events are signature- and schema-checked; nothing about the sender's network is stored.";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
+import { NIP_CRAWL_NAMESPACE, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_NEED, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
+import { NOSTR_KIND_FOLLOW_SET } from "../../../packages/core/src/trusted-crawlers";
+import { storeFollowSet, validateFollowSet } from "./follow-sets";
 import { parseStallEvent, storeStallCard } from "./stall";
 import { parseOfferEvent, storeStallOffer, OFFER_LIMITS } from "./offer";
 import { parseSuggestionEvent, submitStore } from "./submissions";
@@ -83,6 +85,8 @@ export function buildFilters(ctx: IngestCtx, since: number, fulfillmentIds: stri
   // Path 3: signed store suggestions (1420, queued for the gated crawl, never trusted for facts) and domain-claim
   // signatures (1423, stored only; claims need a live DNS/page proof check, so they route to POST /claim/*).
   f.push({ kinds: [NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM], since });
+  // SWARM-1: kind 30000 only behind #L. An unfiltered kinds:[30000] REQ fills the catch-up cap and starves 31420.
+  f.push({ kinds: [NOSTR_KIND_FOLLOW_SET], "#L": [NIP_CRAWL_NAMESPACE], since });
   // M2 endpoint bindings (observation only; never ranking).
   if (ctx.endpointBindings === true) f.push({ kinds: [NOSTR_KIND_ENDPOINT_BINDING], "#d": [BINDING_D], since });
   return f;
@@ -113,6 +117,11 @@ export function validateRelayEvent(input: unknown, ctx: IngestCtx): Verdict {
   if (!input || typeof input !== "object") return { ok: false, reason: "not an object" };
   const ev = input as Ev;
   if (JSON.stringify(ev).length > INGEST_LIMITS.maxEventBytes) return { ok: false, reason: "too large" };
+  const nowS = Math.floor((ctx.now ?? Date.now()) / 1000);
+  if (ev.kind === NOSTR_KIND_FOLLOW_SET) {
+    const fs = validateFollowSet(ev, nowS, { requireLabel: true });
+    return fs.ok ? { ok: true, d: null } : { ok: false, reason: fs.reason };
+  }
   if (ev.kind === NOSTR_KIND_ENDPOINT_BINDING && ctx.endpointBindings === true) {
     const v = verifyNostrEvent(ev, ev.kind);
     return v.ok ? { ok: true, d: null } : { ok: false, reason: v.reason }; // content rules + future skew: endpoint-binding.ts
@@ -121,7 +130,6 @@ export function validateRelayEvent(input: unknown, ctx: IngestCtx): Verdict {
   // Future skew before kind-specific early returns. 30420/30421 used to return from parse* before this check, so a
   // future created_at could pin shelves that sort by created_at. Kind 1 notes apply the same 600s window inside
   // parseExperience. Endpoint bindings return above on purpose: endpoint-binding.ts owns that skew (a revocation beats it).
-  const nowS = Math.floor((ctx.now ?? Date.now()) / 1000);
   if ((ev.kind === NOSTR_KIND_STALL || ev.kind === NOSTR_KIND_OFFER) && ev.created_at > nowS + MAX_FUTURE_S) return { ok: false, reason: "future created_at" };
   // GO-KM-STALL: a relay-sourced stall card goes through the same validator as POST /local, and its nostr_events.d stays
   // null (a stall slug is never a merchant domain). A failed stall is rejected, not stored.
@@ -243,7 +251,8 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
     const v = validateRelayEvent(raw, ctx);
     if (!v.ok) { reject(v.reason); continue; }
     valid.push({ ev: raw as Ev, relay, d: v.d });
-    res.maxCreated = Math.max(res.maxCreated, (raw as Ev).created_at);
+    // Follow-set created_at must not move the stall/crawl watermark (a tagged 30000 burst would skip real events).
+    if ((raw as Ev).kind !== NOSTR_KIND_FOLLOW_SET) res.maxCreated = Math.max(res.maxCreated, (raw as Ev).created_at);
   }
   if (ctx.endpointBindings === true && valid.some((x) => x.ev.kind === NOSTR_KIND_ENDPOINT_BINDING)) {
     const bevs = valid.filter((x) => x.ev.kind === NOSTR_KIND_ENDPOINT_BINDING).map((x) => x.ev as BEv);
@@ -309,6 +318,7 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
   const reviews: Ev[] = [];
   const suggestions: Ev[] = [];
   const stalls: Ev[] = [];
+  const followSets: { ev: Ev; relay: string; members: string[] }[] = [];
   const offers: Ev[] = [];
   // GO-KM-OFFER: a relay 30421 is kept only when the stall card (pubkey, stall d) is already stored, or this same batch
   // carries a valid 30420 for that exact card that this loop will store. The 20-slug cap counts rows already stored plus
@@ -380,6 +390,15 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
       const acc = acceptedSlugs.get(k); if (acc) acc.add(o.d); else acceptedSlugs.set(k, new Set([o.d]));
       offers.push(ev);
     }
+    if (ev.kind === NOSTR_KIND_FOLLOW_SET) {
+      const parsed = validateFollowSet(ev, nowS, { requireLabel: true });
+      if (!parsed.ok) { reject(parsed.reason); continue; }
+      try {
+        const day = new Date(now).toISOString().slice(0, 10);
+        if (!(await take(db, { k: `fset:g:${day}`, limit: 200, ttlS: 2 * 86400 }, nowS))) { reject("rate-limited follow-set"); continue; }
+      } catch { reject("follow-set storage unavailable"); continue; }
+      followSets.push({ ev, relay, members: parsed.members });
+    }
     existing.set(ev.id, relay);
     stmts.push(db.prepare("INSERT OR IGNORE INTO nostr_events (id,kind,pubkey,created_at,d,raw_json,first_seen,relays) VALUES (?,?,?,?,?,?,?,?)")
       .bind(ev.id, ev.kind, ev.pubkey, ev.created_at, d, JSON.stringify(ev), nowS, relay));
@@ -396,6 +415,9 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
     res.accepted++;
   }
   for (let k = 0; k < stmts.length; k += 200) await db.batch(stmts.slice(k, k + 200));
+  for (const item of followSets) {
+    try { await storeFollowSet(db, item.ev, item.members, item.relay); } catch { /* migration pending */ }
+  }
   // Runtime caller for revokeFacilitated(): facilitator 421s re-seen from relays while facilitation is paused are revoked.
   if (!ctx.facilitationEnabled) { const fac = valid.filter((x) => x.ev.kind === NOSTR_KIND_FULFILLMENT && x.ev.pubkey === FACILITATOR_PUBKEY).map((x) => x.ev.id);
     if (fac.length) { try { await revokeFacilitated(db, { ids: fac, reason: "facilitated-before-pause" }); } catch { /* migration pending */ } } }

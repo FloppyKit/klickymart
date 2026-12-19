@@ -666,9 +666,13 @@ export function checkSummaryHtml(b: Record<string, unknown>): string {
     "blocked-tos": "No: its terms ban automated access",
     error: "Unknown: our crawler could not load it",
     "not-in-index": "Not in index yet",
+    "not-in-swarm": "Not covered by the trusted crawlers you named",
   };
   const alts = (b.alternatives as { items: AltItem[] } | undefined)?.items;
   const altBlock = alts && alts.length ? `<div class="km-alt" data-testid="check-alternatives"><strong>Blocked here? Try these:</strong>${altListHtml(alts)}<a href="/alternatives?format=html&amp;domain=${esc(String(b.domain))}">more</a></div>` : "";
+  if (verdict === "not-in-swarm") {
+    return `<div class="km-check-card" data-verdict="not-in-swarm"><strong>${esc(String(b.domain))}</strong>: not covered by the trusted swarm crawlers you named (fallback=0).</div>`;
+  }
   if (verdict === "not-in-index") {
     const gh = typeof b.github_issue === "string" ? ` Or <a href="${esc(b.github_issue)}">open a GitHub issue</a>.` : "";
     return `<div class="km-check-card" data-verdict="not-in-index"><strong>${esc(String(b.domain))}</strong>: not in index yet. We don't crawl on request; <a href="${esc(String(b.suggest))}">suggest it</a> (no key).${gh}</div>`;

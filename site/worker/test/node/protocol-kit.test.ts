@@ -23,6 +23,7 @@ import {
   canonicalNumber,
   canonicalOffersPayloadHash,
   deriveTaskState,
+  inspectTlsProof,
   parseCrawlRecordEvent,
   parseDomainClaimEvent,
   parseEndpointBindingEvent,
@@ -307,6 +308,16 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("shape-checks inert tls_proof with zero trust and does not fail a tag-less 31420", () => {
+    const hash = "sha256:" + "ab".repeat(32);
+    const ok = inspectTlsProof([["tls_proof", "tlsn", hash]], 31420);
+    expect(ok).toMatchObject({ present: true, well_formed: true, tls_proof_verified: false, trust_delta: 0, warning: null });
+    expect(inspectTlsProof([["tls_proof", "tlsn", hash + "\n"]], 31420).warning).toBe("tls_proof_malformed");
+    expect(inspectTlsProof([["tls_proof", "tlsn", hash, "https://example.com/" + "a".repeat(400)]], 422).warning).toBe("tls_proof_oversize");
+    expect(inspectTlsProof([["tls_proof", "tlsn", hash]], 421)).toMatchObject({ present: false, tls_proof_verified: false, trust_delta: 0 });
+    expect(parseCrawlRecordEvent(VECTORS.kinds["31420"].valid, { acceptLegacyNamespace: false }).ok).toBe(true);
   });
 
   it("validates EVERY valid golden vector against strict Draft 2020-12 schemas and rejects malformed/duplicate/mismatched inputs", () => {

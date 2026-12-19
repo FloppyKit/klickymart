@@ -37,6 +37,8 @@ export interface QueryParams {
     an_cat?: string;
     rail_status?: string;
     bolt11_no_browser?: 1;
+    /** ready=1: crawled, and (guest true with co>=2 and no checkout blocker, or verified bolt11_no_browser), and an observed pay method or verified l402/x402 rail. Not a score. */
+    ready?: 1;
     protocol?: string[];
     sort?: string[];
     limit?: number;

@@ -56,8 +56,8 @@ const CONFIG_KEYS = [
 export function configTag(env: Record<string, unknown>): string {
   return CONFIG_KEYS.map((k) => `${k}=${env[k] === undefined || env[k] === null ? "" : String(env[k])}`).join("&");
 }
-/** v2: GET / gained a JSON discovery variant. Old v1 entries must not be served across that body change. */
-const VERSION = "v2";
+/** v3: /check?trust= and ?fallback= are uncacheable. Old v2 entries must not outlive that isolation fix. */
+const VERSION = "v3";
 
 export interface CachePlan { key: string; ttl: number; route: string }
 
@@ -193,6 +193,9 @@ function offersKey(sp: URLSearchParams, accept: string): string | null {
 }
 
 function checkKey(sp: URLSearchParams, accept: string): string | null {
+  // SWARM-1: a personalized or strict-fallback /check must never share the default key. Uncached is the isolation
+  // invariant (including empty trust= / fallback=, HTML, and batch domains=). Do not "add trust to the key" instead.
+  if (sp.has("trust") || sp.has("fallback")) return null;
   const p: Record<string, unknown> = {};
   const domainRaw = sp.get("domain");
   // " " is not a hostname. Treat it like a missing domain so the form / JSON 400 is never stored.
@@ -250,7 +253,8 @@ function pageKey(path: string, sp: URLSearchParams, accept: string): string | nu
 }
 
 /** Read-only MCP tools: same inputs, same answer, no session. Everything else on /mcp is left uncached.
- * flag_stale_checkout must stay out: a cached 200 would replay the write and skip the rate limit. */
+ * flag_stale_checkout must stay out: a cached 200 would replay the write and skip the rate limit.
+ * check_domain must stay out: trust/fallback would poison or fragment the default check, and a cached 200 skips the rate limit. */
 export const CACHED_MCP_TOOLS = ["search_merchants", "find_offers", "get_record"] as const;
 
 function mcpKey(body: string): string | null {

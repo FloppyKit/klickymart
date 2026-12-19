@@ -1,3 +1,4 @@
+import { agentReadiness } from "./explain.js";
 import { canonPay, PAY_ALIASES, PAY_GROUP_NAMES, Q_CATEGORIES } from "./vocab.js";
 import { queryTokens } from "./search-terms.js";
 import { CATEGORY_MAP } from "./category-map.js";
@@ -26,7 +27,7 @@ const DEFAULT_SORT = ["-btc", "-ag", "d"];
 export const KNOWN_PARAMS = new Set([
     "q", "status", "reachable", "btc", "btc_min", "btc_any", "pay", "pay_all", "pay_group",
     "scope", "no_ar", "ar", "ag_min", "co_min", "ease_min", "guest", "tos", "kyc", "cat", "category",
-    "sub", "ship_pre", "ships_us", "btc_indirect", "free_ship_max", "agent_native", "an_cat", "rail_status", "bolt11_no_browser", "protocol", "sort", "limit", "cursor", "fields", "format",
+    "sub", "ship_pre", "ships_us", "btc_indirect", "free_ship_max", "agent_native", "an_cat", "rail_status", "bolt11_no_browser", "ready", "protocol", "sort", "limit", "cursor", "fields", "format",
 ]);
 export function validateQueryParams(searchParams, enricher) {
     for (const key of searchParams.keys()) {
@@ -241,6 +242,12 @@ export function validateQueryParams(searchParams, enricher) {
             return { ok: false, param: "bolt11_no_browser", message: "bolt11_no_browser must be 1 (stores where our probe got a bolt11 invoice from a plain HTTP request, never paid)" };
         params.bolt11_no_browser = 1;
     }
+    const ready = searchParams.get("ready");
+    if (ready !== null) {
+        if (ready !== "1")
+            return { ok: false, param: "ready", message: "ready must be 1 (verified checkout-ready or verified no-browser pay; not a score)" };
+        params.ready = 1;
+    }
     const proto = searchParams.get("protocol");
     if (proto) {
         const ps = proto.toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
@@ -428,6 +435,11 @@ function matches(row, p, enricher) {
     }
     if (p.bolt11_no_browser && enricher?.railCheck?.(row.d)?.bolt11_no_browser.verified !== true)
         return false;
+    if (p.ready === 1) {
+        const noBrowser = enricher?.railCheck?.(row.d)?.bolt11_no_browser.verified === true;
+        if (!agentReadiness(row, rawOf(row), { no_browser_pay: noBrowser, verified_paid_rail: enricher?.verifiedPaidRail?.(row.d) === true }).ready)
+            return false;
+    }
     if (p.agent_native !== undefined || p.an_cat || p.rail_status) {
         const a = enricher?.anOf?.(row.d) ?? null;
         if (p.agent_native !== undefined && (a !== null) !== (p.agent_native === 1))

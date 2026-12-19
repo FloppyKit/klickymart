@@ -190,6 +190,22 @@ describe("GO-KM-D1-SCANS cache key discipline (anti-gaming)", () => {
     expect(key("/chart?limit=10")).not.toBe(key("/chart.json?limit=10"));
   });
 
+  it("?trust= and ?fallback= never share the default /check key (SWARM-1)", () => {
+    const pk = "ab".repeat(32);
+    expect(key(`/check?domain=${D}`)).toBe(key(`/check?domain=${D}&junk=1`));
+    expect(key(`/check?domain=${D}`)).toContain("/v3/");
+    expect(planEdgeCache(get(`/check?domain=${D}&trust=${pk}`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    expect(planEdgeCache(get(`/check?domain=${D}&trust=`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    expect(planEdgeCache(get(`/check?domain=${D}&fallback=`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    expect(planEdgeCache(get(`/check?domain=${D}&fallback=0`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    expect(planEdgeCache(get(`/check?domain=${D}&fallback=1`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    expect(planEdgeCache(html(`/check?domain=${D}&trust=${pk}`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    expect(planEdgeCache(get(`/check?domains=b.com,a.com&trust=${pk}`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    expect(planEdgeCache(get(`/check?domains=b.com,a.com&fallback=`), { KM_EDGE_CACHE: "on" })).toBeNull();
+    const call = (args: Record<string, unknown>) => JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "check_domain", arguments: args } });
+    expect(cacheKeyFor(new Request("https://klickymart.com/mcp", { method: "POST", body: call({ domain: D, trust: pk }) }), {}, call({ domain: D, trust: pk }))).toBeNull();
+  });
+
   it("routes that must stay uncached are uncached", () => {
     expect(planEdgeCache(new Request("https://klickymart.com/offers?q=x&live=1"), {})).toBeNull();
     expect(planEdgeCache(new Request("https://klickymart.com/reviews", { method: "POST", body: "{}" }), {})).toBeNull();

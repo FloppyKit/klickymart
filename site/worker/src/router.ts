@@ -49,6 +49,8 @@ import { buildLlmsCompact, buildLlmsTxt, listedMcpTools, withLlmsLinks, type Mcp
 import { CHANGELOG_CATEGORIES, CHANGELOG_ENTRIES, renderChangelogMarkdown } from "./changelog-data";
 import { computeStateReport } from "./state-report";
 import { checkDomain, checkTrustFields } from "./check";
+import { FOLLOW_SET_MAX_BYTES, submitFollowSet } from "./follow-sets";
+import { parseFallback, parseTrustQuery, resolveSwarm, snapWithSwarmRow, takeTrustCheck } from "./wot-check";
 import { findAlternatives } from "./alternatives";
 import { SELFTEST_DOMAIN } from "./experience";
 import { findRow, hostOf, storeCard } from "./store-card";
@@ -759,6 +761,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const r = await handleSubmit(body as Record<string, unknown>, "post", url.searchParams.get("dry_run") === "1" || (body as { dry_run?: unknown }).dry_run === true);
     return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
   }
+  if (path === "/submit/follow-set" && request.method === "POST") {
+    const text = await readCapped(request, FOLLOW_SET_MAX_BYTES);
+    if (text === null) return Response.json({ ok: false, error: { code: "too_large", message: "body too large" } }, { status: 413, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
+    const r = await submitFollowSet(env.DB, text, { salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), productionSaltMissing: saltRequiredButMissing(env) });
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
+  }
   const qs = path.match(/^\/submit\/queue\/([^/]+)\/status$/);
   if (qs && request.method === "POST") {
     if (!env.INGEST_TOKEN) return Response.json({ ok: false, error: { code: "disabled", message: "queue status updates are not enabled" } }, { status: 404 });
@@ -1292,24 +1300,98 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/check" && request.method === "GET") {
+    const trustParam = url.searchParams.get("trust");
+    const fallbackParam = url.searchParams.get("fallback");
+    const personalized = trustParam !== null || fallbackParam !== null;
+    const privateHeaders = { "Cache-Control": "private, no-store", "Access-Control-Allow-Origin": "*" };
     const many = url.searchParams.get("domains");
     if (many !== null) {
       // Batch: up to 10 stores in one call (e.g. a user's saved stores). Same facts as single /check, without alternatives.
       const ds = [...new Set(many.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean))];
-      if (!ds.length || ds.length > 10) return err400("domains", "domains= takes 1 to 10 comma-separated store domains");
+      if (!ds.length || ds.length > 10) return personalized ? Response.json({ error: { code: "bad_param", message: "domains= takes 1 to 10 comma-separated store domains", param: "domains" } }, { status: 400, headers: privateHeaders }) : err400("domains", "domains= takes 1 to 10 comma-separated store domains");
       const zipB = url.searchParams.get("zip");
-      if (zipB !== null && !validZip(zipB)) return err400("zip", ZIP_ERROR);
-      const items = ds.map((d) => {
-        const c = checkDomain(snap, d, origin);
-        if (!c.ok) return { domain: d, error: c.message };
-        const row = snap.rows.find((r) => r.d === c.body.domain);
-        if (zipB && row) c.body.landed = landedFor(parseRaw(row.raw_json), zipB);
-        return c.body;
-      });
-      const tb = await tiersFor(items.map((x) => String((x as { domain?: unknown }).domain ?? "")));
-      for (const x of items as Record<string, unknown>[]) if (!x.error && x.verdict !== "not-in-index") Object.assign(x, checkTrustFields(x, tierFields(tb.get(String(x.domain)))));
-      await queueCheckDemand(items as Record<string, unknown>[]);
-      return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: apiHeaders(snap.version, 0) });
+      if (zipB !== null && !validZip(zipB)) return personalized ? Response.json({ error: { code: "bad_param", message: ZIP_ERROR, param: "zip" } }, { status: 400, headers: privateHeaders }) : err400("zip", ZIP_ERROR);
+      if (!personalized) {
+        const items = ds.map((d) => {
+          const c = checkDomain(snap, d, origin);
+          if (!c.ok) return { domain: d, error: c.message };
+          const row = snap.rows.find((r) => r.d === c.body.domain);
+          if (zipB && row) c.body.landed = landedFor(parseRaw(row.raw_json), zipB);
+          return c.body;
+        });
+        const tb = await tiersFor(items.map((x) => String((x as { domain?: unknown }).domain ?? "")));
+        for (const x of items as Record<string, unknown>[]) if (!x.error && x.verdict !== "not-in-index") Object.assign(x, checkTrustFields(x, tierFields(tb.get(String(x.domain)))));
+        await queueCheckDemand(items as Record<string, unknown>[]);
+        return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: apiHeaders(snap.version, 0) });
+      }
+      const parsedTrust = parseTrustQuery(trustParam);
+      if (!parsedTrust.ok) return Response.json({ error: { code: "bad_param", message: parsedTrust.message, param: "trust" } }, { status: 400, headers: privateHeaders });
+      const parsedFb = parseFallback(fallbackParam);
+      if (!parsedFb.ok) return Response.json({ error: { code: "bad_param", message: parsedFb.message, param: "fallback" } }, { status: 400, headers: privateHeaders });
+      const limited = await takeTrustCheck(env.DB, { salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), coord: trustParam ?? `fallback=${fallbackParam}`, productionSaltMissing: saltRequiredButMissing(env) });
+      if (!limited.ok) return Response.json({ ok: false, error: { code: limited.status === 429 ? "rate_limited" : "not_configured", message: limited.message } }, { status: limited.status, headers: { ...privateHeaders, ...(limited.status === 429 ? { "Retry-After": "3600" } : {}) } });
+      const items: Record<string, unknown>[] = [];
+      for (const d of ds) {
+        const resolved = await resolveSwarm(env.DB, snap, d, parsedTrust.trust, parsedFb.fallback, crawlerHex);
+        if (!resolved.ok) { items.push({ domain: d, error: resolved.message }); continue; }
+        if (resolved.mode === "not-in-swarm") { items.push({ ...resolved.body, swarm: resolved.swarm }); continue; }
+        const factSnap = resolved.mode === "swarm" ? snapWithSwarmRow(snap, resolved.row) : snap;
+        const c = checkDomain(factSnap, d, origin);
+        if (!c.ok) { items.push({ domain: d, error: c.message }); continue; }
+        c.body.swarm = resolved.swarm;
+        if (zipB && c.body.verdict !== "not-in-index") {
+          const row = factSnap.rows.find((r) => r.d === c.body.domain);
+          if (row) c.body.landed = landedFor(parseRaw(row.raw_json), zipB);
+        }
+        items.push(c.body);
+      }
+      return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: { ...apiHeaders(snap.version, 0), ...privateHeaders } });
+    }
+    if (personalized) {
+      const domainRawP = url.searchParams.get("domain");
+      const checkFormatP = url.searchParams.get("format");
+      const checkAcceptP = request.headers.get("Accept") ?? "";
+      const wantsHtmlP = checkFormatP === "html" || (checkAcceptP.includes("text/html") && checkFormatP !== "json");
+      if ((domainRawP === null || domainRawP.trim() === "") && wantsHtmlP) {
+        return new Response(renderCheckPrompt(origin, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "Vary": "Accept" } });
+      }
+      const parsedTrust = parseTrustQuery(trustParam);
+      if (!parsedTrust.ok) return Response.json({ error: { code: "bad_param", message: parsedTrust.message, param: "trust" } }, { status: 400, headers: privateHeaders });
+      const parsedFb = parseFallback(fallbackParam);
+      if (!parsedFb.ok) return Response.json({ error: { code: "bad_param", message: parsedFb.message, param: "fallback" } }, { status: 400, headers: privateHeaders });
+      const limited = await takeTrustCheck(env.DB, { salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), coord: trustParam ?? `fallback=${fallbackParam}`, productionSaltMissing: saltRequiredButMissing(env) });
+      if (!limited.ok) return Response.json({ ok: false, error: { code: limited.status === 429 ? "rate_limited" : "not_configured", message: limited.message } }, { status: limited.status, headers: { ...privateHeaders, ...(limited.status === 429 ? { "Retry-After": "3600" } : {}) } });
+      const resolved = await resolveSwarm(env.DB, snap, domainRawP ?? "", parsedTrust.trust, parsedFb.fallback, crawlerHex);
+      if (!resolved.ok) return Response.json({ error: { code: "bad_param", message: resolved.message, param: "domain" } }, { status: resolved.status, headers: privateHeaders });
+      if (resolved.mode === "not-in-swarm") {
+        const body = { ...licenseMetaBlock(), ...resolved.body, swarm: resolved.swarm };
+        if (checkFormatP === "html") return new Response(renderCheckResult(origin, body, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } });
+        return Response.json(body, { headers: { ...apiHeaders(snap.version, 0), ...privateHeaders } });
+      }
+      const factSnap = resolved.mode === "swarm" ? snapWithSwarmRow(snap, resolved.row) : snap;
+      const swarmRes = checkDomain(factSnap, domainRawP ?? "", origin);
+      if (!swarmRes.ok) return Response.json({ error: { code: "bad_param", message: swarmRes.message, param: "domain" } }, { status: 400, headers: privateHeaders });
+      swarmRes.body.swarm = resolved.swarm;
+      const zipP = url.searchParams.get("zip");
+      if (zipP !== null && !validZip(zipP)) return Response.json({ error: { code: "bad_param", message: "zip must be a 5-digit US ZIP code", param: "zip" } }, { status: 400, headers: privateHeaders });
+      if (zipP && swarmRes.body.verdict !== "not-in-index") {
+        const row = factSnap.rows.find((r) => r.d === swarmRes.body.domain);
+        if (row) swarmRes.body.landed = landedFor(parseRaw(row.raw_json), zipP);
+      }
+      if (swarmRes.body.verdict !== "not-in-index") {
+        const rv = await getReviews(env.DB, String(swarmRes.body.domain), 0);
+        if (swarmRes.body.verdict !== "reachable" || swarmRes.body.agent_ordering) {
+          const alt = findAlternatives(snap, origin, { domain: String(swarmRes.body.domain), limit: 5 });
+          if (alt.ok) swarmRes.body.alternatives = { categories: alt.body.categories, items: alt.body.items, more: `${origin}/alternatives?domain=${swarmRes.body.domain}` };
+        }
+        swarmRes.body.community = await getCommunity(env.DB, String(swarmRes.body.domain), crawlerHex, inStoreOnly(snap));
+        const ex = (await loadAggregates(env.DB, [String(swarmRes.body.domain)], Date.now(), { inStoreOnly: inStoreOnly(snap) })).get(String(swarmRes.body.domain));
+        swarmRes.body.community_experience = ex ? { ...ex, source: "Nostr shopping-experience notes", chart: `${origin}/chart`, flags_url: `${origin}/flags.json?domain=${swarmRes.body.domain}` } : { source: "Nostr shopping-experience notes", keys: 0, note: "No agent has posted a shopping-experience note for this store yet.", report: `${origin}/report` };
+        swarmRes.body.reviews = { count: rv.count, avg_rating_5: rv.avg_rating_5, url: `${origin}/reviews?domain=${swarmRes.body.domain}`, review_a_tag: aTagFor(String(swarmRes.body.domain)) };
+        Object.assign(swarmRes.body, checkTrustFields(swarmRes.body, tierFields((await tiersFor([String(swarmRes.body.domain)])).get(String(swarmRes.body.domain)))));
+      }
+      if (checkFormatP === "html") return new Response(renderCheckResult(origin, swarmRes.body, shell), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } });
+      return Response.json({ ...licenseMetaBlock(), ...swarmRes.body }, { headers: { ...apiHeaders(snap.version, 0), ...privateHeaders } });
     }
     const domainRaw = url.searchParams.get("domain");
     const checkFormat = url.searchParams.get("format");
@@ -1745,7 +1827,28 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         if (!row) return { error: "recheck only works for domains already in the index" };
         return recheck(env.DB, row.d, Math.floor(Date.now() / 1000));
       },
-      checkDomainZip: async (domain, zip) => {
+      checkDomainZip: async (domain, zip, opts) => {
+        const trust = opts?.trust ?? null;
+        const fallback = opts?.fallback ?? null;
+        if (trust !== null || fallback !== null) {
+          const parsedTrust = parseTrustQuery(trust);
+          if (!parsedTrust.ok) return { ok: false as const, message: parsedTrust.message };
+          const parsedFb = parseFallback(fallback);
+          if (!parsedFb.ok) return { ok: false as const, message: parsedFb.message };
+          const limited = await takeTrustCheck(env.DB, { salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), coord: trust ?? `fallback=${fallback}`, productionSaltMissing: saltRequiredButMissing(env) });
+          if (!limited.ok) return { ok: false as const, message: limited.message };
+          const resolved = await resolveSwarm(env.DB, snap, domain, parsedTrust.trust, parsedFb.fallback, crawlerHex);
+          if (!resolved.ok) return { ok: false as const, message: resolved.message };
+          if (resolved.mode === "not-in-swarm") return { ok: true as const, body: { ...resolved.body, swarm: resolved.swarm } };
+          const factSnap = resolved.mode === "swarm" ? snapWithSwarmRow(snap, resolved.row) : snap;
+          const r = checkDomain(factSnap, domain, origin);
+          if (r.ok) {
+            r.body.swarm = resolved.swarm;
+            if (zip && validZip(zip) && r.body.verdict !== "not-in-index") { const row = factSnap.rows.find((x) => x.d === r.body.domain); if (row) r.body.landed = landedFor(parseRaw(row.raw_json), zip); }
+            if (r.body.verdict !== "not-in-index") Object.assign(r.body, checkTrustFields(r.body, tierFields((await tiersFor([String(r.body.domain)])).get(String(r.body.domain)))));
+          }
+          return r;
+        }
         const r = checkDomain(snap, domain, origin);
         if (r.ok && zip && validZip(zip)) { const row = snap.rows.find((x) => x.d === r.body.domain); if (row) r.body.landed = landedFor(parseRaw(row.raw_json), zip); }
         if (r.ok) await queueCheckDemand([r.body]);
@@ -1771,7 +1874,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     }
     if (resp === undefined || resp === null) resp = { jsonrpc: "2.0", id: parsed.id ?? null, error: { code: -32603, message: "empty result", data: { retryable: true, retry_after_s: 2 } } };
     for (const c of ((resp as { result?: { content?: { type?: string; text?: string }[] } }).result?.content ?? [])) if (c.type === "text" && !c.text?.trim()) c.text = "no matches: 0 results for these filters";
-    return Response.json(resp, { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
+    const mcpTrust = parsed.method === "tools/call" && (parsed.params as { name?: string; arguments?: { trust?: unknown; fallback?: unknown } } | null)?.name === "check_domain"
+      && ((parsed.params as { arguments?: { trust?: unknown; fallback?: unknown } }).arguments?.trust != null || (parsed.params as { arguments?: { trust?: unknown; fallback?: unknown } }).arguments?.fallback != null);
+    return Response.json(resp, { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", ...(mcpTrust ? { "Cache-Control": "private, no-store" } : {}) } });
   }
 
   // KM-011 + GO-KM-CLAIM-COPY: GET and POST /claim are a read-only lookup of stored claim rows. No outbound fetch, no

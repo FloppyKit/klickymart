@@ -45,6 +45,29 @@ export declare function whyOf(raw: Record<string, unknown>): (Why & {
 }) | null;
 export declare function agentPolicyOf(raw: Record<string, unknown>): AgentPolicy | null;
 export declare function shipOf(raw: Record<string, unknown>): Ship;
+export declare const CHECKOUT_STAGE_REACHED: readonly ["none", "browse", "product", "cart", "checkout", "payment"];
+export type CheckoutStageReached = (typeof CHECKOUT_STAGE_REACHED)[number];
+/** form-gate is the probe vocabulary's "not a block" (a field the probe does not fill). none means the probe recorded no blocker. */
+export declare const NOT_A_CHECKOUT_BLOCKER: Set<string>;
+export declare function firstBlockerKind(raw: Record<string, unknown>): string | null;
+export declare function checkoutStageReached(raw: Record<string, unknown>): CheckoutStageReached | null;
+export interface AgentReadiness {
+    ready: boolean;
+    guest_confirmed: true | false | null;
+    checkout_stage_reached: CheckoutStageReached | null;
+    first_blocker: string | null;
+    shipping_shown_before_pay: true | false | null;
+    no_browser_pay: boolean;
+}
+/** Factual summary for /check and compact /q. ready matches GET /q?ready=1. No numeric score. null stays null. */
+export declare function agentReadiness(row: {
+    status: string;
+    guest: number | null;
+    co: number | null;
+}, raw: Record<string, unknown>, signals?: {
+    no_browser_pay?: boolean;
+    verified_paid_rail?: boolean;
+}): AgentReadiness;
 /** One source of truth for the headline store facts; every endpoint (check, alternatives, offers, MCP) uses this. */
 export declare function storeFacts(row: IndexRow): {
     checkout: number | null;

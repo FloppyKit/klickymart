@@ -86,6 +86,7 @@ export declare function findAlternatives(snap: Snapshot, origin: string, p: AltP
         }[];
         include_blocked: boolean;
         blocked_excluded: string[];
+        blocked_excluded_n: number;
         indirect_hint?: string | undefined;
         btc_semantics?: string | undefined;
         indirect_excluded?: string[] | undefined;
