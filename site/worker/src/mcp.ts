@@ -212,29 +212,30 @@ export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<strin
       },
     },
   };
+  const paths = spec.paths as Record<string, unknown>;
+  // Fail closed: omit the route unless the caller explicitly says the flag is on.
+  if (flags?.arbitration !== true) delete paths["/arbitration/verify"];
   if (flags) {
-    const p = spec.paths as Record<string, unknown>;
     if (!flags.takedown) {
-      delete p["/takedown"];
-      delete p["/takedown.json"];
+      delete paths["/takedown"];
+      delete paths["/takedown.json"];
     }
     if (!flags.keyRecords) {
-      delete p["/open-store/keys"];
+      delete paths["/open-store/keys"];
     }
     if (!flags.signedResults) {
-      delete p["/open-store/head"];
-      delete p["/open-store/binding"];
+      delete paths["/open-store/head"];
+      delete paths["/open-store/binding"];
     }
     if (!(flags.signedResults && flags.snapshotDigest)) {
-      delete p["/open-store/proof"];
+      delete paths["/open-store/proof"];
     }
     if (!flags.checkoutQuotes) {
-      delete p["/landed/notes"];
+      delete paths["/landed/notes"];
     }
     if (!flags.pendingQueue) {
-      delete p["/pending.json"];
+      delete paths["/pending.json"];
     }
-    if (!flags.arbitration) delete p["/arbitration/verify"];
   }
   return spec;
 }

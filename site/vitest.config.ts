@@ -20,6 +20,12 @@ function loadFixtures(): string {
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(path.join(dir, "worker/migrations"));
   return {
+    resolve: {
+      alias: [
+        { find: "@noble/secp256k1", replacement: path.resolve(dir, "node_modules/@noble/secp256k1") },
+        { find: "@noble/hashes/", replacement: path.resolve(dir, "node_modules/@noble/hashes") + "/" },
+      ],
+    },
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },

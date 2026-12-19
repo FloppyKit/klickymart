@@ -1,8 +1,29 @@
 /** GO-KM-ARB-2: stateless ruling-only arbitration verify + unsigned templates.
  * Zero D1 reads of catalog tables. The only store touch is the existing rate_limits table.
  * Never caches. Never signs. Never treats status alone as bound. */
-import { verifyArbitrationThread, ARBITRATION_MAX_EVENTS, ARBITRATION_RAIL, type ArbitrationBinding, type ArbitrationDispute } from "../../../packages/protocol/src/arbitration";
-import { NOSTR_KIND_ARBITER_PROFILE, NOSTR_KIND_ARBITER_RULING, NOSTR_KIND_DISPUTE } from "../../../packages/protocol/src/kinds";
+import {
+  authenticateEvent,
+  classifyArbiterTags,
+  parseArbiterProfileEvent,
+  parseArbiterRulingEvent,
+  parseDisputeEvent,
+  verifyArbitrationThread,
+  ARBITRATION_MAX_EVENTS,
+  ARBITRATION_RAIL,
+  ARBITRATION_THREAD_MAX_BYTES,
+  type ArbitrationBinding,
+  type ArbitrationDispute,
+} from "../../../packages/protocol/src/arbitration";
+import {
+  NOSTR_KIND_ARBITER_PROFILE,
+  NOSTR_KIND_ARBITER_RULING,
+  NOSTR_KIND_DISPUTE,
+  NOSTR_KIND_FULFILLMENT,
+  NOSTR_KIND_NEED,
+} from "../../../packages/protocol/src/kinds";
+import { nostrEventId, verifyNostrEvent as verifyProtocolEvent, type NostrEvent } from "../../../packages/protocol/src/verify";
+import * as secp from "@noble/secp256k1";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { FACILITATOR_PUBKEY } from "./facilitate";
 import { DEFAULT_CRAWLER_PUBKEY_HEX } from "./crawler-pubkey";
 import { SITE_ZAP_PUBKEY_HEX_DEFAULT } from "./checkout-quotes";
@@ -10,8 +31,7 @@ import { CUSTODIAL_ZAPPER_KEYS } from "./tips";
 import { npubToHex } from "./trust-tier";
 import { ipHash } from "./submissions";
 import { takeAll } from "./ratelimit";
-import { verifyNostrEvent } from "./nostr-verify";
-import type { NostrEventLine } from "./nostr-record-source";
+import "./nostr-verify";
 
 export const ARBITRATION_BODY_MAX = 32 * 1024;
 export const ARBITRATION_RATE_PER_IP_HOUR = 30;
@@ -24,8 +44,12 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SPLIT_PCT_RE = /^[1-9][0-9]?$/;
 const REASONS = new Set(["non_delivery", "not_as_described", "non_payment", "other"]);
 const VERDICTS = new Set(["requester", "fulfiller", "split", "dismissed"]);
-const SECRET_KEY_RE = /"(?:nsec|privkey|seckey)"/i;
-const SECRET_TEXT_RE = /nsec1|ncryptsec/i;
+const BROAD_SECRET_RE = /nsec1|ncryptsec/i;
+const SECRET_KEY_FIELDS = new Set(["nsec", "privkey", "seckey", "sk", "secret_key", "private_key"]);
+const EVENT_SECRET_KEY_FIELDS = new Set(["nsec", "privkey", "seckey"]);
+const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+const STRICT_SECRET_TOKEN = /nsec1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{6,}|ncryptsec1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{6,}|NSEC1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{6,}|NCRYPTSEC1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{6,}/g;
 
 export function arbitrationEnabled(env: { KM_ARBITRATION_ENABLED?: string }): boolean {
   return env.KM_ARBITRATION_ENABLED === "1";
@@ -45,9 +69,20 @@ export interface OperatorEnv {
   SITE_ZAP_PUBKEY_HEX?: string;
   CUSTODIAL_ZAPPER_KEYS?: string;
   KM_TRUST_SEED_NPUB?: string;
+  KM_RESULT_SK_HEX?: string;
 }
 
-/** Deduped lowercase 64-hex operator keys. Always pass the result into verifyArbitrationThread (N5). */
+function resultSigningPubkey(skHex: string | undefined): string | null {
+  if (!skHex || !/^[0-9a-fA-F]{64}$/.test(skHex.trim())) return null;
+  try {
+    return bytesToHex(secp.schnorr.getPublicKey(hexToBytes(skHex.trim().toLowerCase())));
+  } catch {
+    return null;
+  }
+}
+
+/** Deduped lowercase 64-hex operator keys. Always pass the result into verifyArbitrationThread (N5).
+ *  Includes the result-signing pubkey when KM_RESULT_SK_HEX is set, plus env custodial zapper keys. */
 export function excludedOperatorPubkeys(env: OperatorEnv, extra: readonly (string | null | undefined)[] = []): string[] {
   const raw: unknown[] = [
     FACILITATOR_PUBKEY,
@@ -57,6 +92,7 @@ export function excludedOperatorPubkeys(env: OperatorEnv, extra: readonly (strin
     env.SITE_ZAP_PUBKEY_HEX,
     ...CUSTODIAL_ZAPPER_KEYS,
     ...(env.CUSTODIAL_ZAPPER_KEYS ?? "").split(","),
+    resultSigningPubkey(env.KM_RESULT_SK_HEX),
     npubToHex(env.KM_TRUST_SEED_NPUB),
     ...extra,
   ];
@@ -72,15 +108,102 @@ export function excludedOperatorPubkeys(env: OperatorEnv, extra: readonly (strin
   return out;
 }
 
-export function payloadHasSecret(value: unknown): boolean {
-  if (typeof value === "string") return SECRET_TEXT_RE.test(value) || SECRET_KEY_RE.test(value);
-  if (!value || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some(payloadHasSecret);
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (k === "nsec" || k === "privkey" || k === "seckey" || k === "sk" || k === "secret_key" || k === "private_key") return true;
-    if (payloadHasSecret(v)) return true;
+function bech32Polymod(values: readonly number[]): number {
+  let chk = 1;
+  for (const v of values) {
+    const b = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) if ((b >>> i) & 1) chk ^= BECH32_GEN[i]!;
+  }
+  return chk >>> 0;
+}
+
+function bech32HrpExpand(hrp: string): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) >> 5);
+  out.push(0);
+  for (let i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) & 31);
+  return out;
+}
+
+function convertBits(data: readonly number[], from: number, to: number, pad: boolean): Uint8Array | null {
+  let acc = 0;
+  let bits = 0;
+  const maxv = (1 << to) - 1;
+  const out: number[] = [];
+  for (const value of data) {
+    if (value < 0 || value >> from !== 0) return null;
+    acc = (acc << from) | value;
+    bits += from;
+    while (bits >= to) {
+      bits -= to;
+      out.push((acc >> bits) & maxv);
+    }
+  }
+  if (pad) {
+    if (bits) out.push((acc << (to - bits)) & maxv);
+  } else if (bits >= from || ((acc << (to - bits)) & maxv) !== 0) {
+    return null;
+  }
+  return Uint8Array.from(out);
+}
+
+/** Strict bech32 (not bech32m). Mixed case is rejected. Length limit is not the BIP-173 90-char cap (ncryptsec exceeds it). */
+function decodeBech32(addr: string): { hrp: string; bytes: Uint8Array } | null {
+  if (addr.length < 8 || addr.length > 1024) return null;
+  const lower = addr.toLowerCase();
+  if (addr !== lower && addr !== addr.toUpperCase()) return null;
+  const sep = lower.lastIndexOf("1");
+  if (sep < 1 || sep + 7 > lower.length) return null;
+  const hrp = lower.slice(0, sep);
+  if (!/^[a-z]+$/.test(hrp)) return null;
+  const data: number[] = [];
+  for (let i = sep + 1; i < lower.length; i++) {
+    const d = BECH32_CHARSET.indexOf(lower.charAt(i));
+    if (d < 0) return null;
+    data.push(d);
+  }
+  if (bech32Polymod([...bech32HrpExpand(hrp), ...data]) !== 1) return null;
+  const bytes = convertBits(data.slice(0, -6), 5, 8, false);
+  if (!bytes) return null;
+  return { hrp, bytes };
+}
+
+function stringHasStrictSecret(s: string): boolean {
+  STRICT_SECRET_TOKEN.lastIndex = 0;
+  for (const match of s.matchAll(STRICT_SECRET_TOKEN)) {
+    const decoded = decodeBech32(match[0]);
+    if (!decoded) continue;
+    if (decoded.hrp === "nsec" && decoded.bytes.length === 32) return true;
+    if (decoded.hrp === "ncryptsec" && decoded.bytes.length > 0) return true;
   }
   return false;
+}
+
+function walk(value: unknown, depth: number, onKey: (k: string) => boolean, onString: (s: string) => boolean): boolean {
+  if (depth > 12) return false;
+  if (typeof value === "string") return onString(value);
+  if (!value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((v) => walk(v, depth + 1, onKey, onString));
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (onKey(k) || walk(k, depth + 1, onKey, onString) || walk(v, depth + 1, onKey, onString)) return true;
+  }
+  return false;
+}
+
+/** Broad /nsec1|ncryptsec/i plus secret-key field names. Used only outside the events array. */
+export function nonEventsHaveSecret(value: unknown): boolean {
+  return walk(value, 0, (k) => SECRET_KEY_FIELDS.has(k), (s) => BROAD_SECRET_RE.test(s));
+}
+
+/** Inside events: secret object keys, or a checksum-valid nsec1 (32-byte payload) / ncryptsec1. Loose "nsec1" text does not match. */
+export function eventHasDroppableSecret(value: unknown): boolean {
+  return walk(value, 0, (k) => EVENT_SECRET_KEY_FIELDS.has(k), stringHasStrictSecret);
+}
+
+/** @deprecated use nonEventsHaveSecret / eventHasDroppableSecret. Kept so callers do not treat loose event text as a whole-request secret. */
+export function payloadHasSecret(value: unknown): boolean {
+  return nonEventsHaveSecret(value);
 }
 
 function byteLength(s: string): number {
@@ -123,29 +246,72 @@ export async function takeArbitrationVerify(ctx: VerifyCtx): Promise<Arbitration
 function eventIdOf(ev: unknown): string | null {
   if (!ev || typeof ev !== "object") return null;
   const id = (ev as { id?: unknown }).id;
-  return typeof id === "string" && HEX64.test(id) ? id : null;
+  if (typeof id !== "string") return null;
+  const norm = id.trim().toLowerCase();
+  return HEX64.test(norm) ? norm : null;
 }
 
-/** NIP-01 id + BIP-340 via the worker verifier. Invalid events are listed, never passed to the thread verifier. */
-export function splitSignedEvents(events: readonly unknown[]): { valid: unknown[]; invalid_signature_ids: string[] } {
+function canonHexToken(s: string): string {
+  const t = s.trim();
+  return /^[0-9a-f]{64}$/i.test(t) || /^[0-9a-f]{128}$/i.test(t) ? t.toLowerCase() : s;
+}
+
+/** Lowercase id, pubkey, sig, and 64/128-hex tag values before the protocol's strict HEX checks. */
+export function canonicalizeEvent(ev: unknown): unknown {
+  if (!ev || typeof ev !== "object" || Array.isArray(ev)) return ev;
+  const src = ev as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...src };
+  for (const key of ["id", "pubkey", "sig"]) {
+    if (typeof out[key] === "string") out[key] = canonHexToken(out[key] as string);
+  }
+  if (Array.isArray(src.tags)) {
+    out.tags = src.tags.map((tag) => Array.isArray(tag) ? tag.map((part) => typeof part === "string" ? canonHexToken(part) : part) : tag);
+  }
+  return out;
+}
+
+/** Sync, memoized by event id, strict boolean. A Promise or other truthy value cannot pass. */
+export function memoizeById(verify: (ev: NostrEvent) => boolean): (ev: NostrEvent) => boolean {
+  const cache = new Map<string, boolean>();
+  return (ev) => {
+    const hit = cache.get(ev.id);
+    if (hit !== undefined) return hit;
+    const ok = verify(ev) === true;
+    cache.set(ev.id, ok);
+    return ok;
+  };
+}
+
+export function createMemoizedVerifySignature(): (ev: NostrEvent) => boolean {
+  return memoizeById((ev) => verifyProtocolEvent(ev).ok === true);
+}
+
+export interface SplitEvents {
+  valid: unknown[];
+  invalid_signature_ids: string[];
+  dropped_events: { id: string | null; reason: "contains_secret" }[];
+}
+
+/** Drop strict secrets per event. Canonicalize hex. Protocol authentication failures join invalid_signature_ids. */
+export function splitSignedEvents(events: readonly unknown[], verifySignature: (ev: NostrEvent) => boolean): SplitEvents {
   const valid: unknown[] = [];
   const invalid: string[] = [];
-  for (const ev of events) {
-    const id = eventIdOf(ev);
-    const line = ev as NostrEventLine;
-    const kind = line && typeof line === "object" ? line.kind : undefined;
-    if (typeof kind !== "number" || !line || typeof line !== "object" || !line.id || !HEX64.test(line.id) || !line.pubkey || !HEX64.test(line.pubkey) || !line.sig || !/^[0-9a-f]{128}$/.test(line.sig)) {
-      if (id) invalid.push(id);
+  const dropped: SplitEvents["dropped_events"] = [];
+  for (const raw of events) {
+    if (eventHasDroppableSecret(raw)) {
+      dropped.push({ id: eventIdOf(raw), reason: "contains_secret" });
       continue;
     }
-    const v = verifyNostrEvent(line, kind);
-    if (!v.ok) {
+    const ev = canonicalizeEvent(raw);
+    const id = eventIdOf(ev);
+    const authed = authenticateEvent(ev, verifySignature);
+    if (!authed) {
       if (id) invalid.push(id);
       continue;
     }
     valid.push(ev);
   }
-  return { valid, invalid_signature_ids: invalid };
+  return { valid, invalid_signature_ids: invalid, dropped_events: dropped };
 }
 
 function sanitizeDispute(d: ArbitrationDispute): Record<string, unknown> {
@@ -170,28 +336,55 @@ function sanitizeBinding(b: ArbitrationBinding): Record<string, unknown> {
   return copy;
 }
 
+function canonTarget(v: unknown): { ok: true; value?: string } | { ok: false } {
+  if (v === undefined) return { ok: true };
+  if (typeof v !== "string") return { ok: false };
+  const s = v.trim().toLowerCase();
+  return HEX64.test(s) ? { ok: true, value: s } : { ok: false };
+}
+
 /** Same pipeline as POST /arbitration/verify. Callers must already know the feature is on. */
 export async function verifyArbitrationRequest(input: unknown, ctx: VerifyCtx, rawBytes?: number): Promise<ArbitrationHttpResult> {
   if (rawBytes !== undefined && rawBytes > ARBITRATION_BODY_MAX) return fail(413, "too_large");
-  if (payloadHasSecret(input)) return fail(400, "secret_sent", { message: "never send a secret key" });
   if (!input || typeof input !== "object" || Array.isArray(input)) return fail(400, "bad_body", { message: "body must be a JSON object" });
   const rec = input as Record<string, unknown>;
+  const rest: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rec)) if (k !== "events") rest[k] = v;
+  if (nonEventsHaveSecret(rest)) return fail(400, "secret_sent", { message: "never send a secret key" });
   const events = rec.events;
   if (!Array.isArray(events)) return fail(400, "bad_body", { message: "events must be an array" });
   if (events.length < 1) return fail(400, "too_few_events", { message: "events must contain 1 to 16 signed events" });
   if (events.length > ARBITRATION_MAX_EVENTS) return fail(400, "too_many_events", { message: "events must contain 1 to 16 signed events" });
-  const targetNeed = rec.target_need_id;
-  const targetFul = rec.target_fulfillment_id;
-  if (targetNeed !== undefined && (typeof targetNeed !== "string" || !HEX64.test(targetNeed))) return fail(400, "malformed_target");
-  if (targetFul !== undefined && (typeof targetFul !== "string" || !HEX64.test(targetFul))) return fail(400, "malformed_target");
+  const targetNeed = canonTarget(rec.target_need_id);
+  const targetFul = canonTarget(rec.target_fulfillment_id);
+  if (!targetNeed.ok || !targetFul.ok) return fail(400, "malformed_target");
   const limited = await takeArbitrationVerify(ctx);
   if (limited) return limited;
-  const { valid, invalid_signature_ids } = splitSignedEvents(events);
+  const verifySignature = createMemoizedVerifySignature();
+  const { valid, invalid_signature_ids, dropped_events } = splitSignedEvents(events, verifySignature);
+  const nowS = Math.floor((ctx.now ?? Date.now()) / 1000);
+  if (valid.length === 0) {
+    return {
+      status: 200,
+      body: {
+        ok: false,
+        error: "no_valid_events",
+        bound: false,
+        status: "none",
+        bindings: [],
+        invalid_signature_ids,
+        dropped_events,
+        disclaimer: ARBITRATION_DISCLAIMER,
+      },
+    };
+  }
   const result = verifyArbitrationThread({
     events: valid,
-    targetNeedId: typeof targetNeed === "string" ? targetNeed : undefined,
-    targetFulfillmentId: typeof targetFul === "string" ? targetFul : undefined,
+    targetNeedId: targetNeed.value,
+    targetFulfillmentId: targetFul.value,
     excludedOperatorPubkeys: ctx.excludedOperatorPubkeys,
+    nowS,
+    verifySignature,
   });
   const top = sanitizeBinding(result);
   return {
@@ -201,6 +394,7 @@ export async function verifyArbitrationRequest(input: unknown, ctx: VerifyCtx, r
       ...top,
       bindings: result.bindings.map(sanitizeBinding),
       invalid_signature_ids,
+      dropped_events,
       disclaimer: ARBITRATION_DISCLAIMER,
     },
   };
@@ -209,7 +403,6 @@ export async function verifyArbitrationRequest(input: unknown, ctx: VerifyCtx, r
 export async function verifyArbitrationHttp(raw: string, ctx: VerifyCtx): Promise<ArbitrationHttpResult> {
   const n = byteLength(raw);
   if (n > ARBITRATION_BODY_MAX) return fail(413, "too_large");
-  if (SECRET_TEXT_RE.test(raw) || SECRET_KEY_RE.test(raw)) return fail(400, "secret_sent", { message: "never send a secret key" });
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return fail(400, "bad_body", { message: "body must be JSON" }); }
   return verifyArbitrationRequest(parsed, ctx, n);
@@ -231,10 +424,53 @@ function isOperator(pk: string, excluded: readonly string[]): boolean {
   return excluded.includes(pk);
 }
 
-/** Unsigned templates only. The worker never signs. Fulfiller tags refuse an arbiter echo unless trusted or explicitly overridden. */
+const PROBE_PUBKEY = "11".repeat(32);
+
+function builderArgsHaveSecret(args: Record<string, unknown>): boolean {
+  const rest: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) if (k !== "thread_events") rest[k] = v;
+  if (nonEventsHaveSecret(rest)) return true;
+  return args.thread_events !== undefined && eventHasDroppableSecret(args.thread_events);
+}
+
+function rejectExpiration(args: Record<string, unknown>): { status: number; body: Record<string, unknown> } | null {
+  if (args.expiration !== undefined || args.nip40 !== undefined) {
+    return badBuild("forbidden_tag", "NIP-40 expiration is not allowed on arbitration events");
+  }
+  return null;
+}
+
+function probeEvent(kind: number, content: string, tags: string[][], pubkey = PROBE_PUBKEY): NostrEvent {
+  const created_at = 1_700_000_000;
+  const base = { pubkey, created_at, kind, tags, content };
+  return { ...base, id: nostrEventId(base), sig: "0".repeat(128) };
+}
+
+function templateVerifier(probeId: string): (ev: NostrEvent) => boolean {
+  return (ev) => (ev.id === probeId ? true : verifyProtocolEvent(ev).ok === true);
+}
+
+/** Unsigned template. bound is always false: stage/status is not a verification result. */
+function unsignedOk(body: Record<string, unknown>): { status: number; body: Record<string, unknown> } {
+  return {
+    status: 200,
+    body: {
+      ...body,
+      unsigned: true,
+      signed_by_worker: false,
+      bound: false,
+      disclaimer: ARBITRATION_DISCLAIMER,
+    },
+  };
+}
+
+/** Unsigned templates only. The worker never signs. Fulfiller tags refuse an arbiter echo unless trusted or explicitly overridden.
+ *  Outputs are accepted only after packages/protocol parsers (not JSON schema) accept them. status is never treated as bound. */
 export function buildArbitrationEvent(args: Record<string, unknown>, excluded: readonly string[]): { status: number; body: Record<string, unknown> } {
-  if (payloadHasSecret(args)) return badBuild("secret_sent", "Never send a secret key, nsec, or ncryptsec.");
+  if (builderArgsHaveSecret(args)) return badBuild("secret_sent", "Never send a secret key, nsec, or ncryptsec.");
   if (args.sign === true) return badBuild("worker_never_signs", "KlickyMart never signs arbitration events.");
+  const expired = rejectExpiration(args);
+  if (expired) return expired;
   for (const key of Object.keys(args)) {
     if (!RAW_EVIDENCE_KEYS.has(key)) continue;
     const v = args[key];
@@ -265,20 +501,16 @@ export function buildArbitrationEvent(args: Record<string, unknown>, excluded: r
       if (!trusted) warning = UNTRUSTED_ARBITER_WARNING;
     }
     const tag = ["arbiter", arbiter, ARBITRATION_RAIL, slug, pinned];
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        type: "arbiter_tag",
-        role,
-        arbiter_tag: tag,
-        unsigned: true,
-        signed_by_worker: false,
-        ...(warning ? { warning } : {}),
-        note: "Unsigned tag. Attach it yourself to a kind 420 (requester) or 421 (fulfiller) that you sign locally. KlickyMart never signs this and never publishes it.",
-        disclaimer: ARBITRATION_DISCLAIMER,
-      },
-    };
+    const classified = classifyArbiterTags([tag]);
+    if (classified.status !== "ok") return badBuild("malformed_arbiter_tag", "protocol classifyArbiterTags rejected the tag");
+    return unsignedOk({
+      ok: true,
+      type: "arbiter_tag",
+      role,
+      arbiter_tag: tag,
+      ...(warning ? { warning } : {}),
+      note: "Unsigned tag. Attach it yourself to a kind 420 (requester) or 421 (fulfiller) that you sign locally. KlickyMart never signs this and never publishes it. This is not a verification result: bound is false until you verify a signed thread.",
+    });
   }
   if (type === "arbiter_profile") {
     const slug = typeof args.slug === "string" ? args.slug : "";
@@ -287,28 +519,24 @@ export function buildArbitrationEvent(args: Record<string, unknown>, excluded: r
     const fee = typeof args.fee_policy === "string" ? args.fee_policy : "";
     const sla = args.sla_hours;
     if (!SLUG_RE.test(slug)) return badBuild("bad_param", "profile d tag must be one slug");
-    if (!name || name.length > 80 || /[<>]/.test(name) || /https?:\/\//i.test(name)) return badBuild("bad_param", "name must be 1..80 chars without <> or URLs");
-    if (!summary || summary.length > 280 || /[<>]/.test(summary) || /https?:\/\//i.test(summary)) return badBuild("bad_param", "summary must be 1..280 chars without <> or URLs");
-    if (!fee || fee.length > 160) return badBuild("bad_param", "fee_policy must be 1..160 chars");
-    if (typeof sla !== "number" || !Number.isInteger(sla) || sla < 1 || sla > 168) return badBuild("bad_param", "sla_hours must be an integer 1..168");
+    if (typeof name !== "string" || typeof summary !== "string" || typeof fee !== "string") return badBuild("bad_param", "profile fields must be strings");
+    if (typeof sla !== "number" || !Number.isInteger(sla)) return badBuild("bad_param", "sla_hours must be an integer 1..168");
     const pubkey = hexField(args.pubkey);
     if (pubkey && isOperator(pubkey, excluded)) return badBuild("operator_key", "KlickyMart operator keys cannot publish arbiter profiles");
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        type: "arbiter_profile",
-        unsigned_event: {
-          kind: NOSTR_KIND_ARBITER_PROFILE,
-          content: JSON.stringify({ name, summary, rails: [ARBITRATION_RAIL], fee_policy: fee, sla_hours: sla }),
-          tags: [["d", slug], ["L", "klickymart"], ["l", "arbiter-profile", "klickymart"]],
-        },
-        unsigned: true,
-        signed_by_worker: false,
-        note: "Unsigned kind 30424. Sign it with the arbiter key itself. KlickyMart never signs or publishes it.",
-        disclaimer: ARBITRATION_DISCLAIMER,
-      },
+    const unsigned_event = {
+      kind: NOSTR_KIND_ARBITER_PROFILE,
+      content: JSON.stringify({ name, summary, rails: [ARBITRATION_RAIL], fee_policy: fee, sla_hours: sla }),
+      tags: [["d", slug], ["L", "klickymart"], ["l", "arbiter-profile", "klickymart"]],
     };
+    const probe = probeEvent(unsigned_event.kind, unsigned_event.content, unsigned_event.tags, pubkey ?? PROBE_PUBKEY);
+    const parsed = parseArbiterProfileEvent(probe, { verifySignature: templateVerifier(probe.id), excludedOperatorPubkeys: excluded });
+    if (!parsed.ok) return badBuild(parsed.code, parsed.message);
+    return unsignedOk({
+      ok: true,
+      type: "arbiter_profile",
+      unsigned_event,
+      note: "Unsigned kind 30424. Sign it with the arbiter key itself. KlickyMart never signs or publishes it. Parser-checked (code points, bidi, URL, <>). bound is false; this is not a verification result.",
+    });
   }
   if (type === "dispute") {
     if (!arbiter) return badBuild("bad_param", "arbiter_pubkey must be 64 lowercase hex");
@@ -320,9 +548,7 @@ export function buildArbitrationEvent(args: Record<string, unknown>, excluded: r
     if (stage !== "escalated" && stage !== "withdrawn") return badBuild("bad_param", "stage must be escalated or withdrawn");
     if (typeof reason !== "string" || !REASONS.has(reason)) return badBuild("bad_param", "reason is not a v1 enum");
     const content = args.content === undefined ? "" : args.content;
-    if (typeof content !== "string" || [...content].length > 140 || /[<>@]/.test(content) || /https?:\/\//i.test(content)) {
-      return badBuild("bad_param", "dispute content must be empty or <= 140 chars without <> @ or URLs");
-    }
+    if (typeof content !== "string") return badBuild("bad_param", "dispute content must be a string");
     let evidence: string | null = null;
     if (args.evidence_hash !== undefined) {
       evidence = hexField(args.evidence_hash);
@@ -347,23 +573,30 @@ export function buildArbitrationEvent(args: Record<string, unknown>, excluded: r
     if (evidence) tags.push(["evidence_hash", evidence]);
     if (args.thread_events !== undefined) {
       if (!Array.isArray(args.thread_events) || args.thread_events.length !== 2) return badBuild("bad_param", "thread_events must be [420, 421]");
-      if (payloadHasSecret(args.thread_events)) return badBuild("secret_sent", "Never send a secret key.");
       const encoded = encodeThread(args.thread_events);
       if (!encoded) return badBuild("bad_param", "thread_events must encode within 16 KiB");
       tags.push(["thread", encoded]);
     }
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        type: "dispute",
-        unsigned_event: { kind: NOSTR_KIND_DISPUTE, content, tags },
-        unsigned: true,
-        signed_by_worker: false,
-        note: "Unsigned kind 1424. Sign it with the filing party's key. KlickyMart never signs or publishes it. status on a later verify is not consent: read bound and error.",
-        disclaimer: ARBITRATION_DISCLAIMER,
-      },
-    };
+    if (tags.some((t) => t[0] === "expiration")) return badBuild("forbidden_tag", "disputes cannot carry a NIP-40 expiration tag");
+    const unsigned_event = { kind: NOSTR_KIND_DISPUTE, content, tags };
+    const probe = probeEvent(unsigned_event.kind, unsigned_event.content, unsigned_event.tags);
+    const parsed = parseDisputeEvent(probe, { verifySignature: templateVerifier(probe.id), excludedOperatorPubkeys: excluded });
+    if (!parsed.ok) return badBuild(parsed.code, parsed.message);
+    if (args.thread_events !== undefined) {
+      const embedded = parsed.value.embedded;
+      if (!embedded || embedded.need.kind !== NOSTR_KIND_NEED || embedded.fulfillment.kind !== NOSTR_KIND_FULFILLMENT) {
+        return badBuild("bad_thread", "thread_events must be signed kind 420 and 421");
+      }
+      if (embedded.need.id !== need || embedded.fulfillment.id !== ful) {
+        return badBuild("bad_thread", "thread_events ids must match need_id and fulfillment_id");
+      }
+    }
+    return unsignedOk({
+      ok: true,
+      type: "dispute",
+      unsigned_event,
+      note: "Unsigned kind 1424. Sign it with the filing party's key. KlickyMart never signs or publishes it. status on a later verify is not consent and is not bound: read bound and error.",
+    });
   }
   if (type === "ruling") {
     const need = hexField(args.need_id);
@@ -375,9 +608,7 @@ export function buildArbitrationEvent(args: Record<string, unknown>, excluded: r
     if (!need || !ful || !dispute || !requester || !fulfiller) return badBuild("bad_param", "ruling ids must be 64 lowercase hex");
     if (typeof verdict !== "string" || !VERDICTS.has(verdict)) return badBuild("bad_param", "verdict must be requester, fulfiller, split, or dismissed");
     const rationale = args.rationale;
-    if (typeof rationale !== "string" || [...rationale].length < 1 || [...rationale].length > 1000 || /[<>]/.test(rationale)) {
-      return badBuild("bad_param", "rationale must be 1..1000 chars without <>");
-    }
+    if (typeof rationale !== "string") return badBuild("bad_param", "rationale must be a string");
     const tags: string[][] = [
       ["e", need, "", "need"],
       ["e", ful, "", "fulfillment"],
@@ -403,19 +634,18 @@ export function buildArbitrationEvent(args: Record<string, unknown>, excluded: r
       if (!hex) return badBuild("raw_evidence", "evidence_hashes must be 64 lowercase hex, never plaintext");
       tags.push(["evidence_hash", hex]);
     }
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        type: "ruling",
-        unsigned_event: { kind: NOSTR_KIND_ARBITER_RULING, content: rationale, tags },
-        unsigned: true,
-        signed_by_worker: false,
-        warning: RULING_SIGNING_WARNING,
-        note: RULING_SIGNING_WARNING,
-        disclaimer: ARBITRATION_DISCLAIMER,
-      },
-    };
+    if (tags.some((t) => t[0] === "expiration")) return badBuild("forbidden_tag", "rulings cannot carry a NIP-40 expiration tag");
+    const unsigned_event = { kind: NOSTR_KIND_ARBITER_RULING, content: rationale, tags };
+    const probe = probeEvent(unsigned_event.kind, unsigned_event.content, unsigned_event.tags);
+    const parsed = parseArbiterRulingEvent(probe, { verifySignature: templateVerifier(probe.id), excludedOperatorPubkeys: excluded });
+    if (!parsed.ok) return badBuild(parsed.code, parsed.message);
+    return unsignedOk({
+      ok: true,
+      type: "ruling",
+      unsigned_event,
+      warning: RULING_SIGNING_WARNING,
+      note: RULING_SIGNING_WARNING + " bound is false on this template; a later status is not consent.",
+    });
   }
   return badBuild("bad_param", "type must be arbiter_tag, arbiter_profile, dispute, or ruling");
 }
@@ -423,7 +653,7 @@ export function buildArbitrationEvent(args: Record<string, unknown>, excluded: r
 function encodeThread(events: unknown[]): string | null {
   const text = JSON.stringify(events);
   const bytes = new TextEncoder().encode(text);
-  if (bytes.byteLength > 16 * 1024) return null;
+  if (bytes.byteLength > ARBITRATION_THREAD_MAX_BYTES) return null;
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");

@@ -6,13 +6,14 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import wranglerToml from "../../wrangler.toml?raw";
 import facilitateSrc from "../src/facilitate.ts?raw";
 import { handleRequest, type Env } from "../src/router";
-import { createMcpHandler } from "../src/mcp";
+import { buildOpenApi, createMcpHandler } from "../src/mcp";
 import { CACHED_MCP_TOOLS, planEdgeCache } from "../src/edge-cache";
 import { facilitate, FACILITATOR_PUBKEY } from "../src/facilitate";
 import { facProof } from "./helpers/fac-proof";
 import { DEFAULT_CRAWLER_PUBKEY_HEX } from "../src/crawler-pubkey";
 import { nostrEventId } from "../src/nostr-verify";
-import { ARBITRATION_DISCLAIMER, excludedOperatorPubkeys, verifyArbitrationHttp } from "../src/arbitration";
+import { ARBITRATION_DISCLAIMER, excludedOperatorPubkeys, memoizeById, verifyArbitrationHttp } from "../src/arbitration";
+import type { NostrEvent } from "../../../packages/protocol/src/verify";
 
 const O = "https://klickymart.com";
 const e = env as unknown as Env;
@@ -146,14 +147,16 @@ describe("GO-KM-ARB-2 stateless verify and MCP", () => {
     expect(manyBody.invalid_signature_ids).toBeUndefined();
     noStore(many);
 
-    const secret = await post(JSON.stringify({ events: [{ content: "prefix nsec1abc" }] }), on);
-    expect(secret.status).toBe(400);
-    expect((await secret.json() as { error: string }).error).toBe("secret_sent");
-    noStore(secret);
+    const loose = await post(JSON.stringify({ events: [{ id: "ab".repeat(32), content: "prefix nsec1abc" }] }), on);
+    expect(loose.status).not.toBe(400);
+    const looseBody = await loose.json() as { error?: string; dropped_events?: { reason: string }[] };
+    expect(looseBody.error).not.toBe("secret_sent");
+    expect(looseBody.dropped_events ?? []).toEqual([]);
 
-    const field = await post(JSON.stringify({ events: [{ privkey: "nope" }] }), on);
-    expect(field.status).toBe(400);
-    expect((await field.json() as { error: string }).error).toBe("secret_sent");
+    const outside = await post(JSON.stringify({ note: "see nsec1abc", events: [{ id: "ab".repeat(32) }] }), on);
+    expect(outside.status).toBe(400);
+    expect((await outside.json() as { error: string }).error).toBe("secret_sent");
+    noStore(outside);
 
     const disabledHuge = await post("x".repeat(32 * 1024 + 1));
     expect(disabledHuge.status).toBe(404);
@@ -271,9 +274,10 @@ describe("GO-KM-ARB-2 stateless verify and MCP", () => {
     const echo = thread({ filer: "fulfiller", directed: false });
     const unbound = await post(JSON.stringify({ events: echo.events }), { KM_ARBITRATION_ENABLED: "1" });
     const u = await unbound.json() as { bound: boolean; status: string; error: string | null };
-    expect(u.status).toBe("escalated");
+    expect(u.status).toBe("none");
     expect(u.bound).toBe(false);
     expect(u.error).toBe("no_requester_consent");
+    expect(u.status === "none" && u.bound === false).toBe(true);
 
     const blocked = await post(JSON.stringify({ events: ruled.events }), { KM_ARBITRATION_ENABLED: "1", CRAWLER_PUBKEY_HEX: ruled.ada.pk });
     const b = await blocked.json() as { bound: boolean; error: string | null };
@@ -305,5 +309,248 @@ describe("GO-KM-ARB-2 stateless verify and MCP", () => {
     expect(mcpBody.bound).toBe(true);
     expect(mcpBody.error).toBeNull();
     expect(mcpBody.status).toBe("ruled");
+  });
+});
+
+const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+function polymod(values: number[]): number {
+  let chk = 1;
+  for (const v of values) {
+    const b = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) if ((b >>> i) & 1) chk ^= GEN[i]!;
+  }
+  return chk >>> 0;
+}
+function hrpExpand(hrp: string): number[] {
+  const out: number[] = [];
+  for (const c of hrp) out.push(c.charCodeAt(0) >> 5);
+  out.push(0);
+  for (const c of hrp) out.push(c.charCodeAt(0) & 31);
+  return out;
+}
+function to5(bytes: Uint8Array): number[] {
+  let acc = 0, bits = 0;
+  const out: number[] = [];
+  for (const value of bytes) {
+    acc = (acc << 8) | value;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out.push((acc >> bits) & 31);
+    }
+  }
+  if (bits) out.push((acc << (5 - bits)) & 31);
+  return out;
+}
+function encodeBech32(hrp: string, bytes: Uint8Array): string {
+  const data = to5(bytes);
+  const mod = polymod([...hrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0]) ^ 1;
+  const checksum = [0, 1, 2, 3, 4, 5].map((i) => (mod >>> (5 * (5 - i))) & 31);
+  return hrp + "1" + [...data, ...checksum].map((d) => CHARSET[d]).join("");
+}
+
+describe("GO-KM-ARB-2 step A2 hardening", () => {
+  const on = { KM_ARBITRATION_ENABLED: "1" };
+  const nsec = encodeBech32("nsec", new Uint8Array(32));
+  const ncrypt = encodeBech32("ncryptsec", Uint8Array.from([2, 16, 1, ...new Uint8Array(16)]));
+
+  it("drops only checksum-valid secrets inside events and 400s broad secrets outside events", async () => {
+    expect(nsec.startsWith("nsec1")).toBe(true);
+    expect(nsec).toHaveLength(63);
+    const ruled = thread({ filer: "requester", directed: true });
+    const poisonId = "aa".repeat(32);
+    const noisy = sign(ruled.bob, 1, [], "prefix nsec1notachecksum NCRYPTSEC ncryptsec", 250);
+    const mixed = await post(JSON.stringify({
+      events: [
+        ...ruled.events,
+        noisy,
+        { id: poisonId, kind: 1, content: `leaked ${nsec} and ${ncrypt.toUpperCase()}`, tags: [], pubkey: "bb".repeat(32), created_at: 1, sig: "cc".repeat(64) },
+        { privkey: "nope", id: "dd".repeat(32) },
+      ],
+    }), on);
+    expect(mixed.status).toBe(200);
+    const body = await mixed.json() as {
+      ok: boolean; bound: boolean; error: string | null;
+      dropped_events: { id: string | null; reason: string }[];
+      invalid_signature_ids: string[];
+    };
+    expect(body.ok).toBe(true);
+    expect(body.bound).toBe(true);
+    expect(body.error).toBeNull();
+    expect(body.dropped_events).toEqual([
+      { id: poisonId, reason: "contains_secret" },
+      { id: "dd".repeat(32), reason: "contains_secret" },
+    ]);
+    expect(body.invalid_signature_ids).not.toContain(poisonId);
+
+    const note = await post(JSON.stringify({ note: "ncryptsec leak", events: ruled.events }), on);
+    expect(note.status).toBe(400);
+    expect((await note.json() as { error: string }).error).toBe("secret_sent");
+  });
+
+  it("canonicalizes hex, reports protocol auth drops, and fails closed when nothing valid remains", async () => {
+    const ruled = thread({ filer: "requester", directed: true });
+    const upper = ruled.events.map((ev) => ({ ...ev, id: ev.id.toUpperCase(), pubkey: ev.pubkey.toUpperCase(), sig: ev.sig.toUpperCase() }));
+    const ok = await post(JSON.stringify({ events: upper, target_need_id: ruled.events[0]!.id.toUpperCase() }), on);
+    expect(ok.status).toBe(200);
+    const okBody = await ok.json() as { ok: boolean; bound: boolean; invalid_signature_ids: string[] };
+    expect(okBody.ok).toBe(true);
+    expect(okBody.bound).toBe(true);
+    expect(okBody.invalid_signature_ids).toEqual([]);
+
+    const deadId = "ee".repeat(32);
+    const none = await post(JSON.stringify({ events: [{ id: deadId, pubkey: "ff".repeat(32), sig: "ab".repeat(64), kind: 1, created_at: 0, tags: [], content: "" }] }), on);
+    expect(none.status).toBe(200);
+    const noneBody = await none.json() as { ok: boolean; error: string; bound: boolean; status: string; invalid_signature_ids: string[] };
+    expect(noneBody.ok).toBe(false);
+    expect(noneBody.error).toBe("no_valid_events");
+    expect(noneBody.bound).toBe(false);
+    expect(noneBody.status).toBe("none");
+    expect(noneBody.invalid_signature_ids).toEqual([deadId]);
+  });
+
+  it("passes nowS and a strict memoized verifySignature hook", async () => {
+    let calls = 0;
+    const hook = memoizeById((ev: NostrEvent) => {
+      calls += 1;
+      return ev.kind === 1;
+    });
+    const ev = { id: "12".repeat(32), pubkey: "34".repeat(32), sig: "56".repeat(64), kind: 1, created_at: 1, tags: [], content: "" } as NostrEvent;
+    expect(hook(ev)).toBe(true);
+    expect(hook(ev)).toBe(true);
+    expect(calls).toBe(1);
+    const lying = memoizeById(() => 1 as unknown as boolean);
+    expect(lying(ev)).toBe(false);
+
+    const ruled = thread({ filer: "requester", directed: true });
+    const skewed = await verifyArbitrationHttp(JSON.stringify({ events: ruled.events }), {
+      db: env.DB,
+      salt: "test-only-submit-salt",
+      ip: "203.0.113.40",
+      productionSaltMissing: false,
+      excludedOperatorPubkeys: excludedOperatorPubkeys(e),
+      now: -400_000,
+    });
+    expect(skewed.status).toBe(200);
+    expect(skewed.body.bound).toBe(false);
+    expect(skewed.body.error).toBe("future_dated");
+
+    const ahead = thread({ filer: "requester", directed: true });
+    const future421 = sign(ahead.bob, 421, [["e", ahead.events[0]!.id, "", "need"], ["p", ahead.alice.pk], ["arbiter", ahead.ada.pk, "ruling-only", "ada", ahead.events[4]!.id]], "shipped", Math.floor(Date.now() / 1000) + 3600);
+    const viaHttp = await post(JSON.stringify({ events: [ahead.events[0], future421, ahead.events[2], ahead.events[3], ahead.events[4]] }), on);
+    const viaBody = await viaHttp.json() as { bound: boolean; error: string | null };
+    expect(viaBody.bound).toBe(false);
+    expect(viaBody.error).toBe("future_dated");
+  });
+
+  it("unions the result-signing pubkey and env custodial zapper keys into operator exclusions", async () => {
+    const result = key();
+    const zap = key().pk;
+    const excluded = excludedOperatorPubkeys({ KM_RESULT_SK_HEX: bytesToHex(result.sk), CUSTODIAL_ZAPPER_KEYS: zap.toUpperCase() });
+    expect(excluded).toContain(result.pk);
+    expect(excluded).toContain(zap);
+    expect(excludedOperatorPubkeys({ KM_RESULT_SK_HEX: "zz" })).not.toContain("zz");
+
+    const ruled = thread({ filer: "requester", directed: true });
+    const blocked = await post(JSON.stringify({ events: ruled.events }), { ...on, KM_RESULT_SK_HEX: bytesToHex(ruled.ada.sk) });
+    const body = await blocked.json() as { bound: boolean; error: string | null };
+    expect(body.bound).toBe(false);
+    expect(body.error).toBe("operator_key");
+
+    const zapBlocked = await post(JSON.stringify({ events: ruled.events }), { ...on, CUSTODIAL_ZAPPER_KEYS: ruled.ada.pk });
+    expect((await zapBlocked.json() as { error: string | null }).error).toBe("operator_key");
+  });
+
+  it("serves /arbitration/verify before loadSnapshot, omits OpenAPI unless flagged, and no-stores OPTIONS", async () => {
+    const pathsOf = (flags?: { arbitration?: boolean }) => (buildOpenApi("https://example.com", flags) as { paths: Record<string, unknown> }).paths;
+    expect(pathsOf()).not.toHaveProperty("/arbitration/verify");
+    expect(pathsOf({})).not.toHaveProperty("/arbitration/verify");
+    expect(pathsOf({ arbitration: false })).not.toHaveProperty("/arbitration/verify");
+    expect(pathsOf({ arbitration: true })).toHaveProperty("/arbitration/verify");
+
+    const opt = await handleRequest(new Request(`${O}/arbitration/verify`, { method: "OPTIONS" }), { ...e, ...on });
+    expect(opt.status).toBe(200);
+    noStore(opt);
+    expect(opt.headers.get("Access-Control-Allow-Methods")).toContain("POST");
+
+    const optOff = await handleRequest(new Request(`${O}/arbitration/verify`, { method: "OPTIONS" }), e);
+    expect(optOff.status).toBe(404);
+    noStore(optOff);
+
+    const real = env.DB as D1Database;
+    let catalog = 0;
+    const guarded = {
+      prepare(sql: string) {
+        if (!sql.includes("rate_limits")) {
+          catalog += 1;
+          throw new Error("catalog read: " + sql);
+        }
+        return real.prepare(sql);
+      },
+    } as unknown as D1Database;
+    const kv = { get() { catalog += 1; throw new Error("catalog kv"); } };
+    const ruled = thread({ filer: "requester", directed: true });
+    const res = await handleRequest(new Request(`${O}/arbitration/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "cf-connecting-ip": "203.0.113.77" },
+      body: JSON.stringify({ events: ruled.events }),
+    }), { ...e, ...on, DB: guarded, KV: kv as unknown as Env["KV"] });
+    expect(res.status).toBe(200);
+    expect((await res.json() as { bound: boolean }).bound).toBe(true);
+    expect(catalog).toBe(0);
+  });
+
+  it("validates builder output through protocol parsers and never treats status as bound", async () => {
+    const mcp = (args: Record<string, unknown>) => handleRequest(new Request(`${O}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "build_arbitration_event", arguments: args } }),
+    }), { ...e, ...on });
+    const built = async (args: Record<string, unknown>) => ((await (await mcp(args)).json()) as { result: { structuredContent: Record<string, unknown> } }).result.structuredContent;
+
+    const thumbs = "\u{1F44D}".repeat(80);
+    const profile = await built({ type: "arbiter_profile", slug: "ada", name: thumbs, summary: "Ruling-only notes.", fee_policy: "display only", sla_hours: 24 });
+    expect(profile.ok).toBe(true);
+    expect(profile.bound).toBe(false);
+    expect(profile.status).toBeUndefined();
+    expect(JSON.stringify(profile.unsigned_event)).not.toContain("expiration");
+
+    const tooLong = await built({ type: "arbiter_profile", slug: "ada", name: "\u{1F44D}".repeat(81), summary: "Ruling-only notes.", fee_policy: "display only", sla_hours: 24 });
+    expect(tooLong.ok).toBe(false);
+    expect(tooLong.error).toBe("bad_fields");
+
+    const bidi = await built({ type: "arbiter_profile", slug: "ada", name: "Ada\u202e", summary: "Ruling-only notes.", fee_policy: "display only", sla_hours: 24 });
+    expect(bidi.error).toBe("bidi");
+    const urlFee = await built({ type: "arbiter_profile", slug: "ada", name: "Ada", summary: "Ruling-only notes.", fee_policy: "see https://example.com", sla_hours: 24 });
+    expect(urlFee.ok).toBe(false);
+    const markup = await built({ type: "arbiter_profile", slug: "ada", name: "Ada", summary: "a < b", fee_policy: "flat", sla_hours: 24 });
+    expect(markup.ok).toBe(false);
+
+    const expired = await built({ type: "dispute", arbiter_pubkey: key().pk, need_id: "ab".repeat(32), fulfillment_id: "cd".repeat(32), stage: "escalated", reason: "other", expiration: 1_900_000_000 });
+    expect(expired.error).toBe("forbidden_tag");
+    const rulingExp = await built({ type: "ruling", need_id: "ab".repeat(32), fulfillment_id: "cd".repeat(32), dispute_id: "ef".repeat(32), requester: "11".repeat(32), fulfiller: "22".repeat(32), verdict: "requester", rationale: "Goods were not delivered.", expiration: 9 });
+    expect(rulingExp.error).toBe("forbidden_tag");
+
+    const ruled = thread({ filer: "requester", directed: true });
+    const [need, ful] = ruled.events;
+    const badKind = await built({ type: "dispute", arbiter_pubkey: ruled.ada.pk, need_id: need!.id, fulfillment_id: ful!.id, stage: "escalated", reason: "non_delivery", thread_events: [need, { ...ful, kind: 1 }] });
+    expect(badKind.error).toBe("bad_thread");
+    const badId = await built({ type: "dispute", arbiter_pubkey: ruled.ada.pk, need_id: "99".repeat(32), fulfillment_id: ful!.id, stage: "escalated", reason: "non_delivery", thread_events: [need, ful] });
+    expect(badId.error).toBe("bad_thread");
+    const badSig = await built({ type: "dispute", arbiter_pubkey: ruled.ada.pk, need_id: need!.id, fulfillment_id: ful!.id, stage: "escalated", reason: "non_delivery", thread_events: [need, { ...ful, sig: "ab".repeat(64) }] });
+    expect(badSig.error).toBe("bad_thread");
+
+    const loose = { ...ful, content: ful!.content + " nsec1notvalid" };
+    const resigned = sign(ruled.bob, 421, loose.tags, loose.content, loose.created_at);
+    const okThread = await built({ type: "dispute", arbiter_pubkey: ruled.ada.pk, need_id: need!.id, fulfillment_id: resigned.id, stage: "escalated", reason: "non_delivery", content: "short note", thread_events: [need, resigned] });
+    expect(okThread.ok).toBe(true);
+    expect(okThread.bound).toBe(false);
+    expect(okThread.status).toBeUndefined();
+    expect(JSON.stringify(okThread)).not.toMatch(/"status":\s*"escalated"/);
+    const tags = (okThread.unsigned_event as { tags: string[][] }).tags;
+    expect(tags.some((t) => t[0] === "thread")).toBe(true);
+    expect(tags.some((t) => t[0] === "expiration")).toBe(false);
   });
 });

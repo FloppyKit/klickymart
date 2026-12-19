@@ -6,10 +6,10 @@ import { defineConfig } from "vitest/config";
 // packages/protocol is runtime-agnostic.
 export default defineConfig({
   resolve: {
-    alias: {
-      "@noble/hashes": path.resolve(import.meta.dirname, "node_modules/@noble/hashes"),
-      "@noble/secp256k1": path.resolve(import.meta.dirname, "node_modules/@noble/secp256k1"),
-    },
+    alias: [
+      { find: "@noble/secp256k1", replacement: path.resolve(import.meta.dirname, "node_modules/@noble/secp256k1") },
+      { find: "@noble/hashes/", replacement: path.resolve(import.meta.dirname, "node_modules/@noble/hashes") + "/" },
+    ],
   },
   test: {
     environment: "node",

@@ -49,8 +49,13 @@ describe("round-1 fixes", () => {
     const fullPaths = new Set(Object.keys(full.paths));
     const routes = [...routerSrc.matchAll(/path === "([^"]+)"/g)].map((m) => m[1]);
     expect(routes.length).toBeGreaterThan(20);
-    const missing = [...new Set(routes)].filter((p) => !fullPaths.has(p));
+    // Arbitration is omitted unless flags.arbitration === true (fail closed, not fail open).
+    const omittedUnlessFlag = new Set(["/arbitration/verify"]);
+    const missing = [...new Set(routes)].filter((p) => !fullPaths.has(p) && !omittedUnlessFlag.has(p));
     expect(missing).toEqual([]);
+    expect(fullPaths.has("/arbitration/verify")).toBe(false);
+    const withArb = buildOpenApi("https://example.com", { arbitration: true }) as { paths: Record<string, unknown> };
+    expect(withArb.paths["/arbitration/verify"]).toBeTruthy();
     for (const pre of [...routerSrc.matchAll(/path\.startsWith\("(\/[a-z]+\/)"\)/g)].map((m) => m[1]))
       expect([...fullPaths].some((p) => p.startsWith(pre)), pre).toBe(true);
     const live = await j("/openapi.json");

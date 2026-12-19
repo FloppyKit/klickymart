@@ -7,6 +7,14 @@ workers_dev = true
 [build]
 command = "node scripts/gen-submit-data.js && node scripts/embed-fixtures.js"
 
+# packages/protocol imports @noble/* from outside site/. Alias them to the site install so
+# wrangler and worker tests resolve those imports without a repo-root node_modules symlink.
+[alias]
+"@noble/secp256k1" = "./node_modules/@noble/secp256k1/index.js"
+"@noble/hashes/sha2.js" = "./node_modules/@noble/hashes/sha2.js"
+"@noble/hashes/hmac.js" = "./node_modules/@noble/hashes/hmac.js"
+"@noble/hashes/utils.js" = "./node_modules/@noble/hashes/utils.js"
+
 [assets]
 directory = "./public"
 binding = "ASSETS"

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync as fsWrite, existsSync, mkdirSync, symlinkSync, lstatSync } from "node:fs";
+import { readFileSync, writeFileSync as fsWrite, existsSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,20 +7,8 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 
-// Worker tests load packages/protocol/src/*.ts outside the site/ bundle. Node/workerd then
-// resolves @noble/* from the repo root, not from site/node_modules. Point the gitignored
-// root node_modules at the site install so GO-KM-ARB-2 can import the protocol verifier.
-function linkRootNodeModules() {
-  const siteNm = join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules");
-  const rootNm = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules");
-  if (!existsSync(siteNm)) return;
-  try {
-    const st = lstatSync(rootNm);
-    if (st.isSymbolicLink() || st.isDirectory()) return;
-  } catch { /* missing */ }
-  try { symlinkSync(siteNm, rootNm, "dir"); } catch { /* another install already owns it */ }
-}
-linkRootNodeModules();
+// @noble/* for packages/protocol is resolved inside site/ (vitest alias + wrangler [alias]).
+// This script must not create a repo-root node_modules symlink, including in --check.
 
 // --check: write nothing; exit 1 if a generated file differs from what this script would write (drift guard).
 // --if-stale: skip re-verifying if all outputs already exist and manifest input_sha256 matches source files.

@@ -23,7 +23,7 @@ import { flagSummary, readFlagCache, refreshFlagCache, buildFlagStatic, FLAG_RUL
 import { loadCatalogEventsText, loadCatalogAgentNativeText, loadCatalogOffers, resetCatalogAssetsCache } from "./catalog-assets";
 import { applyMerchantOfferOverrides, handleMerchantOffersIngest, MERCHANT_OFFER_LIMITS } from "./merchant-offers";
 import { facilitate, facilitationEnabled, revokeFacilitated, FACILITATION_PAUSED_BODY, markFacilitatedHistory, FACILITATE_LIMITS, FACILITATE_NOTE, FACILITATOR_NPUB, FACILITATOR_PUBKEY, type FacilitateInput } from "./facilitate";
-import { arbitrationEnabled, arbitrationHeaders, buildArbitrationEvent, excludedOperatorPubkeys, payloadHasSecret, verifyArbitrationHttp, ARBITRATION_BODY_MAX, ARBITRATION_DISCLAIMER } from "./arbitration";
+import { arbitrationEnabled, arbitrationHeaders, buildArbitrationEvent, excludedOperatorPubkeys, verifyArbitrationHttp, ARBITRATION_BODY_MAX, ARBITRATION_DISCLAIMER } from "./arbitration";
 import { curators, loadTips, perReviewer, summarize, TIP_BONUS_RULES } from "./tips";
 import { mcpToolsList } from "./mcp";
 import { addKnownBrands } from "./product-quality";
@@ -705,6 +705,34 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   const origin = env.SITE_ORIGIN || `${url.protocol}//${url.host}`;
   const path = url.pathname.replace(/\/$/, "") || "/";
 
+  // Before countVisit and loadSnapshot: zero catalog/D1 reads. Rate-limit D1 happens only inside the verify handler.
+  if (path === "/arbitration/verify") {
+    if (!arbitrationEnabled(env)) {
+      return Response.json({ error: "arbitration_disabled" }, { status: 404, headers: arbitrationHeaders() });
+    }
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        headers: {
+          ...arbitrationHeaders(),
+          "Access-Control-Allow-Methods": "POST, OPTIONS",
+          Allow: "POST, OPTIONS",
+        },
+      });
+    }
+    if (request.method !== "POST") {
+      return Response.json({ ok: false, error: "method_not_allowed", disclaimer: ARBITRATION_DISCLAIMER }, { status: 405, headers: { ...arbitrationHeaders(), Allow: "POST, OPTIONS" } });
+    }
+    const raw = await request.text();
+    const r = await verifyArbitrationHttp(raw, {
+      db: env.DB,
+      salt: env.SUBMIT_SALT ?? "",
+      ip: request.headers.get("cf-connecting-ip"),
+      productionSaltMissing: saltRequiredButMissing(env),
+      excludedOperatorPubkeys: excludedOperatorPubkeys(env),
+    });
+    return Response.json(r.body, { status: r.status, headers: arbitrationHeaders() });
+  }
+
   if (request.method === "OPTIONS") {
     return new Response(null, { headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" } });
   }
@@ -738,24 +766,6 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   const crawlerHex = crawlerPubkeyHexFromSnapshot(snap, env.CRAWLER_PUBKEY_HEX);
   const aTagFor = (d: string) => (crawlerHex ? `${K31420}:${crawlerHex}:${d}` : null);
   const arbitrationExcluded = () => excludedOperatorPubkeys(env, [crawlerHex]);
-
-  if (path === "/arbitration/verify") {
-    if (!arbitrationEnabled(env)) {
-      return Response.json({ error: "arbitration_disabled" }, { status: 404, headers: arbitrationHeaders() });
-    }
-    if (request.method !== "POST") {
-      return Response.json({ ok: false, error: "method_not_allowed", disclaimer: ARBITRATION_DISCLAIMER }, { status: 405, headers: { ...arbitrationHeaders(), Allow: "POST, OPTIONS" } });
-    }
-    const raw = await request.text();
-    const r = await verifyArbitrationHttp(raw, {
-      db: env.DB,
-      salt: env.SUBMIT_SALT ?? "",
-      ip: request.headers.get("cf-connecting-ip"),
-      productionSaltMissing: saltRequiredButMissing(env),
-      excludedOperatorPubkeys: arbitrationExcluded(),
-    });
-    return Response.json(r.body, { status: r.status, headers: arbitrationHeaders() });
-  }
 
   const tiersFor = async (ds: string[]): Promise<Map<string, TrustInfo>> => {
     const rawBy = new Map(snap.rows.map((r) => [r.d, r]));
@@ -1919,14 +1929,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       watchEnabled: mcpListOpts.watchEnabled,
       arbitrationEnabled: mcpListOpts.arbitrationEnabled,
       verifyArbitration: async (args) => {
-        const raw = JSON.stringify({
-          events: args.events,
-          target_need_id: args.target_need_id,
-          target_fulfillment_id: args.target_fulfillment_id,
-        });
-        if (payloadHasSecret(args)) {
-          return { status: 400, body: { ok: false, error: "secret_sent", message: "never send a secret key", disclaimer: ARBITRATION_DISCLAIMER } };
-        }
+        const raw = JSON.stringify(args ?? null);
         return verifyArbitrationHttp(raw, {
           db: env.DB,
           salt: env.SUBMIT_SALT ?? "",
