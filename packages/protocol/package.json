@@ -8,7 +8,7 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/tls-proof.test.mjs"
+    "test": "npm run build && node --experimental-strip-types --test test/tls-proof.test.mjs test/arbitration.test.ts"
   },
   "exports": {
     ".": {
@@ -39,6 +39,10 @@
     "./nip99": {
       "types": "./dist/nip99.d.ts",
       "default": "./dist/nip99.js"
+    },
+    "./arbitration": {
+      "types": "./dist/arbitration.d.ts",
+      "default": "./dist/arbitration.js"
     }
   },
   "dependencies": {
