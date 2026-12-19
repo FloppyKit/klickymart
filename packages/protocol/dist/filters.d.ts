@@ -37,8 +37,17 @@ export declare function buildMerchantOffersFilter(opts?: {
     since?: number;
     limit?: number;
 }): NostrFilter;
-/** O(1) catch-up filters for core KlickyMart kinds (never expands domain catalogs into #r/#a arrays). */
+/** O(1) catch-up filters for core KlickyMart kinds (never expands domain catalogs into #r/#a arrays).
+ *  Scout kinds 30425/1426 are intentionally absent so a freshness flood cannot advance stall catch-up. */
 export declare function buildCoreCatchupFilters(since: number): NostrFilter[];
+/** Scout-need subscription. Always scoped to #L=klickymart. Optional #d. Authors capped at 200.
+ *  Not used by buildCoreCatchupFilters or Worker relay ingest. */
+export declare function buildScoutNeedFilter(opts?: {
+    domain?: string;
+    authors?: string[];
+    since?: number;
+    limit?: number;
+}): NostrFilter;
 /** Query optional NIP-99 (kind 30402) classified listings for interop display. */
 export declare function buildNip99ListingsFilter(opts?: {
     authors?: string[];

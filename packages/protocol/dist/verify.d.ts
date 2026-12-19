@@ -140,6 +140,28 @@ export interface DerivedTaskState {
 export declare function deriveTaskState(need: ParsedTaskNeed, fulfillments: readonly ParsedTaskFulfillment[], acceptances: readonly ParsedTaskAcceptance[], opts?: {
     allowedWorkers?: ReadonlySet<string>;
 }): DerivedTaskState;
+export interface ParsedScoutNeed {
+    id: string;
+    pubkey: string;
+    created_at: number;
+    domain: string;
+    scope: "basic" | "checkout" | "402" | "offers";
+    reward: string | null;
+    max_age_s: number | null;
+}
+/** Freshness probe. Does not accept stall tasks: kind must be 30425, not 420. */
+export declare function parseScoutNeedEvent(ev: unknown): ParseResult<ParsedScoutNeed>;
+export interface ParsedScoutFulfillment {
+    id: string;
+    pubkey: string;
+    created_at: number;
+    need_id: string;
+    requester_pubkey: string;
+    record_coord: string;
+    domain: string;
+}
+/** Links a scout's own 31420 to the 30425 need it answers. Signer must be the coordinate pubkey. */
+export declare function parseScoutFulfillmentEvent(ev: unknown): ParseResult<ParsedScoutFulfillment>;
 export declare function parseStoreSuggestionEvent(ev: unknown): ParseResult<{
     id: string;
     pubkey: string;

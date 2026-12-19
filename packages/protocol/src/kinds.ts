@@ -37,6 +37,15 @@ export const NOSTR_KIND_ENDPOINT_BINDING = 30422;
  *  Separated from 30421 stall offers (locked 2026-12-07) so relay REQ filters stay unambiguous. */
 export const NOSTR_KIND_MERCHANT_OFFERS = 30423;
 
+/** Addressable scout freshness need, keyed by d = canonical domain (NIP-01 replace per requester+domain).
+ *  Not kind 420: stall tasks, handshake needs, and watch drafts already use 420. Reward text is informational
+ *  and carries zero ranking weight. Do not add this kind to unfiltered relay catch-up filters. */
+export const NOSTR_KIND_SCOUT_NEED = 30425;
+
+/** Regular scout fulfillment linking a signed 31420 observation to a 30425 scout-need.
+ *  Not kind 421: stall and handshake fulfillments already use 421. Zero ranking weight. */
+export const NOSTR_KIND_SCOUT_FULFILLMENT = 1426;
+
 /** Standard NIP-99 classified listing kind (optional interop bridge; never alters native ranking). */
 export const NOSTR_KIND_NIP99_LISTING = 30402;
 
@@ -68,4 +77,6 @@ export const KLICKYMART_NOSTR_KINDS = {
   stall_offer: NOSTR_KIND_OFFER,
   endpoint_binding: NOSTR_KIND_ENDPOINT_BINDING,
   merchant_offers: NOSTR_KIND_MERCHANT_OFFERS,
+  scout_need: NOSTR_KIND_SCOUT_NEED,
+  scout_fulfillment: NOSTR_KIND_SCOUT_FULFILLMENT,
 } as const;

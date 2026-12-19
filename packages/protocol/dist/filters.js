@@ -1,5 +1,5 @@
 /** O(1)-size Nostr REQ filter builders (zero unbounded #r/#a domain arrays; safe under strfry 128 KiB / 500-item caps). */
-import { ALL_CRAWL_NAMESPACES, MERCHANT_OFFERS_D_PREFIX, NIP_CRAWL_NAMESPACE, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_MERCHANT_OFFERS, NOSTR_KIND_NEED, NOSTR_KIND_NIP99_LISTING, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION, } from "./kinds.js";
+import { ALL_CRAWL_NAMESPACES, MERCHANT_OFFERS_D_PREFIX, NIP_CRAWL_NAMESPACE, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_MERCHANT_OFFERS, NOSTR_KIND_NEED, NOSTR_KIND_NIP99_LISTING, NOSTR_KIND_OFFER, NOSTR_KIND_SCOUT_NEED, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION, } from "./kinds.js";
 /** Query crawl records (31420). Note: Nostr relays evaluate multiple values inside one "#l" array as OR,
  *  so pass at most one selective label in `label` and filter any additional labels client-side. */
 export function buildCrawlRecordFilter(opts = {}) {
@@ -65,7 +65,8 @@ export function buildMerchantOffersFilter(opts = {}) {
         f.limit = opts.limit;
     return f;
 }
-/** O(1) catch-up filters for core KlickyMart kinds (never expands domain catalogs into #r/#a arrays). */
+/** O(1) catch-up filters for core KlickyMart kinds (never expands domain catalogs into #r/#a arrays).
+ *  Scout kinds 30425/1426 are intentionally absent so a freshness flood cannot advance stall catch-up. */
 export function buildCoreCatchupFilters(since) {
     return [
         { kinds: [NOSTR_KIND_CRAWL_RECORD], since },
@@ -73,6 +74,23 @@ export function buildCoreCatchupFilters(since) {
         { kinds: [NOSTR_KIND_STORE_SUGGESTION, NOSTR_KIND_DOMAIN_CLAIM], since },
         { kinds: [NOSTR_KIND_STALL, NOSTR_KIND_OFFER, NOSTR_KIND_MERCHANT_OFFERS], since },
     ];
+}
+/** Scout-need subscription. Always scoped to #L=klickymart. Optional #d. Authors capped at 200.
+ *  Not used by buildCoreCatchupFilters or Worker relay ingest. */
+export function buildScoutNeedFilter(opts = {}) {
+    const f = {
+        kinds: [NOSTR_KIND_SCOUT_NEED],
+        "#L": [NIP_CRAWL_NAMESPACE],
+    };
+    if (opts.domain)
+        f["#d"] = [opts.domain.trim().toLowerCase()];
+    if (opts.authors?.length)
+        f.authors = opts.authors.slice(0, 200);
+    if (typeof opts.since === "number")
+        f.since = opts.since;
+    if (typeof opts.limit === "number")
+        f.limit = opts.limit;
+    return f;
 }
 /** Query optional NIP-99 (kind 30402) classified listings for interop display. */
 export function buildNip99ListingsFilter(opts = {}) {

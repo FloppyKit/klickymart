@@ -7,7 +7,7 @@ if (!secp.hashes.sha256)
 if (!secp.hashes.hmacSha256)
     secp.hashes.hmacSha256 = (key, msg) => hmac(sha256, key, msg);
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
-import { ALL_CRAWL_NAMESPACES, MERCHANT_OFFERS_SCHEMA, MERCHANT_OFFER_LIMITS, NIP_CRAWL_NAMESPACE, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_ENDPOINT_BINDING, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_MERCHANT_OFFERS, NOSTR_KIND_NEED, NOSTR_KIND_OFFER, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION, MERCHANT_OFFERS_D_PREFIX, } from "./kinds.js";
+import { ALL_CRAWL_NAMESPACES, MERCHANT_OFFERS_SCHEMA, MERCHANT_OFFER_LIMITS, NIP_CRAWL_NAMESPACE, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_DOMAIN_CLAIM, NOSTR_KIND_ENDPOINT_BINDING, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_MERCHANT_OFFERS, NOSTR_KIND_NEED, NOSTR_KIND_OFFER, NOSTR_KIND_SCOUT_FULFILLMENT, NOSTR_KIND_SCOUT_NEED, NOSTR_KIND_STALL, NOSTR_KIND_STORE_SUGGESTION, MERCHANT_OFFERS_D_PREFIX, } from "./kinds.js";
 import { canonicalOffersPayloadHash } from "./canonical.js";
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX128 = /^[0-9a-f]{128}$/;
@@ -516,6 +516,118 @@ export function deriveTaskState(need, fulfillments, acceptances, opts = {}) {
         return { state: "submitted", need_id: need.id, owner_pubkey: need.pubkey, valid_fulfillments: matchingFulfillments, acceptance: null };
     }
     return { state: "open", need_id: need.id, owner_pubkey: need.pubkey, valid_fulfillments: [], acceptance: null };
+}
+/* ------------------------------------------------------------------ *
+ * Kinds 30425 / 1426 — Scout freshness (not stall 420 / 421)
+ * Reward text is informational only and is not an input to ranking.
+ * ------------------------------------------------------------------ */
+const SCOUT_SCOPES = new Set(["basic", "checkout", "402", "offers"]);
+function exactScoutDomain(raw) {
+    if (typeof raw !== "string" || !raw || raw !== raw.trim() || CTRL_RE.test(raw))
+        return null;
+    if (raw !== raw.toLowerCase() || raw.startsWith("www."))
+        return null;
+    if (isIpOrPrivateHost(raw) || !DOMAIN_RE.test(raw))
+        return null;
+    return raw;
+}
+/** Freshness probe. Does not accept stall tasks: kind must be 30425, not 420. */
+export function parseScoutNeedEvent(ev) {
+    const v = verifyNostrEvent(ev, NOSTR_KIND_SCOUT_NEED);
+    if (!v.ok)
+        return { ok: false, code: "bad_sig", message: v.reason };
+    const e = ev;
+    if (!tagValues(e.tags, "L").includes(NIP_CRAWL_NAMESPACE)) {
+        return { ok: false, code: "bad_namespace", message: "scout need must carry L=klickymart" };
+    }
+    const labelOk = e.tags.some((t) => t[0] === "l" && t[1] === "scout-need" && t[2] === NIP_CRAWL_NAMESPACE);
+    if (!labelOk)
+        return { ok: false, code: "bad_label", message: "scout need must carry l=scout-need in the klickymart namespace" };
+    const dTags = tagValues(e.tags, "d");
+    const rTags = tagValues(e.tags, "r");
+    if (dTags.length !== 1 || rTags.length !== 1) {
+        return { ok: false, code: "bad_domain", message: "scout need must carry exactly one d tag and one r tag" };
+    }
+    const domain = exactScoutDomain(rTags[0]);
+    if (!domain || dTags[0] !== domain) {
+        return { ok: false, code: "bad_domain", message: "d and r must be the same canonical registrable domain" };
+    }
+    const scopes = tagValues(e.tags, "scope");
+    if (scopes.length > 1)
+        return { ok: false, code: "bad_scope", message: "at most one scope tag" };
+    let scope = "checkout";
+    if (scopes.length === 1) {
+        if (!SCOUT_SCOPES.has(scopes[0]))
+            return { ok: false, code: "bad_scope", message: "scope must be basic, checkout, 402, or offers" };
+        scope = scopes[0];
+    }
+    const rewards = tagValues(e.tags, "reward");
+    if (rewards.length > 1)
+        return { ok: false, code: "bad_reward", message: "at most one reward tag" };
+    let reward = null;
+    if (rewards.length === 1) {
+        const cleaned = cleanOptStr(rewards[0], 80);
+        if (!cleaned)
+            return { ok: false, code: "bad_reward", message: "reward must be printable text of at most 80 characters" };
+        reward = cleaned;
+    }
+    const ages = tagValues(e.tags, "max_age_s");
+    if (ages.length > 1)
+        return { ok: false, code: "bad_max_age", message: "at most one max_age_s tag" };
+    let maxAge = null;
+    if (ages.length === 1) {
+        if (!/^[1-9][0-9]{0,8}$/.test(ages[0])) {
+            return { ok: false, code: "bad_max_age", message: "max_age_s must be a positive integer" };
+        }
+        maxAge = Number(ages[0]);
+    }
+    return {
+        ok: true,
+        value: { id: e.id, pubkey: e.pubkey, created_at: e.created_at, domain, scope, reward, max_age_s: maxAge },
+    };
+}
+/** Links a scout's own 31420 to the 30425 need it answers. Signer must be the coordinate pubkey. */
+export function parseScoutFulfillmentEvent(ev) {
+    const v = verifyNostrEvent(ev, NOSTR_KIND_SCOUT_FULFILLMENT);
+    if (!v.ok)
+        return { ok: false, code: "bad_sig", message: v.reason };
+    const e = ev;
+    if (!tagValues(e.tags, "L").includes(NIP_CRAWL_NAMESPACE)) {
+        return { ok: false, code: "bad_namespace", message: "scout fulfillment must carry L=klickymart" };
+    }
+    const needIds = tagValues(e.tags, "e").filter((x) => HEX64.test(x));
+    const requesters = tagValues(e.tags, "p").filter((x) => HEX64.test(x));
+    if (needIds.length !== 1)
+        return { ok: false, code: "bad_e", message: "1426 must reference exactly one scout-need id via e" };
+    if (requesters.length !== 1)
+        return { ok: false, code: "bad_p", message: "1426 must reference exactly one requester pubkey via p" };
+    const aTags = tagValues(e.tags, "a");
+    if (aTags.length !== 1)
+        return { ok: false, code: "bad_a", message: "1426 must carry exactly one a tag" };
+    const parts = aTags[0].split(":");
+    if (parts.length !== 3 || parts[0] !== String(NOSTR_KIND_CRAWL_RECORD) || !HEX64.test(parts[1]) || parts[1] !== e.pubkey) {
+        return { ok: false, code: "bad_a", message: "1426 a tag must be 31420:<signer>:<domain>" };
+    }
+    const domain = exactScoutDomain(parts[2]);
+    if (!domain)
+        return { ok: false, code: "bad_domain", message: "1426 coordinate domain is not a registrable domain" };
+    const rs = tagValues(e.tags, "r");
+    const ds = tagValues(e.tags, "d");
+    if (rs.length !== 1 || rs[0] !== domain || ds.length !== 1 || ds[0] !== domain) {
+        return { ok: false, code: "bad_domain", message: "1426 d and r must match the 31420 coordinate domain" };
+    }
+    return {
+        ok: true,
+        value: {
+            id: e.id,
+            pubkey: e.pubkey,
+            created_at: e.created_at,
+            need_id: needIds[0],
+            requester_pubkey: requesters[0],
+            record_coord: aTags[0],
+            domain,
+        },
+    };
 }
 /* ------------------------------------------------------------------ *
  * Kinds 1420 (Store Suggestion), 1423 (Domain Claim), 30422 (Binding)

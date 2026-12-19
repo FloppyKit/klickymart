@@ -25,6 +25,13 @@ export declare const NOSTR_KIND_ENDPOINT_BINDING = 30422;
 /** Addressable domain-hosted merchant catalog manifest commitment (`/.well-known/klickymart-offers.json`).
  *  Separated from 30421 stall offers (locked 2026-12-07) so relay REQ filters stay unambiguous. */
 export declare const NOSTR_KIND_MERCHANT_OFFERS = 30423;
+/** Addressable scout freshness need, keyed by d = canonical domain (NIP-01 replace per requester+domain).
+ *  Not kind 420: stall tasks, handshake needs, and watch drafts already use 420. Reward text is informational
+ *  and carries zero ranking weight. Do not add this kind to unfiltered relay catch-up filters. */
+export declare const NOSTR_KIND_SCOUT_NEED = 30425;
+/** Regular scout fulfillment linking a signed 31420 observation to a 30425 scout-need.
+ *  Not kind 421: stall and handshake fulfillments already use 421. Zero ranking weight. */
+export declare const NOSTR_KIND_SCOUT_FULFILLMENT = 1426;
 /** Standard NIP-99 classified listing kind (optional interop bridge; never alters native ranking). */
 export declare const NOSTR_KIND_NIP99_LISTING = 30402;
 export declare const RECORD_SCHEMA_VERSION = "0.5-draft";
@@ -53,4 +60,6 @@ export declare const KLICKYMART_NOSTR_KINDS: {
     readonly stall_offer: 30421;
     readonly endpoint_binding: 30422;
     readonly merchant_offers: 30423;
+    readonly scout_need: 30425;
+    readonly scout_fulfillment: 1426;
 };

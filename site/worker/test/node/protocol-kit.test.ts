@@ -17,6 +17,7 @@ import {
   buildCoreCatchupFilters,
   buildCrawlRecordFilter,
   buildMerchantOffersFilter,
+  buildScoutNeedFilter,
   buildStallBoardFilters,
   buildTaskResponsesFilter,
   canonicalJson,
@@ -29,6 +30,8 @@ import {
   parseEndpointBindingEvent,
   parseStallEvent,
   parseStallOfferEvent,
+  parseScoutFulfillmentEvent,
+  parseScoutNeedEvent,
   parseStoreSuggestionEvent,
   parseTaskAcceptanceEvent,
   parseTaskFulfillmentEvent,
@@ -322,7 +325,7 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
 
   it("validates EVERY valid golden vector against strict Draft 2020-12 schemas and rejects malformed/duplicate/mismatched inputs", () => {
     const schemaFiles = readdirSync(path.join(PROTO_ROOT, "schemas")).filter((f) => f.endsWith(".schema.json"));
-    expect(schemaFiles.length).toBe(10);
+    expect(schemaFiles.length).toBe(12);
     const byKind = new Map<number, Record<string, any>>();
     for (const f of schemaFiles) {
       const doc = JSON.parse(readFileSync(path.join(PROTO_ROOT, "schemas", f), "utf8"));
@@ -350,6 +353,11 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(422)!, K["422"].valid)).toEqual([]);
     expect(validateSchema(byKind.get(1420)!, K["1420"].valid)).toEqual([]);
     expect(validateSchema(byKind.get(1423)!, K["1423"].valid)).toEqual([]);
+    expect(validateSchema(byKind.get(30425)!, K["30425"].valid)).toEqual([]);
+    expect(validateSchema(byKind.get(1426)!, K["1426"].valid)).toEqual([]);
+    expect(validateSchema(byKind.get(30425)!, K["30425"].invalid_domain).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(30425)!, K["30425"].invalid_missing_label).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(1426)!, K["1426"].invalid_missing_e).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30420)!, S.stall)).toEqual([]);
     expect(validateSchema(byKind.get(420)!, S.need)).toEqual([]);
     expect(validateSchema(byKind.get(421)!, S.worker_fulfillment)).toEqual([]);
@@ -564,5 +572,43 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(respF["#e"]).toEqual([VECTORS.kinds["420"].valid.id]);
     expect(offersF.kinds).toEqual([30423]);
     expect(offersF["#d"]).toEqual(["klickymart-offers:roastco.com"]);
+    const scoutF = buildScoutNeedFilter({ domain: "RoastCo.com", authors: Array.from({ length: 201 }, () => "ab".repeat(32)), since: 10, limit: 50 });
+    expect(scoutF.kinds).toEqual([30425]);
+    expect(scoutF["#L"]).toEqual(["klickymart"]);
+    expect(scoutF["#d"]).toEqual(["roastco.com"]);
+    expect(scoutF.authors).toHaveLength(200);
+    expect(scoutF.since).toBe(10);
+    for (const filt of catchupFs) {
+      expect(filt.kinds).not.toContain(30425);
+      expect(filt.kinds).not.toContain(1426);
+    }
+  });
+
+  it("parses 30425 scout needs and 1426 fulfillments without touching stall 420 tasks", () => {
+    const K = VECTORS.kinds;
+    const need = parseScoutNeedEvent(K["30425"].valid);
+    expect(need.ok).toBe(true);
+    if (need.ok) {
+      expect(need.value.domain).toBe("roastco.com");
+      expect(need.value.scope).toBe("checkout");
+      expect(need.value.reward).toBe("informational only");
+      expect(need.value.max_age_s).toBe(86400);
+    }
+    expect(parseScoutNeedEvent(K["30425"].invalid_domain).ok).toBe(false);
+    expect(parseScoutNeedEvent(K["30425"].invalid_missing_label).ok).toBe(false);
+    expect(parseScoutNeedEvent(K["30425"].invalid_bad_sig).ok).toBe(false);
+    const ful = parseScoutFulfillmentEvent(K["1426"].valid);
+    expect(ful.ok).toBe(true);
+    if (ful.ok && need.ok) {
+      expect(ful.value.need_id).toBe(need.value.id);
+      expect(ful.value.requester_pubkey).toBe(need.value.pubkey);
+      expect(ful.value.domain).toBe("roastco.com");
+      expect(ful.value.record_coord).toBe(`31420:${ful.value.pubkey}:roastco.com`);
+    }
+    expect(parseScoutFulfillmentEvent(K["1426"].invalid_missing_e).ok).toBe(false);
+    expect(parseScoutFulfillmentEvent(K["1426"].invalid_bad_sig).ok).toBe(false);
+    expect(parseTaskNeedEvent(K["420"].valid).ok).toBe(true);
+    expect(parseTaskNeedEvent(K["30425"].valid).ok).toBe(false);
+    expect(parseScoutNeedEvent(K["420"].valid).ok).toBe(false);
   });
 });

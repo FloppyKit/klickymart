@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klickymart.com/schemas/1426-scout-fulfillment.schema.json",
+  "title": "KlickyMart Scout Fulfillment (Kind 1426)",
+  "description": "Regular event linking a scout 31420 observation to a 30425 scout-need. Not kind 421. Zero ranking weight. BIP-340 and signer-matches-coordinate checks are enforced by parseScoutFulfillmentEvent.",
+  "type": "object",
+  "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "created_at": { "type": "integer", "minimum": 1 },
+    "kind": { "type": "integer", "const": 1426 },
+    "tags": {
+      "type": "array",
+      "items": { "type": "array", "items": { "type": "string" } },
+      "allOf": [
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "e" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "p" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "a" }, { "type": "string", "pattern": "^31420:[0-9a-f]{64}:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "d" }, { "type": "string", "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "r" }, { "type": "string", "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "L" }, { "const": "klickymart" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      ]
+    },
+    "content": { "type": "string", "maxLength": 2000 },
+    "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+  }
+}
