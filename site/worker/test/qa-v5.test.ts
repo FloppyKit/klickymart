@@ -128,9 +128,12 @@ describe("D8 watch draft + docs", () => {
     const t = buildLlmsTxt(O, "bot@klickymart.com", ["wss://nos.lol"]);
     for (const s of ["\"ship\" with keys pre_pay", "zip=<5-digit US ZIP>", "/offers?gtin=", "/recheck?domain=", "## Watching", "kind 30421", "ODbL", "network-error"]) expect(t).toContain(s);
   });
-  it("MCP lists the new tools", () => {
+  it("MCP lists the new tools and hides draft watch_item unless enabled", () => {
     const names = (mcpToolsList() as { tools: { name: string }[] }).tools.map((t) => t.name);
-    for (const n of ["find_offers", "get_checkout_map", "recheck_domain", "watch_item"]) expect(names).toContain(n);
+    for (const n of ["find_offers", "get_checkout_map", "recheck_domain"]) expect(names).toContain(n);
+    expect(names).not.toContain("watch_item");
+    const on = (mcpToolsList({ watchEnabled: true }) as { tools: { name: string }[] }).tools.map((t) => t.name);
+    expect(on).toContain("watch_item");
   });
   it("merchant page renders checkout map, policies and trust when present", () => {
     const h = renderV5({ checkout_map: { stage: "cart", first_blocker: { kind: "network-error" }, steps: [{ n: 1, stage: "home" }] }, policies: { return_days: 30, quotes: { return_days: "30 days" } }, trust: { created: "1999-01-01", age_bucket: "5y+", src: "https://rdap.org" } });

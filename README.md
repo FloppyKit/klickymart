@@ -15,7 +15,7 @@ Status: live map at [klickymart.com](https://klickymart.com). This repository ho
 
 ## Use it from an agent (MCP)
 
-Agents should start at https://klickymart.com/llms.txt, the agent start file (endpoints, record schema, tool parameters). MCP endpoint: `https://klickymart.com/mcp`. It uses a minimal, stateless Streamable HTTP transport: one JSON-RPC message per POST, answered with a single `application/json` body. It negotiates protocol versions 2024-11-05, 2025-03-26 or 2025-06-18 (tools only). There is no SSE stream and no session ID, and `GET /mcp` returns 405. No key needed. `tools/list` returns these 15 tools:
+Agents should start at https://klickymart.com/llms.txt, the agent start file (endpoints, record schema, tool parameters). MCP endpoint: `https://klickymart.com/mcp`. It uses a minimal, stateless Streamable HTTP transport: one JSON-RPC message per POST, answered with a single `application/json` body. It negotiates protocol versions 2024-11-05, 2025-03-26 or 2025-06-18 (tools only). There is no SSE stream and no session ID, and `GET /mcp` returns 405. No key needed. `tools/list` returns these 14 tools (`watch_item` stays hidden until `WATCH_TOOL_ENABLED=1`):
 
 - `search_merchants`, `get_record`, `check_domain`
 - `find_offers`, `get_landed_price`: prices carry `checked_at` and are what KlickyBot observed on store pages (JSON-LD / Shopify JSON); that observation can be old, and an old `checked_at` is not a sale. On the web UI (`/landed`), goods search defaults to a US city (40 metros) with an optional 5-digit US ZIP for shipping and tax estimates (tax/shipping are never guessed for a city without a ZIP). Pass `live=true` to query today's Shopify Catalog instead: those results are uncached (not stored) and clearly badged as live listings, not KlickyMart-observed quotes.
@@ -23,7 +23,6 @@ Agents should start at https://klickymart.com/llms.txt, the agent start file (en
 - `get_checkout_map`, `recheck_domain`
 - `get_reviews`, `submit_review`, `build_experience_note`
 - `submit_store`
-- `watch_item` (draft: returns an unsigned kind 420 watch template; watches are not served yet)
 - `wallet_setup_guide`
 
 Claude Desktop (`claude_desktop_config.json` launches stdio servers, so this goes through the `mcp-remote` bridge, which needs Node.js):

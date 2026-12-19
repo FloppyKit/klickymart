@@ -167,6 +167,7 @@ export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<strin
       "/ucp/quote-profile.json": { get: { summary: "UCP agent profile for KlickyBot price quotes (opens then cancels a checkout; never completes or pays)", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
       "/.well-known/klickymart.json": { get: { summary: "Discovery document", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
       "/.well-known/agent-card.json": { get: { summary: "Agent discovery card (JSON, read-only, no auth)", responses: { "200": { description: "Agent discovery card JSON" } } } },
+      "/.well-known/agent.json": { get: { summary: "Agent discovery card alias (same body as /.well-known/agent-card.json)", responses: { "200": { description: "Agent discovery card JSON" } } } },
       "/.well-known/mcp/server-card.json": { get: { summary: "MCP server card (name, remote URL, tools)", responses: { "200": { description: "JSON" } } } },
       "/.well-known/security.txt": { get: { summary: "Security contact (RFC 9116)", responses: { "200": { description: "text" } } } },
       "/index.md": { get: { summary: "Agent guide as markdown (also: Accept: text/markdown on / and /about)", responses: { "200": { description: "text/markdown" } } } },
@@ -224,7 +225,7 @@ export function queryParamsToMcpArgs(args: Record<string, unknown>): URLSearchPa
   return sp;
 }
 
-export function mcpToolsList(opts: { facilitate?: boolean } = {}): unknown {
+export function mcpToolsList(opts: { facilitate?: boolean; watchEnabled?: boolean } = {}): unknown {
   const all = {
     tools: [
       {
@@ -371,7 +372,11 @@ export function mcpToolsList(opts: { facilitate?: boolean } = {}): unknown {
     ],
   };
   // KM-002: facilitate_purchase is hidden while facilitation is paused.
-  return opts.facilitate ? all : { tools: all.tools.filter((t) => t.name !== "facilitate_purchase") };
+  // GO-2: watch_item stays out of production catalogs until WATCH_TOOL_ENABLED=1 (GO D8).
+  let tools = all.tools;
+  if (!opts.facilitate) tools = tools.filter((t) => t.name !== "facilitate_purchase");
+  if (!opts.watchEnabled) tools = tools.filter((t) => t.name !== "watch_item");
+  return { tools };
 }
 
 /** D8 draft: an UNSIGNED kind 420 "watch" need template. KlickyMart never signs for the caller and does not yet act on watches. */
@@ -405,6 +410,7 @@ export function createMcpHandler(deps: {
   getCheckoutMap?: (domain: string) => Promise<unknown>;
   recheckDomain?: (domain: string) => Promise<unknown>;
   buildExperienceNote?: (args: Record<string, unknown>) => { ok: true; value: Record<string, unknown> } | { ok: false; code: string; message: string };
+  watchEnabled?: boolean;
 }): McpHandler {
   return async (method, params, id) => {
     const base = { jsonrpc: "2.0" as const, id };
@@ -420,7 +426,7 @@ export function createMcpHandler(deps: {
         },
       };
     }
-    if (method === "tools/list") return { ...base, result: mcpToolsList({ facilitate: !!deps.facilitate }) };
+    if (method === "tools/list") return { ...base, result: mcpToolsList({ facilitate: !!deps.facilitate, watchEnabled: !!deps.watchEnabled }) };
     if (method === "tools/call") {
       const p = params as { name?: string; arguments?: Record<string, unknown> };
       if (p.name === "search_merchants") {
@@ -522,7 +528,9 @@ export function createMcpHandler(deps: {
         return { ...base, result: { content: [{ type: "text", text: JSON.stringify(b) }], structuredContent: b } };
       }
       if (p.name === "watch_item") {
-        const b = watchTemplate(p.arguments ?? {});
+        const b = deps.watchEnabled
+          ? watchTemplate(p.arguments ?? {})
+          : { served: false, reason: "watch_item is not active yet" };
         return { ...base, result: { content: [{ type: "text", text: JSON.stringify(b) }], structuredContent: b } };
       }
       if (p.name === "check_domain" && (deps.checkDomainZip || deps.checkDomain)) {

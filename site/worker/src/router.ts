@@ -28,7 +28,7 @@ import { mcpToolsList } from "./mcp";
 import { addKnownBrands } from "./product-quality";
 import { experienceTemplate, loadAggregates, parseExperience, storeExperience } from "./experience";
 import { buildChart } from "./chart";
-import { checkExtras, checkoutOf } from "./explain";
+import { checkExtras, checkoutKnown, checkoutOf } from "./explain";
 import type { Snapshot } from "./index-mem";
 import { rowsToSnapshot, snapshotFromJson } from "./index-mem";
 import { normalize } from "./normalize";
@@ -43,7 +43,7 @@ import { validateClaimDomain, hexToNpub } from "./claim";
 import { licenseMetaBlock, licenseResponseHeaders } from "./license-meta";
 import { buildKlickymartWellKnown, buildNostrWellKnown } from "./agent-capabilities";
 import { buildSummaryJson } from "./summary-json";
-import { buildLlmsCompact, buildLlmsTxt, withLlmsLinks } from "./llms";
+import { buildLlmsCompact, buildLlmsTxt, listedMcpTools, withLlmsLinks, type McpListOpts } from "./llms";
 import { CHANGELOG_CATEGORIES, CHANGELOG_ENTRIES, renderChangelogMarkdown } from "./changelog-data";
 import { computeStateReport } from "./state-report";
 import { checkDomain, checkTrustFields } from "./check";
@@ -63,7 +63,7 @@ import { loadShipPolicies } from "./delivered";
 import { takedownEnabled, takedownInfo } from "./takedown";
 import { linkoutsEnabled, linkoutsFor, linkoutsHtml } from "./linkouts";
 import { getCommunity, ingestStats } from "./community";
-import { planEdgeCache, readEdgeCache, writeEdgeCache } from "./edge-cache";
+import { negotiateHome, planEdgeCache, readEdgeCache, writeEdgeCache } from "./edge-cache";
 import { withRequestMemoScope } from "./request-memo";
 import { relayList, checkProof, bindProof, INGEST_NOTE, type Ev } from "./relay-ingest";
 import { storeBindings } from "./pay-binding";
@@ -197,6 +197,8 @@ export interface Env {
   KM_DELIVERED_PRICE?: string;
   /** M4 S6 (default OFF): static Amazon/Target search links (never fetched; each store's own terms passed along). */
   KM_LINKOUTS?: string;
+  /** GO-2: "1" lists the draft watch_item MCP tool. Default off until GO D8 ships. */
+  WATCH_TOOL_ENABLED?: string;
   /** M4 S7 (default OFF): /takedown page + intake contact. Hides recorded in takedown_hides apply regardless. */
   KM_TAKEDOWN?: string;
   /** M2: KlickyMart result-signing secret key (wrangler secret, 64 hex). Never logged or echoed. Lifecycle is M3. */
@@ -352,6 +354,44 @@ export function resetSnapshotCache(): void {
   metaCheckedAt = 0;
   cachedMetaVersion = "";
   resetCatalogAssetsCache();
+}
+
+const HOME_LINK = `</llms.txt>; rel="describedby", </.well-known/mcp/server-card.json>; rel="service-desc", </openapi.json>; rel="alternate"; type="application/openapi+json"`;
+
+/** Compact machine card for Accept: application/json on GET /. Counts come from the snapshot only. */
+export function homeDiscoveryCard(snap: Snapshot, origin: string): Record<string, unknown> {
+  let crawled = 0;
+  let checkout_mapped = 0;
+  let btc_private = 0;
+  for (const row of snap.rows) {
+    if (row.status === "crawled") crawled++;
+    const raw = parseRaw(row.raw_json);
+    if (checkoutKnown(row, raw)) checkout_mapped++;
+    if (row.btc !== null && row.btc >= 3) btc_private++;
+  }
+  const ep = (p: string) => `${origin}${p}`;
+  return {
+    name: "KlickyMart",
+    description: "Public, signed map of which online stores software agents can reach, how far guest checkout gets, payment methods, and Bitcoin privacy. Read-only discovery; no key.",
+    llms_txt: ep("/llms.txt"),
+    llms_full_txt: ep("/llms-full.txt"),
+    mcp: ep("/mcp"),
+    mcp_server_card: ep("/.well-known/mcp/server-card.json"),
+    openapi: ep("/openapi.json"),
+    agent_card: ep("/.well-known/agent-card.json"),
+    endpoints: {
+      "/q": ep("/q"),
+      "/check": ep("/check"),
+      "/offers": ep("/offers"),
+      "/landed": ep("/landed"),
+      "/alternatives": ep("/alternatives"),
+      "/submit": ep("/submit"),
+      "/reviews": ep("/reviews"),
+      "/local.json": ep("/local.json"),
+      "/export.ndjson": ep("/export.ndjson"),
+    },
+    summary: { records: snap.rows.length, crawled, checkout_mapped, btc_private },
+  };
 }
 
 function apiHeaders(version: string, filterMs: number): Record<string, string> {
@@ -546,7 +586,7 @@ export function localPageHeaders(): Record<string, string> {
 let knownMcpToolNames: ReadonlySet<string> | undefined;
 function knownMcpToolNamesSet(): ReadonlySet<string> {
   if (!knownMcpToolNames) {
-    const list = mcpToolsList({ facilitate: true }) as { tools: { name: string }[] };
+    const list = mcpToolsList({ facilitate: true, watchEnabled: true }) as { tools: { name: string }[] };
     knownMcpToolNames = new Set(list.tools.map((t) => t.name));
   }
   return knownMcpToolNames;
@@ -646,6 +686,18 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   const snap = await loadSnapshot(env);
   const shell = buildPageShell(snap, env, url);
   const accept0 = request.headers.get("Accept") ?? "";
+  const mcpListOpts: McpListOpts = { facilitate: facilitationEnabled(env), watchEnabled: env.WATCH_TOOL_ENABLED === "1" };
+  // Negotiate before the HTML visit read. A JSON home must not pay visitsToday, and must not re-enter handleRequest.
+  if (request.method === "GET" && path === "/" && negotiateHome(accept0) === "json") {
+    return Response.json(homeDiscoveryCard(snap, origin), {
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Vary": "Accept",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "public, max-age=60",
+      },
+    });
+  }
   if (request.method === "GET" && (accept0.includes("text/html") || !accept0) && !path.includes(".")) {
     shell.agentVisitsToday = await visitsToday(env.DB);
   }
@@ -1250,7 +1302,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     else {
       const qs = await queuedStatus(env.DB, String(res.body.domain ?? url.searchParams.get("domain") ?? ""));
       if (qs.queued) Object.assign(res.body, { queued: true, trust_tier: "unverified", trust_label: "Unverified · community-submitted", src: "community", submission: `${origin}/submit/${qs.submission}`, crawl_state: qs.state });
-      else res.body.submit = { hint: "Not indexed. To suggest it, POST /submit {domain} (or MCP submit_store). Nothing is submitted unless you ask.", url: `${origin}/submit` };
+      else if (typeof res.body.submit !== "string") {
+        res.body.submit = `${origin}/submit`;
+        res.body.mcp_tool = "submit_store";
+      }
       try { const pd = String(res.body.domain ?? "").replace(/^www\./, ""); const pv = env.KV ? await env.KV.get<{ queued_at: string }>(`pending:${pd}`, "json") : null;
         if (pv) Object.assign(res.body, { pending_crawl: { status: "pending check", queued_at: pv.queued_at, note: "Surfaced by a live search or an agent's note; KlickyBot will check robots.txt first, then terms, then public pages." }, community_notes: `${origin}/reviews?domain=${pd}` }); } catch { /* KV optional */ }
     }
@@ -1452,7 +1507,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   // Site-audit 10-31 P2: markdown for agents (Accept: text/markdown on / or /about, or /index.md) and security.txt.
-  if (request.method === "GET" && (path === "/index.md" || ((path === "/" || path === "/about") && /text\/markdown/i.test(request.headers.get("accept") ?? "")))) {
+  if (request.method === "GET" && (path === "/index.md" || (path === "/" && negotiateHome(request.headers.get("accept")) === "markdown") || (path === "/about" && /text\/markdown/i.test(request.headers.get("accept") ?? "")))) {
     const md = await (await handleRequest(new Request(`${origin}/llms.txt`), env)).text();
     return new Response(md, { headers: { "Content-Type": "text/markdown; charset=utf-8", "Vary": "Accept", "Access-Control-Allow-Origin": "*", "Link": `<${origin}/>; rel="canonical"` } });
   }
@@ -1462,21 +1517,21 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/llms.txt") {
     const relays = (env.RELAY_URLS ?? "").replace(/[\[\]"]/g, "").split(",").map((x) => x.trim()).filter(Boolean);
-    return new Response(withLlmsLinks(buildLlmsCompact(origin, env.CONTACT || "bot@klickymart.com", relays, siteTipAddress(env)), origin), { headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+    return new Response(withLlmsLinks(buildLlmsCompact(origin, env.CONTACT || "bot@klickymart.com", relays, siteTipAddress(env), mcpListOpts), origin, listedMcpTools(mcpListOpts).length), { headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   }
 
   if (path === "/llms-full.txt") {
     // Site-audit 10-31 + Beacon Step 1: full reference guide, then every MCP tool with its input schema, then the API path list.
     const relays = (env.RELAY_URLS ?? "").replace(/[\[\]"]/g, "").split(",").map((x) => x.trim()).filter(Boolean);
-    const base = withLlmsLinks(buildLlmsTxt(origin, env.CONTACT || "bot@klickymart.com", relays, aTagFor("example.com") ?? undefined, siteTipAddress(env)), origin);
-    const tools = (mcpToolsList({ facilitate: facilitationEnabled(env) }) as { tools: { name: string; description?: string; inputSchema?: unknown }[] }).tools;
+    const base = withLlmsLinks(buildLlmsTxt(origin, env.CONTACT || "bot@klickymart.com", relays, aTagFor("example.com") ?? undefined, siteTipAddress(env), mcpListOpts), origin, listedMcpTools(mcpListOpts).length);
+    const tools = listedMcpTools(mcpListOpts);
     const oa = buildOpenApi(origin, activeFlags()) as { paths?: Record<string, Record<string, { summary?: string; description?: string }>> };
     const toolTxt = tools.map((t) => `### ${t.name}\n${t.description ?? ""}\n\nInput schema:\n${JSON.stringify(t.inputSchema ?? {}, null, 1)}\n`).join("\n");
     const pathTxt = Object.entries(oa.paths ?? {}).map(([p, ops]) => Object.entries(ops).map(([m, o]) => `- ${m.toUpperCase()} ${origin}${p}: ${(o.summary ?? o.description ?? "").split("\n")[0]}`).join("\n")).join("\n");
     return new Response(`${base}\n\n## MCP tools (${tools.length}) at ${origin}/mcp\n\n${toolTxt}\n## HTTP API paths (from ${origin}/openapi.json)\n\n${pathTxt}\n\n## Crawl rubric\nField-by-field rubric: https://github.com/FloppyKit/klickymart/blob/main/CRAWL-RUBRIC.md\n`, { headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   }
 
-  if (path === "/.well-known/agent-card.json") {
+  if (path === "/.well-known/agent-card.json" || path === "/.well-known/agent.json") {
     return Response.json({
       name: "KlickyMart",
       description: "Public, signed map of which online stores software agents can reach, checkout depth, payment methods, and landed cost. Read-only, no key, CC0 data.",
@@ -1503,7 +1558,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/.well-known/mcp/server-card.json") {
-    const tools = (mcpToolsList({ facilitate: facilitationEnabled(env) }) as { tools: { name: string; description?: string }[] }).tools;
+    const tools = listedMcpTools(mcpListOpts);
     return Response.json({
       $schema: "https://static.modelcontextprotocol.io/schemas/mcp-server-card/v1.json",
       name: "com.klickymart/klickymart", title: "KlickyMart", version: snap.version,
@@ -1529,7 +1584,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/.well-known/mcp.json") {
-    return Response.json({ name: "KlickyMart", url: "/mcp", transport: "streamable-http (stateless, JSON responses only)", tools: (mcpToolsList({ facilitate: facilitationEnabled(env) }) as { tools: { name: string }[] }).tools.map((t) => t.name), llms_txt: "/llms.txt" }, { headers: apiHeaders(snap.version, 0) });
+    return Response.json({ name: "KlickyMart", url: "/mcp", transport: "streamable-http (stateless, JSON responses only)", tools: listedMcpTools(mcpListOpts).map((t) => t.name), llms_txt: "/llms.txt" }, { headers: apiHeaders(snap.version, 0) });
   }
 
   // Glama connector claim (public token bound to FloppyKit Glama account). Domain file covers com.klickymart; endpoint file is the hosted-URL check.
@@ -1638,6 +1693,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       submitReview: async (event, dryRun) => submitReview(env, snap, event, dryRun, request.headers.get("cf-connecting-ip")),
       submitStore: async (args: Record<string, unknown>) => handleSubmit({ ...args, submitter: args.agent_name ? { agent_name: args.agent_name } : (args.submitter as never) }, "mcp", args.dry_run === true),
       facilitate: !facilitationEnabled(env) ? undefined : async (args) => { const known = new Set([...snap.rows.map((r) => r.d), SELFTEST_DOMAIN]); return facilitate(env, args as FacilitateInput, (d) => known.has(d), request.headers.get("cf-connecting-ip") ?? "mcp"); },
+      watchEnabled: mcpListOpts.watchEnabled,
       getReviews: async (domain) => ({ domain, a: aTagFor(domain.toLowerCase()), reviews: await getReviews(env.DB, domain.toLowerCase()), community: await getCommunity(env.DB, domain.toLowerCase(), crawlerHex, inStoreOnly(snap)) }),
       getRecord: async (domain) => {
         const row = snap.rows.find((r) => r.d === domain.toLowerCase());
@@ -1738,7 +1794,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const params = validated.ok ? validated.params : {};
       if (q) params.q = q.toLowerCase();
       const result = querySnapshot(snap, { ...params, limit: 20 });
-      return new Response(renderHome(snap, origin, q, result.items, shell).replace("</main>", `${linkoutsEnabled(env) ? linkoutsHtml(q) : ""}</main>`), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" } });
+      return new Response(renderHome(snap, origin, q, result.items, shell).replace("</main>", `${linkoutsEnabled(env) ? linkoutsHtml(q) : ""}</main>`), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60", "Vary": "Accept", "Link": HOME_LINK } });
     }
     if (path === "/dashboard") {
       const validated = validateQueryParams(url.searchParams);

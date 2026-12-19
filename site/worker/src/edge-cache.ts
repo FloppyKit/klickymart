@@ -56,7 +56,8 @@ const CONFIG_KEYS = [
 export function configTag(env: Record<string, unknown>): string {
   return CONFIG_KEYS.map((k) => `${k}=${env[k] === undefined || env[k] === null ? "" : String(env[k])}`).join("&");
 }
-const VERSION = "v1";
+/** v2: GET / gained a JSON discovery variant. Old v1 entries must not be served across that body change. */
+const VERSION = "v2";
 
 export interface CachePlan { key: string; ttl: number; route: string }
 
@@ -70,6 +71,52 @@ function sortedJson(v: unknown): string {
 
 const one = (v: string | null) => (v === null || v === "" ? null : v);
 const truthy = (v: string | null) => v !== null && (v === "1" || v === "true");
+type AcceptRange = { type: string; sub: string; q: number };
+
+function parseAccept(header: string): AcceptRange[] {
+  const out: AcceptRange[] = [];
+  for (const part of header.split(",")) {
+    const bits = part.trim().split(";").map((s) => s.trim()).filter(Boolean);
+    const media = (bits[0] ?? "").toLowerCase();
+    if (!media) continue;
+    const [type, sub] = media.split("/");
+    if (!type || !sub) continue;
+    let q = 1;
+    for (const p of bits.slice(1)) {
+      const m = /^q=([0-9.]+)$/i.exec(p);
+      if (!m) continue;
+      const n = Number(m[1]);
+      q = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+    }
+    out.push({ type, sub, q });
+  }
+  return out;
+}
+
+function explicitQ(ranges: AcceptRange[], type: string, sub: string): number | null {
+  let best: number | null = null;
+  for (const r of ranges) {
+    if (r.type === type && r.sub === sub) best = best === null ? r.q : Math.max(best, r.q);
+  }
+  return best;
+}
+
+/** One negotiator for GET / (handler and cache key). JSON wins only on an explicit
+ * application/json preference over text/html. Star-slash-star and application/json;q=0.1 stay HTML.
+ * text/markdown wins when it is listed and not outranked, so Accept: text/markdown stays markdown. */
+export function negotiateHome(accept: string | null | undefined): "markdown" | "json" | "html" {
+  const ranges = parseAccept(accept ?? "");
+  const md = explicitQ(ranges, "text", "markdown");
+  const json = explicitQ(ranges, "application", "json");
+  const html = explicitQ(ranges, "text", "html");
+  const star = explicitQ(ranges, "*", "*");
+  const htmlQ = html !== null ? html : (star !== null && (json === null || star > json) ? star : 0);
+  const jsonExplicit = json !== null && json > htmlQ && (json >= 1 || html !== null);
+  if (md !== null && md > 0 && md >= (json ?? 0) && (html === null || md >= html) && !(jsonExplicit && json > md)) return "markdown";
+  if (jsonExplicit && (md === null || json! >= md)) return "json";
+  return "html";
+}
+
 /** Which representation the route is about to build. Bodies differ by it, so it is part of the key. */
 export function variantOf(sp: URLSearchParams, accept: string, kind: "q" | "check" | "alternatives" | "chart" | "home"): string {
   const f = sp.get("format");
@@ -79,7 +126,7 @@ export function variantOf(sp: URLSearchParams, accept: string, kind: "q" | "chec
     if (f === "json") return "json";
     return /text\/html/i.test(accept) ? "html" : "json";
   }
-  if (kind === "home") return /text\/markdown/i.test(accept ?? "") ? "markdown" : "html";
+  if (kind === "home") return negotiateHome(accept);
   if (kind === "check") {
     const d = sp.get("domain");
     const batch = sp.get("domains");
@@ -281,12 +328,12 @@ export async function readEdgeCache(plan: CachePlan): Promise<Response | null> {
   if (store) {
     try {
       const hit = await store.match(plan.key);
-      if (hit) return withMarker(hit, "hit");
+      if (hit) return withMarker(hit, "hit", plan);
     } catch { /* cache errors never fail a request */ }
   }
   const m = memory.get(plan.key);
   if (m) {
-    if (Date.now() - m.at < m.ttl * 1000) return withMarker(new Response(m.body.slice(0), { status: m.status, headers: m.headers }), "hit");
+    if (Date.now() - m.at < m.ttl * 1000) return withMarker(new Response(m.body.slice(0), { status: m.status, headers: m.headers }), "hit", plan);
     memory.delete(plan.key);
   }
   return null;
@@ -297,7 +344,8 @@ export async function writeEdgeCache(plan: CachePlan, res: Response): Promise<vo
   const out = new Response(res.body, res);
   out.headers.set("Cache-Control", `public, max-age=${plan.ttl}`);
   out.headers.delete("Set-Cookie");
-  out.headers.delete("Vary");
+  // Keep Vary. The Cache API key is synthetic; Cloudflare's HTTP cache sees the public URL.
+  // Deleting Vary let one GET / representation poison the other (HTML, markdown, JSON).
   if (store) {
     try { await store.put(plan.key, out.clone()); return; } catch { /* fall through to the isolate map */ }
   }
@@ -308,9 +356,16 @@ export async function writeEdgeCache(plan: CachePlan, res: Response): Promise<vo
 }
 
 /** Hit marker, so a caller can tell a cache hit from a fresh render without diffing bodies. Bodies are unchanged. */
-function withMarker(res: Response, marker: "hit" | "miss"): Response {
+const VARY_ACCEPT_ROUTES = new Set(["/", "/q", "/check", "/merchant", "/chart", "/alternatives"]);
+
+function withMarker(res: Response, marker: "hit" | "miss", plan?: CachePlan): Response {
   const out = new Response(res.body, res);
   out.headers.set("X-KM-Edge-Cache", marker);
+  if (plan && VARY_ACCEPT_ROUTES.has(plan.route)) {
+    const vary = out.headers.get("Vary");
+    if (!vary) out.headers.set("Vary", "Accept");
+    else if (!vary.split(",").some((v) => v.trim().toLowerCase() === "accept")) out.headers.set("Vary", `${vary}, Accept`);
+  }
   return out;
 }
 

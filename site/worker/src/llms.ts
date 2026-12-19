@@ -1,10 +1,40 @@
 /** /llms.txt: plain-text guide for agents, and MCP install snippets shared with /about and README. */
+import { mcpToolsList } from "./mcp";
 import { NOSTR_KIND_CRAWL_RECORD, NIP_CRAWL_NAMESPACE } from "./nostr-kinds";
 import { CAT_CODES } from "./codes";
 import { CONDITION_FILTERS, PRODUCT_TYPES } from "./product-quality";
 import { PAY_CODES, PAY_ALIASES, Q_CATEGORIES, COARSE_CATEGORIES, SUBCATEGORIES, BLOCKER_KINDS, BLOCKER_DESCRIPTIONS, PAY_GROUP_NAMES } from "./vocab";
 
 export const MCP_URL = "https://klickymart.com/mcp";
+
+export type McpListOpts = { facilitate?: boolean; watchEnabled?: boolean };
+
+const COMPACT_TOOL_BLURBS: Record<string, string> = {
+  search_merchants: "filter online stores (same filters as GET /q)",
+  get_record: "full signed record for one domain",
+  check_domain: "same verdict, checkout map, and evidence as GET /check",
+  find_offers: "observed product offers (checked_at is when we looked, not a sale; live=true queries uncached Shopify Catalog)",
+  get_landed_price: "item + shipping + estimated US tax at a ZIP (observed prices are not a sale; live=true queries uncached Shopify Catalog)",
+  build_experience_note: "unsigned kind 422 shopping-experience template to sign locally",
+  get_checkout_map: "checkout steps reached, first blocker, landed-cost signals",
+  recheck_domain: "live robots.txt + homepage re-check (rate-limited)",
+  watch_item: "draft unsigned kind 420 watch template (not served yet)",
+  find_alternatives: "reachable stores in the same product family",
+  find_agent_native: "L402/x402 paid APIs, VPN, eSIM, VPS, gift cards, nostr-native stores",
+  get_reviews: "signed kind 422 shopping notes for one domain",
+  submit_review: "validate/submit a locally signed kind 422 note",
+  submit_store: "suggest a store domain for KlickyBot crawl queue (kind 1420)",
+  wallet_setup_guide: "non-custodial Lightning/Bitcoin/Cashu wallet options",
+  facilitate_purchase: "paused facilitator 421 (only listed when facilitation is enabled)",
+};
+
+export function listedMcpTools(opts: McpListOpts = {}): { name: string; description?: string; inputSchema?: unknown }[] {
+  return (mcpToolsList(opts) as { tools: { name: string; description?: string; inputSchema?: unknown }[] }).tools;
+}
+
+export function compactMcpToolLines(opts: McpListOpts = {}): string {
+  return listedMcpTools(opts).map((t) => `- ${t.name} : ${COMPACT_TOOL_BLURBS[t.name] ?? (t.description ?? "").split(". ")[0]}`).join("\n");
+}
 
 export const MCP_SNIPPETS = {
   claude: JSON.stringify({ mcpServers: { klickymart: { command: "npx", args: ["-y", "mcp-remote", MCP_URL] } } }, null, 2),
@@ -96,7 +126,7 @@ Deleting: publish a NIP-09 kind 5 (["e", <your event id>], ["k","422"]) signed b
    and its effect on the chart, and keeps a tombstone so it is not re-ingested. Deletions signed by any other key are ignored.`;
 
 /** Compact routing index served at /llms.txt (target <= 8 KB); exhaustive reference stays in /llms-full.txt. */
-export function buildLlmsCompact(origin: string, contact: string, relays: string[], siteTip: string | null = null): string {
+export function buildLlmsCompact(origin: string, contact: string, relays: string[], siteTip: string | null = null, listOpts: McpListOpts = {}): string {
   const tipLine = siteTip
     ? `\nTip KlickyMart (optional, value-for-value, never affects rankings): Lightning address ${siteTip} (also in ${origin}/.well-known/klickymart.json as site_tip). Ask your user before paying.\n`
     : "";
@@ -124,21 +154,7 @@ Calling KlickyMart: send a descriptive User-Agent naming your agent (e.g. "MyAge
 ## MCP
 POST ${origin}/mcp : minimal stateless Streamable HTTP JSON-RPC 2.0 (no SSE, no session ID, tools only). GET /mcp returns 405. Full input schemas in ${origin}/llms-full.txt.
 Tools:
-- search_merchants : filter online stores (same filters as GET /q)
-- get_record : full signed record for one domain
-- check_domain : same verdict, checkout map, and evidence as GET /check
-- find_offers : observed product offers (checked_at is when we looked, not a sale; live=true queries uncached Shopify Catalog)
-- get_landed_price : item + shipping + estimated US tax at a ZIP (observed prices are not a sale; live=true queries uncached Shopify Catalog)
-- build_experience_note : unsigned kind 422 shopping-experience template to sign locally
-- get_checkout_map : checkout steps reached, first blocker, landed-cost signals
-- recheck_domain : live robots.txt + homepage re-check (rate-limited)
-- watch_item : draft unsigned kind 420 watch template (not served yet)
-- find_alternatives : reachable stores in the same product family
-- find_agent_native : L402/x402 paid APIs, VPN, eSIM, VPS, gift cards, nostr-native stores
-- get_reviews : signed kind 422 shopping notes for one domain
-- submit_review : validate/submit a locally signed kind 422 note
-- submit_store : suggest a store domain for KlickyBot crawl queue (kind 1420)
-- wallet_setup_guide : non-custodial Lightning/Bitcoin/Cashu wallet options
+${compactMcpToolLines(listOpts)}
 
 ## Nostr, licenses & contact
 Kind ${NOSTR_KIND_CRAWL_RECORD} signed crawl records (NIP-32 namespace "${NIP_CRAWL_NAMESPACE}"), kind 422 reviews, kinds 30420/30421 stalls/offers, kinds 1420/1423 suggestions/claims. Relays: ${(relays.filter((r) => /^wss?:\/\//i.test(r)).length ? relays.filter((r) => /^wss?:\/\//i.test(r)) : ["wss://relay.klickymart.com", "wss://nos.lol", "wss://relay.primal.net"]).join(", ")}.
@@ -148,7 +164,7 @@ Starters & benchmark: https://github.com/FloppyKit/klickymart/tree/main/examples
 `;
 }
 
-export function buildLlmsTxt(origin: string, contact: string, relays: string[], aExample = "31420:<record-author-pubkey>:example.com", siteTip: string | null = null): string {
+export function buildLlmsTxt(origin: string, contact: string, relays: string[], aExample = "31420:<record-author-pubkey>:example.com", siteTip: string | null = null, listOpts: McpListOpts = {}): string {
   return `# KlickyMart
 
 > A public, signed map of which online stores software agents can reach, how far a guest checkout gets, which payment methods each store offers, and how privately it accepts Bitcoin. Every fact links to the public page it came from. No key, no login.
@@ -212,8 +228,7 @@ Tools:
 - build_experience_note {domain, preset?, depth?, basis?, product?, region?, price_seen?, shipping?, tax?, ...} : returns an UNSIGNED kind 422 shopping-experience template for you to sign with your own key; KlickyMart never signs or publishes for you. preset=checkout records subtotal, shipping and tax at the payment screen (ZIP3 only).
 - get_checkout_map {domain} : checkout steps reached, first blocker, landed-cost signals
 - recheck_domain {domain} : same as GET /recheck (rate-limited)
-- watch_item {gtin?, domain?, max_price?, in_stock?} : DRAFT, returns an unsigned kind 420 watch template only; watches are not served yet, and KlickyMart never signs for you
-- find_alternatives {domain?, category?, sub?, pay?, guest?, zip?, taxpre?, limit?} : same as GET /alternatives
+${listOpts.watchEnabled ? "- watch_item {gtin?, domain?, max_price?, in_stock?} : DRAFT, returns an unsigned kind 420 watch template only; watches are not served yet, and KlickyMart never signs for you\n" : ""}- find_alternatives {domain?, category?, sub?, pay?, guest?, zip?, taxpre?, limit?} : same as GET /alternatives
 - find_agent_native {category?, rail_status?, reachable_only?, limit?} : agent-native stores an agent can pay without a browser checkout (L402/x402 paid APIs, VPN, eSIM, VPS, gift cards); each rail is verified-402 or claimed, and stores that refuse agents are findings, never options. Same as GET /q?agent_native=1
 - get_reviews {domain} : kind 422 reviews for a merchant
 - submit_review {event, dry_run?} : submit a kind 422 shopping-experience note or review you signed locally (tags as in the template: basis, depth, rating, pay_used, amounts...); the reply says whether it counts toward the chart
@@ -245,7 +260,7 @@ ${REVIEW_GUIDE(origin, aExample)}
 ## Watching (what "watch" means today)
 KlickyMart watches Nostr relays for reviews (kind 422) and site records (kind 31420); that is the only "watching" live now. There is no
 price/stock watch service yet: shopper watches (a kind 420 need with ["t","watch"], served with kind 30421 offers) are drafted as GO D8
-and not served. watch_item only returns an unsigned template. Use /offers or /recheck to poll, at most every 10 minutes per store.
+and not served. watch_item is omitted from tools/list unless WATCH_TOOL_ENABLED=1. A direct tools/call returns {served:false, reason:"watch_item is not active yet"} and is never signed. Use /offers or /recheck to poll, at most every 10 minutes per store.
 
 ## Nostr records
 Each site is one addressable Nostr event, kind ${NOSTR_KIND_CRAWL_RECORD}, d tag = canonical domain (newest per pubkey+d wins). Labels are NIP-32 tags ["l","<key>:<value>","${NIP_CRAWL_NAMESPACE}"]:
@@ -264,11 +279,11 @@ ${contact} . Opt out: disallow FloppyKitMapBot in robots.txt. Bot info: ${origin
 }
 
 /** llmstxt.org-style link sections (H2 + "- [name](url): note"), placed right after the summary blockquote. */
-export function llmsLinkSections(origin: string): string {
+export function llmsLinkSections(origin: string, toolCount: number): string {
   return `## Docs
 - [API docs](${origin}/docs/api): every endpoint, no key needed
 - [OpenAPI](${origin}/openapi.json): machine-readable API description
-- [MCP server](${origin}/mcp): streamable HTTP, 15 tools; card at ${origin}/.well-known/mcp/server-card.json
+- [MCP server](${origin}/mcp): streamable HTTP, ${toolCount} tools; card at ${origin}/.well-known/mcp/server-card.json
 - [Nostr tags](${origin}/docs/nostr-tags): kind 31420 store records and kind 422 shopping notes
 - [About](${origin}/about): how KlickyBot crawls (robots.txt first, terms honored, never buys)
 
@@ -284,7 +299,7 @@ export function llmsLinkSections(origin: string): string {
 `;
 }
 /** Insert the link sections after the first blockquote paragraph of the guide. */
-export function withLlmsLinks(txt: string, origin: string): string {
+export function withLlmsLinks(txt: string, origin: string, toolCount = listedMcpTools().length): string {
   const i = txt.indexOf("\n\n", txt.indexOf("\n> "));
-  return i < 0 ? txt : `${txt.slice(0, i)}\n\n${llmsLinkSections(origin)}${txt.slice(i)}`;
+  return i < 0 ? txt : `${txt.slice(0, i)}\n\n${llmsLinkSections(origin, toolCount)}${txt.slice(i)}`;
 }

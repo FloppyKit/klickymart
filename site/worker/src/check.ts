@@ -9,6 +9,8 @@ import { checkExtras, checkoutOf, deriveVerdict, checkoutKnown } from "./explain
 
 export type Verdict = "reachable" | "checkout-blocked" | "agents-not-welcome" | "blocked-tos" | "error" | "not-in-index";
 
+const GITHUB_SUGGEST = "https://github.com/FloppyKit/klickymart/issues/new?template=suggest-site.yml";
+
 export function normalizeDomainInput(input: string): string | null {
   let s = input.trim().toLowerCase();
   if (!s) return null;
@@ -24,7 +26,21 @@ export function checkDomain(snap: Snapshot, input: string, origin: string): { ok
   const candidates = [d, d.startsWith("www.") ? d.slice(4) : `www.${d}`];
   const row = snap.rows.find((r) => candidates.includes(r.d)) ?? findRow(snap, d);
   if (!row) {
-    return { ok: true, body: { domain: d, verdict: "not-in-index", message: "not in index yet", live_crawl: false, suggest: "https://github.com/FloppyKit/klickymart/issues/new?template=suggest-site.yml" } };
+    return {
+      ok: true,
+      body: {
+        domain: d,
+        verdict: "not-in-index",
+        message: "not in index yet",
+        live_crawl: false,
+        suggest: `${origin}/submit`,
+        submit: `${origin}/submit`,
+        mcp_tool: "submit_store",
+        key_required: false,
+        github_issue: GITHUB_SUGGEST,
+        submit_note: "Not indexed. POST /submit {domain} or call MCP submit_store. Nothing is submitted unless you ask. No key required.",
+      },
+    };
   }
   const raw = parseRaw(row.raw_json);
   const c = rowToCompact(row, origin) as unknown as { pay: { online: string[]; instore: string[]; unscoped: string[] } };
@@ -65,6 +81,14 @@ export function checkDomain(snap: Snapshot, input: string, origin: string): { ok
       live_crawl: false,
       ...(anJson(row.d) ? { agent_native: anJson(row.d) } : {}),
       protocols: { ...protocolsOf(row.d, raw), note: PROTOCOLS_NOTE },
+      ...(row.status === "crawled" && !checkoutKnown(row, raw) ? {
+        next_step: {
+          checkout_known: false,
+          recheck_domain: `${origin}/recheck?domain=${encodeURIComponent(row.d)}`,
+          mcp_tools: ["recheck_domain", "build_experience_note", "submit_review"],
+          note: "Checkout depth was not established. recheck_domain refreshes robots.txt and the homepage (rate-limited). After you visit, build_experience_note and submit_review share a signed kind 422 checkout observation. Signing stays on your side.",
+        },
+      } : {}),
     },
   };
 }
