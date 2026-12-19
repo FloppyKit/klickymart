@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { env, SELF } from "cloudflare:test";
-import { agentFamily, shopperSplit, SIMULATED_SHOPPER_FLOOR } from "../src/agent-visits";
+import { AGENT_FAMILIES, agentFamily, clearVisitsTodayCache, shopperSplit, SIMULATED_SHOPPER_FLOOR, utcDay, visitsToday } from "../src/agent-visits";
 import { normalizeDomainInput } from "../src/check";
 import { MCP_SNIPPETS } from "../src/llms";
 import { mcpToolsList } from "../src/mcp";
@@ -154,5 +154,76 @@ describe("agent visits", () => {
   it("drives landscape shopper attributes", async () => {
     const h = await (await SELF.fetch("https://example.com/about", { headers: { Accept: "text/html" } })).text();
     expect(h).toMatch(/data-agent-visits="\d+" data-shoppers-real="\d+" data-shoppers-simulated="\d+"/);
+  });
+
+  it("splits /mcp by method and tool, maps clientInfo, and keeps self out of external counts", async () => {
+    expect(AGENT_FAMILIES.length).toBeLessThanOrEqual(20);
+    const day = utcDay();
+    const n = async (path: string, family: string) => Number((await env.DB.prepare("SELECT COALESCE(SUM(n),0) AS n FROM agent_visits WHERE day = ? AND path = ? AND family = ?").bind(day, path, family).first<{ n: number }>())?.n ?? 0);
+    const nPath = async (path: string) => Number((await env.DB.prepare("SELECT COALESCE(SUM(n),0) AS n FROM agent_visits WHERE day = ? AND path = ?").bind(day, path).first<{ n: number }>())?.n ?? 0);
+    const get405 = await nPath("/mcp:get_405");
+    const init = await n("/mcp:initialize", "openbot");
+    const initCurl = await n("/mcp:initialize", "curl");
+    const listed = await n("/mcp:tools/list", "curl");
+    const called = await n("/mcp:call/check_domain", "curl");
+    const unknown = await n("/mcp:call/_unknown", "curl");
+    const selfCall = await n("/mcp:call/check_domain", "self");
+    const note = await n("/mcp:notification", "curl");
+    const other = await n("/mcp:other", "curl");
+
+    expect((await SELF.fetch("https://example.com/mcp")).status).toBe(405);
+    const initRes = await mcp({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", clientInfo: { name: "OpenBot ShopBot", version: "1" } } }, "curl/8.0");
+    expect(initRes.status).toBe(200);
+    expect((await mcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, "curl/8.0")).status).toBe(200);
+    expect((await mcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "check_domain", arguments: { domain: "nope.test" } } }, "curl/8.0")).status).toBe(200);
+    expect((await mcp({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "not_a_real_tool", arguments: {} } }, "curl/8.0")).status).toBe(200);
+    expect((await mcp({ jsonrpc: "2.0", method: "notifications/initialized" }, "curl/8.0")).status).toBe(202);
+    expect((await mcp({ jsonrpc: "2.0", id: 5, method: "ping" }, "curl/8.0")).status).toBe(200);
+    const selfRes = await SELF.fetch("https://example.com/mcp", { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": "curl/8.0", "X-KM-Source": "Self" }, body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "check_domain", arguments: { domain: "nope.test" } } }) });
+    expect(selfRes.status).toBe(200);
+    await SELF.fetch("https://example.com/q?limit=1", { headers: { "User-Agent": "FloppyKitSelf/km-smoke", "CF-Connecting-IP": "198.51.100.8" } });
+
+    expect(await nPath("/mcp:get_405")).toBe(get405 + 1);
+    expect(await n("/mcp:initialize", "openbot")).toBe(init + 1);
+    expect(await n("/mcp:initialize", "curl")).toBe(initCurl);
+    expect(await n("/mcp:tools/list", "curl")).toBe(listed + 1);
+    expect(await n("/mcp:call/check_domain", "curl")).toBe(called + 1);
+    expect(await n("/mcp:call/_unknown", "curl")).toBe(unknown + 1);
+    expect(await n("/mcp:notification", "curl")).toBe(note + 1);
+    expect(await n("/mcp:other", "curl")).toBe(other + 1);
+    expect(await n("/mcp:call/check_domain", "self")).toBe(selfCall + 1);
+
+    const { results } = await env.DB.prepare("SELECT * FROM agent_visits").all();
+    const dump = JSON.stringify(results);
+    expect(dump).not.toContain("OpenBot ShopBot");
+    expect(dump).not.toContain("FloppyKitSelf");
+    expect(dump).not.toContain("198.51.100.8");
+    expect(dump).not.toContain("not_a_real_tool");
+    expect(dump).not.toContain("X-KM-Source");
+
+    clearVisitsTodayCache();
+    const before = await visitsToday(env.DB);
+    await SELF.fetch("https://example.com/q?limit=1", { headers: { "User-Agent": "curl/8.0", "X-KM-Source": "self" } });
+    await SELF.fetch("https://example.com/mcp");
+    clearVisitsTodayCache();
+    expect(await visitsToday(env.DB)).toBe(before);
+    await SELF.fetch("https://example.com/check?domain=nope.test", { headers: { "User-Agent": "curl/8.0" } });
+    clearVisitsTodayCache();
+    expect(await visitsToday(env.DB)).toBe(before + 1);
+
+    const s = await (await SELF.fetch("https://example.com/stats/agents.json")).json<{
+      day: string; total_today: number; by_family: Record<string, number>; by_path: Record<string, number>;
+      last_7_days: { day: string; n: number }[]; shoppers: { real: number; simulated: number; total: number }; privacy: string;
+      external_tool_calls_today: number; mcp_handshakes_today: number; self_today: number; by_mcp_tool: Record<string, number>;
+    }>();
+    for (const k of ["day", "total_today", "by_family", "by_path", "last_7_days", "shoppers", "privacy", "external_tool_calls_today", "mcp_handshakes_today", "self_today", "by_mcp_tool"] as const) expect(s[k]).toBeDefined();
+    expect(s.by_mcp_tool.check_domain).toBeGreaterThanOrEqual(1);
+    expect(s.by_mcp_tool._unknown).toBeGreaterThanOrEqual(1);
+    expect(s.self_today).toBeGreaterThanOrEqual(2);
+    expect(s.mcp_handshakes_today).toBeGreaterThanOrEqual(1);
+    expect(s.external_tool_calls_today).toBeGreaterThanOrEqual(1);
+    expect(s.by_family.self).toBeGreaterThanOrEqual(2);
+    const pathsIncludingSelf = Object.entries(s.by_path).reduce((sum, [p, n]) => sum + (p.startsWith("/mcp:call/") || p === "/q" || p === "/check" || p === "/llms.txt" || p === "/export.ndjson" ? n : 0), 0);
+    expect(s.external_tool_calls_today).toBeLessThan(pathsIncludingSelf);
   });
 });
