@@ -35,6 +35,7 @@ export interface ParsedCrawlRecord {
     labels: string[];
     record: Record<string, unknown>;
 }
+/** Unknown tags, including optional inert tls_proof, are not read here. inspectTlsProof shape-checks that tag and always leaves tls_proof_verified false. */
 export declare function parseCrawlRecordEvent(ev: unknown, opts?: {
     acceptLegacyNamespace?: boolean;
 }): ParseResult<ParsedCrawlRecord>;
@@ -123,6 +124,7 @@ export interface ParsedTaskAcceptance {
     payout_proof: string | null;
     note: string;
 }
+/** Unknown tags, including optional inert tls_proof, do not complete or pay a loop. inspectTlsProof never sets tls_proof_verified. */
 export declare function parseTaskAcceptanceEvent(ev: unknown): ParseResult<ParsedTaskAcceptance>;
 export interface DerivedTaskState {
     state: "open" | "submitted" | "completed";

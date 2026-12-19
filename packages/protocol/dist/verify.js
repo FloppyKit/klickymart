@@ -126,6 +126,7 @@ function cleanOptStr(v, maxLen) {
         return undefined;
     return s;
 }
+/** Unknown tags, including optional inert tls_proof, are not read here. inspectTlsProof shape-checks that tag and always leaves tls_proof_verified false. */
 export function parseCrawlRecordEvent(ev, opts = {}) {
     const v = verifyNostrEvent(ev, NOSTR_KIND_CRAWL_RECORD);
     if (!v.ok)
@@ -447,6 +448,7 @@ export function parseTaskFulfillmentEvent(ev) {
         value: { id: e.id, pubkey: e.pubkey, created_at: e.created_at, need_id: needId, owner_pubkey: owner, note: e.content.trim() },
     };
 }
+/** Unknown tags, including optional inert tls_proof, do not complete or pay a loop. inspectTlsProof never sets tls_proof_verified. */
 export function parseTaskAcceptanceEvent(ev) {
     const v = verifyNostrEvent(ev, NOSTR_KIND_ACCEPTANCE);
     if (!v.ok)
