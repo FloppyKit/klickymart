@@ -2,7 +2,7 @@
 
 Portable [Agent Skill](https://agentskills.io/specification) for the KlickyMart check, shop, report loop. Generic, no personal data, no API key. MIT-licensed, same terms as the repository `LICENSE`.
 
-It works with OpenBot, Claude Code, Codex, and any other MCP-capable agent. Instructions are in [`SKILL.md`](SKILL.md).
+It works with OpenBot, Claude Code, Codex, and any other MCP-capable agent. Instructions are in [`SKILL.md`](SKILL.md). The live tools it uses include `search_merchants` (`ready: true`, HTTPS `GET /q?ready=1`), `find_agent_native` (`verified_only: true`), and `flag_stale_checkout` (`POST /recheck-request`). `GET /agent-native.json` is verified-versus-claimed counts, not the store list. Confirm with the user before any spend and before `submit_review`. Tips never move rank.
 
 ## Use it
 
