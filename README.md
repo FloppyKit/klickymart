@@ -12,6 +12,7 @@ Status: live map at [klickymart.com](https://klickymart.com). This repository ho
 - `crawler/KNOWN-LIMITATIONS.md`: known limitations.
 - `site/bot/index.html`: the crawler info and opt-out page, served at https://klickymart.com/bot.
 - `site/`: KlickyMart web app (Worker, API, dashboard). See [site/README.md](site/README.md).
+- [`examples/skills/shop-with-klickymart/`](examples/skills/shop-with-klickymart/SKILL.md): portable MIT Agent Skill for the check, shop, report loop.
 
 ## Use it from an agent (MCP)
 
@@ -68,6 +69,8 @@ Plain HTTP: `GET /check?domain=example.com` answers "can my agent shop here?" fr
 ## Agent starters & pre-flight benchmark
 
 Zero-dependency starter snippets (`curl`, Python stdlib, Node MCP) and a reproducible read-only pre-flight benchmark live in [`examples/agent-starters/`](examples/agent-starters/README.md) and [`examples/benchmark/preflight_bench.mjs`](examples/benchmark/preflight_bench.mjs).
+
+The same loop as a drop-in Agent Skill (OpenBot, Claude Code, Codex, or any MCP client; no personal data, no API key) is [`examples/skills/shop-with-klickymart/`](examples/skills/shop-with-klickymart/SKILL.md), MIT-licensed with the rest of this repository.
 
 ## Crawler guardrails
 - Honest user agent: `FloppyKitMapBot/0.2 (+https://klickymart.com/bot)`. No stealth plugins or fingerprint changes, no proxies or IP rotation.

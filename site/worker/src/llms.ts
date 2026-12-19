@@ -301,6 +301,7 @@ export function llmsLinkSections(origin: string, toolCount: number): string {
 
 ## Optional
 - [Full guide](${origin}/llms-full.txt): this file plus MCP tool schemas, the OpenAPI path list and the crawl rubric
+- [Shop skill](https://github.com/FloppyKit/klickymart/tree/main/examples/skills/shop-with-klickymart): MIT check-shop-report loop
 `;
 }
 /** Insert the link sections after the first blockquote paragraph of the guide. */
