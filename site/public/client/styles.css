@@ -72,3 +72,13 @@ button.is-on { border-color: var(--accent); }
 .km-card, .km-note, .km-status, .km-banner { overflow-wrap: anywhere; }
 .km-card img { width: 160px; height: 160px; background: #fff; }
 .km-status { margin: 0.75rem; }
+.km-arb-equiv {
+  background: #5a1212;
+  color: #ffd0d0;
+  border: 2px solid #ff5a5a;
+  font-weight: 700;
+  padding: 0.8rem;
+  border-radius: 8px;
+}
+.km-arb-side { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.km-arb-side > * { flex: 1 1 12rem; }

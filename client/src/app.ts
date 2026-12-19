@@ -42,9 +42,10 @@ import {
   type StoreFilters,
 } from "./stores.js";
 import { newestByKey, type Ingested } from "./verify-ingest.js";
+import { onArbitrationAction, renderArbitrationPanel, resetArbiterUi, signerCanEncrypt, type PrivateEvidenceSigner } from "./arbitration.js";
 import { nip99ToOfferView, type ParsedCrawlRecord, type ParsedNip99Listing, type ParsedStall, type ParsedStallOffer, type ParsedTaskAcceptance, type ParsedTaskNeed } from "@klickymart/protocol";
 
-type ViewName = "stalls" | "tasks" | "stores";
+type ViewName = "stalls" | "tasks" | "stores" | "arbitration";
 
 interface AppState {
   profile: RelayProfile;
@@ -245,7 +246,7 @@ function banner(): HTMLElement {
 
 function viewNav(): HTMLElement {
   const nav = el("nav", { className: "km-views" });
-  for (const [id, label] of [["stalls", "Local Stalls & Offers"], ["tasks", "Family Task Board"], ["stores", "Store Directory"]] as const) {
+  for (const [id, label] of [["stalls", "Local Stalls & Offers"], ["tasks", "Family Task Board"], ["stores", "Store Directory"], ["arbitration", "Arbitration"]] as const) {
     const b = button(label, `view-${id}`);
     if (state.view === id) b.classList.add("is-on");
     nav.append(b);
@@ -258,6 +259,7 @@ function renderMain(): void {
   main.replaceChildren();
   if (state.view === "stalls") main.append(stallView());
   else if (state.view === "tasks") main.append(taskView());
+  else if (state.view === "arbitration") main.append(arbitrationView());
   else main.append(storeView());
   paintCurrent();
 }
@@ -265,7 +267,24 @@ function renderMain(): void {
 function paintCurrent(): void {
   if (state.view === "stalls") paintStalls();
   else if (state.view === "tasks") paintTasks();
-  else paintStores();
+  else if (state.view === "stores") paintStores();
+}
+
+function arbitrationView(): HTMLElement {
+  return renderArbitrationPanel({
+    crawlerListCoord: state.crawlerListCoord,
+    viewerPubkey: sessionPubkey(state.session),
+    canEncrypt: signerCanEncrypt(privateSigner()),
+  });
+}
+
+function privateSigner(): PrivateEvidenceSigner | null {
+  if (state.session.kind === "nip07") {
+    const nostr = (globalThis as unknown as { nostr?: PrivateEvidenceSigner }).nostr;
+    return nostr ?? null;
+  }
+  if (state.session.kind === "nip46") return state.session.memory.signer;
+  return null;
 }
 
 function stallView(): HTMLElement {
@@ -708,12 +727,26 @@ async function handleClick(ev: Event): Promise<void> {
   if (!t) return;
   const id = t.dataset.testid ?? "";
   try {
-    if (id === "view-stalls" || id === "view-tasks" || id === "view-stores") {
+    if (id === "view-stalls" || id === "view-tasks" || id === "view-stores" || id === "view-arbitration") {
       state.view = id.slice(5) as ViewName;
       renderShell();
       if (state.view === "stalls") await refreshShelf();
       if (state.view === "tasks") await refreshBoard();
       if (state.view === "stores") await refreshStores();
+      return;
+    }
+    if (id.startsWith("arb-")) {
+      const status = await onArbitrationAction(id, {
+        profile: state.profile,
+        viewerPubkey: sessionPubkey(state.session),
+        crawlerListCoord: state.crawlerListCoord,
+        storage: localStorage,
+        sign: (draft) => signTemplate(state.session, draft),
+        publish: async (event) => { await onPublish(event); },
+        signer: privateSigner(),
+      });
+      renderShell();
+      if (status) setStatus(status);
       return;
     }
     if (id === "apply-relays") {
@@ -988,6 +1021,7 @@ function boot(): void {
       if (parsed.length) state.trusted = parsed;
     }
   } catch { /* keep default crawler pubkey */ }
+  resetArbiterUi(localStorage);
   installBunkerWipe(() => state.session, (s) => { state.session = s; });
   const root = document.getElementById("app");
   if (!root) return;

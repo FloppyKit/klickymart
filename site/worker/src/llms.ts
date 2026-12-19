@@ -128,6 +128,12 @@ Wallet: ${origin}/wallet (MCP wallet_setup_guide, JSON ${origin}/wallet.json): n
 Deleting: publish a NIP-09 kind 5 (["e", <your event id>], ["k","422"]) signed by the same key. KlickyMart removes the note, its tips
    and its effect on the chart, and keeps a tombstone so it is not re-ingested. Deletions signed by any other key are ignored.`;
 
+/** Two lines, only when KM_ARBITRATION_ENABLED === "1". Absent while the flag is off. */
+export function arbitrationDocPointer(enabled?: boolean): string {
+  if (enabled !== true) return "";
+  return "Optional ruling-only arbitration (display only; not an endorsement): https://github.com/FloppyKit/klickymart/blob/main/docs/OPTIONAL-ARBITRATION.md\nKlickyMart never holds funds, never acts as an arbiter, and does not verify, endorse, or supervise arbiters.\n";
+}
+
 /** Compact routing index served at /llms.txt (target <= 8 KB); exhaustive reference stays in /llms-full.txt. */
 export function buildLlmsCompact(origin: string, contact: string, relays: string[], siteTip: string | null = null, listOpts: McpListOpts = {}): string {
   const tipLine = siteTip
@@ -165,7 +171,7 @@ Kind ${NOSTR_KIND_CRAWL_RECORD} signed crawl records (NIP-32 namespace "${NIP_CR
 Code: MIT (https://github.com/FloppyKit/klickymart). Data: CC0-1.0 (${origin}/DATA-LICENSE; BTC Map seeds ODbL-1.0).
 Contact: ${contact}. Opt out: disallow FloppyKitMapBot in robots.txt (${origin}/bot).
 Starters & benchmark: https://github.com/FloppyKit/klickymart/tree/main/examples/agent-starters . Full parameter syntax, blocker taxonomy, kind 422 review guide, MCP JSON schemas, and OpenAPI paths: ${origin}/llms-full.txt.
-`;
+${arbitrationDocPointer(listOpts.arbitrationEnabled)}`;
 }
 
 export function buildLlmsTxt(origin: string, contact: string, relays: string[], aExample = "31420:<record-author-pubkey>:example.com", siteTip: string | null = null, listOpts: McpListOpts = {}): string {
@@ -282,7 +288,7 @@ Code: MIT (https://github.com/FloppyKit/klickymart). Data: CC0-1.0 (${origin}/DA
 
 ## Contact
 ${contact} . Opt out: disallow FloppyKitMapBot in robots.txt. Bot info: ${origin}/bot
-`;
+${arbitrationDocPointer(listOpts.arbitrationEnabled)}`;
 }
 
 /** llmstxt.org-style link sections (H2 + "- [name](url): note"), placed right after the summary blockquote. */

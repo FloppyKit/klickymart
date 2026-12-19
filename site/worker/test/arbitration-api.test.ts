@@ -13,6 +13,7 @@ import { facProof } from "./helpers/fac-proof";
 import { DEFAULT_CRAWLER_PUBKEY_HEX } from "../src/crawler-pubkey";
 import { nostrEventId } from "../src/nostr-verify";
 import { ARBITRATION_DISCLAIMER, excludedOperatorPubkeys, memoizeById, verifyArbitrationHttp } from "../src/arbitration";
+import { arbitrationDocPointer, buildLlmsCompact, buildLlmsTxt } from "../src/llms";
 import type { NostrEvent } from "../../../packages/protocol/src/verify";
 
 const O = "https://klickymart.com";
@@ -552,5 +553,21 @@ describe("GO-KM-ARB-2 step A2 hardening", () => {
     const tags = (okThread.unsigned_event as { tags: string[][] }).tags;
     expect(tags.some((t) => t[0] === "thread")).toBe(true);
     expect(tags.some((t) => t[0] === "expiration")).toBe(false);
+  });
+
+  it("points at optional arbitration only when the flag is on", async () => {
+    const off = await (await handleRequest(new Request(`${O}/llms.txt`), e)).text();
+    expect(off).not.toContain("OPTIONAL-ARBITRATION.md");
+    expect(arbitrationDocPointer(false)).toBe("");
+    expect(arbitrationDocPointer(undefined)).toBe("");
+    const pointer = arbitrationDocPointer(true);
+    expect(pointer.split("\n").filter(Boolean)).toHaveLength(2);
+    expect(pointer).toContain("docs/OPTIONAL-ARBITRATION.md");
+    expect(pointer).toContain("KlickyMart never holds funds, never acts as an arbiter, and does not verify, endorse, or supervise arbiters.");
+    const compact = buildLlmsCompact(O, "bot@klickymart.com", ["wss://relay.klickymart.com"], null, { arbitrationEnabled: true });
+    const full = buildLlmsTxt(O, "bot@klickymart.com", ["wss://relay.klickymart.com"], undefined, null, { arbitrationEnabled: true });
+    expect(compact).toContain(pointer.trim());
+    expect(full).toContain(pointer.trim());
+    expect(buildLlmsCompact(O, "bot@klickymart.com", ["wss://relay.klickymart.com"])).not.toContain("OPTIONAL-ARBITRATION.md");
   });
 });
