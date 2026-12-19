@@ -72,7 +72,7 @@ import { canonPay } from "./vocab";
 import { getReviews, parseReviewEvent, rateLimitCheck, storeReview, REVIEW_LIMITS } from "./reviews";
 import { crawlerPubkeyHexFromSnapshot } from "./crawler-pubkey";
 import { NOSTR_KIND_CRAWL_RECORD as K31420 } from "./nostr-kinds";
-import { agentStats, recordAgentVisit, visitsToday, utcDay } from "./agent-visits";
+import { agentStats, clientInfoName, mcpVisitPath, recordAgentVisit, visitsToday, utcDay } from "./agent-visits";
 import { buildPageShell, isPreviewDataMode } from "./render/page-shell";
 import { landscapeFromSnapshot, landscapeFormulaInputs } from "./landscape-metrics";
 import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
@@ -543,15 +543,33 @@ export function localPageHeaders(): Record<string, string> {
   };
 }
 
+let knownMcpToolNames: ReadonlySet<string> | undefined;
+function knownMcpToolNamesSet(): ReadonlySet<string> {
+  if (!knownMcpToolNames) {
+    const list = mcpToolsList({ facilitate: true }) as { tools: { name: string }[] };
+    knownMcpToolNames = new Set(list.tools.map((t) => t.name));
+  }
+  return knownMcpToolNames;
+}
+
+/** One agent_visits upsert. `/mcp` is stored as a method/tool sub-path, never the bare path, and never twice. */
+async function countVisit(db: D1Database | undefined, request: Request, path: string, parsedMcp: { method: string; params: unknown } | null): Promise<void> {
+  const visitPath = path === "/mcp" ? mcpVisitPath(request.method, parsedMcp, knownMcpToolNamesSet()) : path;
+  const info = path === "/mcp" && parsedMcp?.method === "initialize" ? clientInfoName(parsedMcp.params) : null;
+  await recordAgentVisit(db, visitPath, request.headers.get("User-Agent"), Date.now(), { source: request.headers.get("X-KM-Source"), clientInfoName: info });
+}
+
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
-  const plan = planEdgeCache(request, env, request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text().catch(() => ""));
+  const bodyText = request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text().catch(() => "");
+  const plan = planEdgeCache(request, env, bodyText);
   if (!plan) return withRequestMemo(request, env);
   const hit = await readEdgeCache(plan);
   if (hit) {
     // F1 B8: a cache hit still counts the visit. recordAgentVisit is ONE upsert (single statement) and only for the paths
-    // it counts (/mcp, /q, /check, /llms.txt, /export.ndjson); every other route writes nothing. The served body may show a
-    // visit count up to one TTL old, which is the staleness the cache already allows.
-    await recordAgentVisit(env.DB, new URL(request.url).pathname.replace(/\/$/, "") || "/", request.headers.get("User-Agent"));
+    // it counts (/mcp sub-paths, /q, /check, /llms.txt, /export.ndjson); every other route writes nothing. The served body
+    // may show a visit count up to one TTL old, which is the staleness the cache already allows.
+    const path = new URL(request.url).pathname.replace(/\/$/, "") || "/";
+    await countVisit(env.DB, request, path, path === "/mcp" && request.method === "POST" ? parseMcpRequest(bodyText ?? "") : null);
     return hit;
   }
   const res = await withRequestMemo(request, env);
@@ -618,7 +636,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return new Response(null, { headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" } });
   }
 
-  await recordAgentVisit(env.DB, path, request.headers.get("User-Agent"));
+  // /mcp is counted once, after the JSON-RPC body is parsed (POST) or inside the GET 405 handler.
+  if (path === "/mcp") {
+    if (request.method !== "GET" && request.method !== "POST") await countVisit(env.DB, request, path, null);
+  } else {
+    await countVisit(env.DB, request, path, null);
+  }
 
   const snap = await loadSnapshot(env);
   const shell = buildPageShell(snap, env, url);
@@ -1554,12 +1577,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/mcp" && request.method === "GET") {
+    await countVisit(env.DB, request, path, null);
     return new Response("MCP endpoint: POST JSON-RPC here (stateless Streamable HTTP, JSON responses; no SSE stream).", { status: 405, headers: { Allow: "POST, OPTIONS", "Access-Control-Allow-Origin": "*" } });
   }
 
   if (path === "/mcp" && request.method === "POST") {
     const body = await request.text();
     const parsed = parseMcpRequest(body);
+    await countVisit(env.DB, request, path, parsed);
     if (!parsed) return Response.json({ jsonrpc: "2.0", error: { code: -32700, message: "parse error" }, id: null });
     if (parsed.isNotification) return new Response(null, { status: 202, headers: { "Access-Control-Allow-Origin": "*" } });
     const handler = createMcpHandler({
