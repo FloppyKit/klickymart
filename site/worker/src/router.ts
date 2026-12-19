@@ -23,6 +23,7 @@ import { flagSummary, readFlagCache, refreshFlagCache, buildFlagStatic, FLAG_RUL
 import { loadCatalogEventsText, loadCatalogAgentNativeText, loadCatalogOffers, resetCatalogAssetsCache } from "./catalog-assets";
 import { applyMerchantOfferOverrides, handleMerchantOffersIngest, MERCHANT_OFFER_LIMITS } from "./merchant-offers";
 import { facilitate, facilitationEnabled, revokeFacilitated, FACILITATION_PAUSED_BODY, markFacilitatedHistory, FACILITATE_LIMITS, FACILITATE_NOTE, FACILITATOR_NPUB, FACILITATOR_PUBKEY, type FacilitateInput } from "./facilitate";
+import { arbitrationEnabled, arbitrationHeaders, buildArbitrationEvent, excludedOperatorPubkeys, payloadHasSecret, verifyArbitrationHttp, ARBITRATION_BODY_MAX, ARBITRATION_DISCLAIMER } from "./arbitration";
 import { curators, loadTips, perReviewer, summarize, TIP_BONUS_RULES } from "./tips";
 import { mcpToolsList } from "./mcp";
 import { addKnownBrands } from "./product-quality";
@@ -208,6 +209,8 @@ export interface Env {
   KM_LINKOUTS?: string;
   /** GO-2: "1" lists the draft watch_item MCP tool. Default off until GO D8 ships. */
   WATCH_TOOL_ENABLED?: string;
+  /** GO-KM-ARB-2: "1" enables POST /arbitration/verify and the two arbitration MCP tools. Default OFF until dogfood. */
+  KM_ARBITRATION_ENABLED?: string;
   /** M4 S7 (default OFF): /takedown page + intake contact. Hides recorded in takedown_hides apply regardless. */
   KM_TAKEDOWN?: string;
   /** M2: KlickyMart result-signing secret key (wrangler secret, 64 hex). Never logged or echoed. Lifecycle is M3. */
@@ -595,7 +598,7 @@ export function localPageHeaders(): Record<string, string> {
 let knownMcpToolNames: ReadonlySet<string> | undefined;
 function knownMcpToolNamesSet(): ReadonlySet<string> {
   if (!knownMcpToolNames) {
-    const list = mcpToolsList({ facilitate: true, watchEnabled: true }) as { tools: { name: string }[] };
+    const list = mcpToolsList({ facilitate: true, watchEnabled: true, arbitrationEnabled: true }) as { tools: { name: string }[] };
     knownMcpToolNames = new Set(list.tools.map((t) => t.name));
   }
   return knownMcpToolNames;
@@ -610,9 +613,18 @@ async function countVisit(db: D1Database | undefined, request: Request, path: st
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
   const earlyPath = new URL(request.url).pathname.replace(/\/$/, "") || "/";
+  if (earlyPath === "/arbitration/verify" && !arbitrationEnabled(env)) {
+    return Response.json({ error: "arbitration_disabled" }, { status: 404, headers: arbitrationHeaders() });
+  }
   let bodyText: string | undefined;
   if (request.method !== "GET" && request.method !== "HEAD") {
-    if (request.method === "POST" && earlyPath === "/mcp") {
+    if (request.method === "POST" && earlyPath === "/arbitration/verify") {
+      const capped = await readCapped(request.clone(), ARBITRATION_BODY_MAX);
+      if (capped === null) {
+        return Response.json({ ok: false, error: "too_large", disclaimer: ARBITRATION_DISCLAIMER }, { status: 413, headers: arbitrationHeaders() });
+      }
+      bodyText = capped;
+    } else if (request.method === "POST" && earlyPath === "/mcp") {
       const capped = await readCapped(request.clone(), MCP_BODY_MAX);
       if (capped === null) {
         return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "body too large" } }, { status: 413, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
@@ -707,7 +719,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   const snap = await loadSnapshot(env);
   const shell = buildPageShell(snap, env, url);
   const accept0 = request.headers.get("Accept") ?? "";
-  const mcpListOpts: McpListOpts = { facilitate: facilitationEnabled(env), watchEnabled: env.WATCH_TOOL_ENABLED === "1" };
+  const mcpListOpts: McpListOpts = { facilitate: facilitationEnabled(env), watchEnabled: env.WATCH_TOOL_ENABLED === "1", arbitrationEnabled: arbitrationEnabled(env) };
   // Negotiate before the HTML visit read. A JSON home must not pay visitsToday, and must not re-enter handleRequest.
   if (request.method === "GET" && path === "/" && negotiateHome(accept0) === "json") {
     return Response.json(homeDiscoveryCard(snap, origin), {
@@ -725,6 +737,25 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
   const crawlerHex = crawlerPubkeyHexFromSnapshot(snap, env.CRAWLER_PUBKEY_HEX);
   const aTagFor = (d: string) => (crawlerHex ? `${K31420}:${crawlerHex}:${d}` : null);
+  const arbitrationExcluded = () => excludedOperatorPubkeys(env, [crawlerHex]);
+
+  if (path === "/arbitration/verify") {
+    if (!arbitrationEnabled(env)) {
+      return Response.json({ error: "arbitration_disabled" }, { status: 404, headers: arbitrationHeaders() });
+    }
+    if (request.method !== "POST") {
+      return Response.json({ ok: false, error: "method_not_allowed", disclaimer: ARBITRATION_DISCLAIMER }, { status: 405, headers: { ...arbitrationHeaders(), Allow: "POST, OPTIONS" } });
+    }
+    const raw = await request.text();
+    const r = await verifyArbitrationHttp(raw, {
+      db: env.DB,
+      salt: env.SUBMIT_SALT ?? "",
+      ip: request.headers.get("cf-connecting-ip"),
+      productionSaltMissing: saltRequiredButMissing(env),
+      excludedOperatorPubkeys: arbitrationExcluded(),
+    });
+    return Response.json(r.body, { status: r.status, headers: arbitrationHeaders() });
+  }
 
   const tiersFor = async (ds: string[]): Promise<Map<string, TrustInfo>> => {
     const rawBy = new Map(snap.rows.map((r) => [r.d, r]));
@@ -1634,6 +1665,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     checkoutQuotes: env.CHECKOUT_QUOTES_ENABLED === "true",
     pendingQueue: env.PENDING_QUEUE_ENABLED === "true",
     facilitate: facilitationEnabled(env),
+    arbitration: arbitrationEnabled(env),
   });
 
   if (path === "/changelog.json" && request.method === "GET") {
@@ -1885,6 +1917,25 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       submitStore: async (args: Record<string, unknown>) => handleSubmit({ ...args, submitter: args.agent_name ? { agent_name: args.agent_name } : (args.submitter as never) }, "mcp", args.dry_run === true),
       facilitate: !facilitationEnabled(env) ? undefined : async (args) => { const known = new Set([...snap.rows.map((r) => r.d), SELFTEST_DOMAIN]); return facilitate(env, args as FacilitateInput, (d) => known.has(d), request.headers.get("cf-connecting-ip") ?? "mcp"); },
       watchEnabled: mcpListOpts.watchEnabled,
+      arbitrationEnabled: mcpListOpts.arbitrationEnabled,
+      verifyArbitration: async (args) => {
+        const raw = JSON.stringify({
+          events: args.events,
+          target_need_id: args.target_need_id,
+          target_fulfillment_id: args.target_fulfillment_id,
+        });
+        if (payloadHasSecret(args)) {
+          return { status: 400, body: { ok: false, error: "secret_sent", message: "never send a secret key", disclaimer: ARBITRATION_DISCLAIMER } };
+        }
+        return verifyArbitrationHttp(raw, {
+          db: env.DB,
+          salt: env.SUBMIT_SALT ?? "",
+          ip: request.headers.get("cf-connecting-ip"),
+          productionSaltMissing: saltRequiredButMissing(env),
+          excludedOperatorPubkeys: arbitrationExcluded(),
+        });
+      },
+      buildArbitration: (args) => buildArbitrationEvent(args, arbitrationExcluded()),
       getReviews: async (domain) => ({ domain, a: aTagFor(domain.toLowerCase()), reviews: await getReviews(env.DB, domain.toLowerCase()), community: await getCommunity(env.DB, domain.toLowerCase(), crawlerHex, inStoreOnly(snap)) }),
       getRecord: async (domain) => {
         const row = snap.rows.find((r) => r.d === domain.toLowerCase());
@@ -1902,7 +1953,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     for (const c of ((resp as { result?: { content?: { type?: string; text?: string }[] } }).result?.content ?? [])) if (c.type === "text" && !c.text?.trim()) c.text = "no matches: 0 results for these filters";
     const mcpTrust = parsed.method === "tools/call" && (parsed.params as { name?: string; arguments?: { trust?: unknown; fallback?: unknown } } | null)?.name === "check_domain"
       && ((parsed.params as { arguments?: { trust?: unknown; fallback?: unknown } }).arguments?.trust != null || (parsed.params as { arguments?: { trust?: unknown; fallback?: unknown } }).arguments?.fallback != null);
-    return Response.json(resp, { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", ...(mcpTrust ? { "Cache-Control": "private, no-store" } : {}) } });
+    const mcpTool = parsed.method === "tools/call" ? String((parsed.params as { name?: unknown } | null)?.name ?? "") : "";
+    const arbCall = mcpTool === "verify_arbitration_thread" || mcpTool === "build_arbitration_event";
+    return Response.json(resp, { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", ...(mcpTrust ? { "Cache-Control": "private, no-store" } : {}), ...(arbCall ? arbitrationHeaders() : {}) } });
   }
 
   // KM-011 + GO-KM-CLAIM-COPY: GET and POST /claim are a read-only lookup of stored claim rows. No outbound fetch, no

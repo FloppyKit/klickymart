@@ -49,6 +49,8 @@ KM_TRUST_SEED_NPUB = "npub132wd743y4jldsgy56k25zd7hl67g78zpl89drnnxt005qgm0mrjqf
 KM_DELIVERED_PRICE = "off"  # M4 S5: delivered price + observed shipping policies off by default
 KM_LINKOUTS = "off"  # M4 S6: static Amazon/Target links, never fetched
 KM_TAKEDOWN = "off"  # M4 S7: takedown page + intake
+# GO-KM-ARB-2: stateless POST /arbitration/verify + two MCP tools. Stays OFF until Matt dogfoods and flips it ON.
+KM_ARBITRATION_ENABLED = "0"
 KM_TRUST_RELAY = ""  # our own relay (wss://...) for kind-3/kind-1 reads; empty = trust job does nothing
 SITE_ORIGIN = "https://klickymart.com"
 SNAPSHOT_TTL_S = "60"
@@ -109,6 +111,8 @@ KM_TRUST_SEED_NPUB = "npub132wd743y4jldsgy56k25zd7hl67g78zpl89drnnxt005qgm0mrjqf
 KM_DELIVERED_PRICE = "off"  # M4 S5: delivered price + observed shipping policies off by default
 KM_LINKOUTS = "off"  # M4 S6: static Amazon/Target links, never fetched
 KM_TAKEDOWN = "off"  # M4 S7: takedown page + intake
+# GO-KM-ARB-2: stateless POST /arbitration/verify + two MCP tools. Stays OFF until Matt dogfoods and flips it ON.
+KM_ARBITRATION_ENABLED = "0"
 KM_TRUST_RELAY = "wss://relay.klickymart.com"  # our own relay (wss://...) for kind-3/kind-1 reads; empty = trust job does nothing
 SITE_ORIGIN = "https://klickymart.com"
 ENVIRONMENT = "production"  # R12-005: with this, a missing SUBMIT_SALT secret makes rate-limited endpoints return 503

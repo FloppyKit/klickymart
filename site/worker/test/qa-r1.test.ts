@@ -55,7 +55,7 @@ describe("round-1 fixes", () => {
       expect([...fullPaths].some((p) => p.startsWith(pre)), pre).toBe(true);
     const live = await j("/openapi.json");
     const livePaths = new Set(Object.keys(live.paths));
-    const gatedOffByDefault = new Set(["/takedown", "/takedown.json", "/open-store/keys", "/open-store/proof", "/landed/notes", "/pending.json"]);
+    const gatedOffByDefault = new Set(["/takedown", "/takedown.json", "/open-store/keys", "/open-store/proof", "/landed/notes", "/pending.json", "/arbitration/verify"]);
     expect([...new Set(routes)].filter((p) => !gatedOffByDefault.has(p) && !livePaths.has(p))).toEqual([]);
   });
   it("noise-cancelling / ANC / over-ear synonyms match offers and merchants", async () => {

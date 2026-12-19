@@ -7,7 +7,7 @@ import { PAY_CODES, PAY_ALIASES, Q_CATEGORIES, COARSE_CATEGORIES, SUBCATEGORIES,
 
 export const MCP_URL = "https://klickymart.com/mcp";
 
-export type McpListOpts = { facilitate?: boolean; watchEnabled?: boolean };
+export type McpListOpts = { facilitate?: boolean; watchEnabled?: boolean; arbitrationEnabled?: boolean };
 
 const COMPACT_TOOL_BLURBS: Record<string, string> = {
   search_merchants: "filter online stores (same filters as GET /q, including ready=1)",
@@ -27,6 +27,8 @@ const COMPACT_TOOL_BLURBS: Record<string, string> = {
   flag_stale_checkout: "unsigned crawler recheck queue for an indexed store (never public, ranking_weight 0)",
   wallet_setup_guide: "non-custodial Lightning/Bitcoin/Cashu wallet options",
   facilitate_purchase: "paused facilitator 421 (only listed when facilitation is enabled)",
+  verify_arbitration_thread: "cryptographic facts for a ruling-only thread (uncached; bound and error are not status; check arbiter_pubkey on your own kind 30000 list)",
+  build_arbitration_event: "unsigned arbiter tag or 30424/1424/1425 template; worker never signs; fulfiller must not echo an untrusted arbiter",
 };
 
 export function listedMcpTools(opts: McpListOpts = {}): { name: string; description?: string; inputSchema?: unknown }[] {
@@ -233,7 +235,7 @@ Tools:
 - get_checkout_map {domain} : checkout steps reached, first blocker, landed-cost signals
 - recheck_domain {domain} : same as GET /recheck (rate-limited)
 - flag_stale_checkout {domain, stage, blocker, note?} : unsigned rate-limited crawler recheck for an indexed store (POST /recheck-request). Never displayed publicly, ranking_weight 0, does not change reviews, trust, or rank. A signed kind 422 via build_experience_note + submit_review is the public field note (lud16 tips never move rank).
-${listOpts.watchEnabled ? "- watch_item {gtin?, domain?, max_price?, in_stock?} : DRAFT, returns an unsigned kind 420 watch template only; watches are not served yet, and KlickyMart never signs for you\n" : ""}- find_alternatives {domain?, category?, sub?, pay?, guest?, zip?, taxpre?, limit?} : same as GET /alternatives
+${listOpts.watchEnabled ? "- watch_item {gtin?, domain?, max_price?, in_stock?} : DRAFT, returns an unsigned kind 420 watch template only; watches are not served yet, and KlickyMart never signs for you\n" : ""}${listOpts.arbitrationEnabled ? "- verify_arbitration_thread {events, target_need_id?, target_fulfillment_id?} : cryptographic facts only (POST /arbitration/verify). Check arbiter_pubkey against your own NIP-51 kind 30000 list (d = klickymart-arbiters). Never trust a counterparty list. status is not consent: read bound and error. Not cached.\n- build_arbitration_event {type, ...} : UNSIGNED arbiter tag or 30424/1424/1425 template. Worker never signs. Shopping agents MUST NEVER sign a 1425 unless running as the designated arbiter key. Fulfiller tags require fulfiller_trusted_arbiters or explicit_untrusted_override.\n" : ""}- find_alternatives {domain?, category?, sub?, pay?, guest?, zip?, taxpre?, limit?} : same as GET /alternatives
 - find_agent_native {category?, rail_status?, verified_only?, reachable_only?, limit?} : agent-native stores an agent can pay without a browser checkout (L402/x402 paid APIs, VPN, eSIM, VPS, gift cards); each rail is verified-402 or claimed, and stores that refuse agents are findings, never options. verified_only=true keeps only stores whose paid-API or Lightning rail was verified by our own probe-402 (same predicate as rail_status=verified-402) and drops directory claims. Same as GET /q?agent_native=1
 - get_reviews {domain} : kind 422 reviews for a merchant
 - submit_review {event, dry_run?} : submit a kind 422 shopping-experience note or review you signed locally (tags as in the template: basis, depth, rating, pay_used, amounts...); the reply says whether it counts toward the chart
