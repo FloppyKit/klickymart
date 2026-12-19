@@ -44,15 +44,25 @@ export function invoiceFromChallenge(ch: string | null | undefined): string | nu
 }
 const overlay = new Map<string, AgentNative>();
 const PROBE_BY_D = new Map(PROBE_402.map((x) => [x.d, x]));
-/** #5/#33: what our own probe says about a listed paid-API rail, and whether a bolt11 invoice comes back without a browser. */
-export function railCheck(d: string): { bolt11_no_browser: Record<string, unknown>; listing_flag: { code: string; message: string } | null } | null {
+const defProbe = (x: { result?: string } | null | undefined) => !!x && ["verified-402", "no-402", "unreachable"].includes(String(x.result));
+/** Signed an_402 vs the later unsigned probe file: whichever definitive result is newer. */
+function probeSource(d: string): { a: AgentNative; result: RailState | null; proto: string | null; endpoint: string | null; http: number | null; ts: number | null; pr: (typeof PROBE_402)[number] | undefined } | null {
   const a = overlay.get(d); if (!a) return null;
   const pr = PROBE_BY_D.get(d);
-  // The signed record's an_402 and our later unsigned probe file (probe-402.ts): use whichever definitive result is newer.
-  const def = (x: { result?: string } | null | undefined) => !!x && ["verified-402", "no-402", "unreachable"].includes(String(x.result));
-  const usePr = !!pr && def(pr) && (!def(a.an_402) || (pr.ts ?? 0) > (a.an_402?.ts ?? 0));
+  const usePr = !!pr && defProbe(pr) && (!defProbe(a.an_402) || (pr.ts ?? 0) > (a.an_402?.ts ?? 0));
   const src = usePr ? { result: pr!.result as RailState, proto: pr!.proto, endpoint: pr!.endpoint, http: pr!.http, ts: pr!.ts } : a.an_402 ?? (pr ? { result: pr.result as RailState, proto: pr.proto, endpoint: pr.endpoint, http: pr.http, ts: pr.ts } : null);
-  const r = src?.result ?? null, proto = src?.proto ?? null, ep = src?.endpoint ?? pr?.endpoint ?? null, http = src?.http ?? null, ts = src?.ts ?? null;
+  return { a, result: src?.result ?? null, proto: src?.proto ?? null, endpoint: src?.endpoint ?? pr?.endpoint ?? null, http: src?.http ?? null, ts: src?.ts ?? null, pr };
+}
+/** Our own probe-402 saw HTTP 402 on an l402 or x402 rail. Directory claims never count. */
+export function verifiedPaidRail(d: string): boolean {
+  const s = probeSource(d);
+  return !!s && s.result === "verified-402" && s.http === 402 && (s.proto === "l402" || s.proto === "x402");
+}
+/** #5/#33: what our own probe says about a listed paid-API rail, and whether a bolt11 invoice comes back without a browser. */
+export function railCheck(d: string): { bolt11_no_browser: Record<string, unknown>; listing_flag: { code: string; message: string } | null } | null {
+  const src0 = probeSource(d); if (!src0) return null;
+  const { a, pr } = src0;
+  const r = src0.result, proto = src0.proto, ep = src0.endpoint, http = src0.http, ts = src0.ts;
   const verified = r === "verified-402" && http === 402 && proto === "l402";
   const claimsLn = a.an_cat === "l402" || a.an_rails.some((x) => /^(l402|lightning|ln|ln_invoice_no_browser|bolt11)$/.test(x));
   const invOk = verified && isBolt11Checksum(invoiceFromChallenge(pr?.challenge));
@@ -72,6 +82,30 @@ export function railCheck(d: string): { bolt11_no_browser: Record<string, unknow
 export function clearAgentNative(): void { overlay.clear(); }
 export function anOf(d: string): AgentNative | null { return overlay.get(d) ?? null; }
 export function anCount(): number { return overlay.size; }
+
+const SUMMARY_CATS = ["l402", "x402", "vpn", "esim", "vps-hosting", "gift-cards", "nostr-native", "agent-commerce"] as const;
+export interface AgentNativeCounts { verified: number; claimed: number; total: number }
+/** Bookmarkable verified-vs-claimed counts. verified = label verified-402 (our probe-402). claimed = everything else in the index, including no-402. Not a score. */
+export function agentNativeSummary(): { categories: Record<string, AgentNativeCounts>; totals: AgentNativeCounts; category_order: string[]; note: string } {
+  const categories: Record<string, AgentNativeCounts> = {};
+  const touch = (c: string) => (categories[c] ??= { verified: 0, claimed: 0, total: 0 });
+  for (const c of SUMMARY_CATS) touch(c);
+  for (const a of overlay.values()) {
+    const row = touch(a.an_cat);
+    if (a.label === "verified-402") row.verified++;
+    else row.claimed++;
+    row.total++;
+  }
+  const totals = { verified: 0, claimed: 0, total: 0 };
+  for (const row of Object.values(categories)) { totals.verified += row.verified; totals.claimed += row.claimed; totals.total += row.total; }
+  const extra = Object.keys(categories).filter((c) => !(SUMMARY_CATS as readonly string[]).includes(c)).sort();
+  return {
+    categories,
+    totals,
+    category_order: [...SUMMARY_CATS, ...extra],
+    note: "verified = our own unauthenticated probe-402 got a real HTTP 402 (label verified-402; never paid). claimed = a directory listing we have not confirmed that way, including probed no-402 and unchecked rows. Counts are not a score and do not rank stores. null is never read as false.",
+  };
+}
 
 export function fromRaw(raw: Record<string, unknown>): AgentNative | null {
   if (raw.agent_native !== true || typeof raw.an_cat !== "string") return null;

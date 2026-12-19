@@ -33,7 +33,7 @@ import type { Snapshot } from "./index-mem";
 import { rowsToSnapshot, snapshotFromJson } from "./index-mem";
 import { normalize } from "./normalize";
 import { ingestFromNdjsonText, persistIngest } from "./ingest";
-import { clearAgentNative, mergeAgentNative } from "./agent-native";
+import { agentNativeSummary, clearAgentNative, mergeAgentNative } from "./agent-native";
 import { querySnapshot, validateQueryParams } from "./query";
 import { rowToCompact, computeStats, parseRaw, suggestDomains } from "./records-api";
 import { buildOpenApi, createMcpHandler, parseMcpRequest, MCP_BODY_MAX, type OpenApiFlags } from "./mcp";
@@ -1417,6 +1417,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return Response.json(body, { headers: apiHeaders(snap.version, result.filter_ms) });
+  }
+
+  if (path === "/agent-native.json" && request.method === "GET") {
+    return Response.json({ ...licenseMetaBlock(), version: snap.version, ...agentNativeSummary() }, {
+      headers: { ...apiHeaders(snap.version, 0), "Cache-Control": "public, max-age=300" },
+    });
   }
 
   if (path === "/summary.json" && request.method === "GET") {

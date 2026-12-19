@@ -27,6 +27,79 @@ export function shipOf(raw: Record<string, unknown>): Ship {
   return { pre_pay: s.pre_pay ?? null, ships_us: s.ships_us ?? pol?.ships_us ?? null, free_min_usd: s.free_min_usd ?? guestFreeMin(pol?.rules), ...(s.pre_pay_ev ? { pre_pay_ev: s.pre_pay_ev } : {}), ...(s.ships_us_ev ? { ships_us_ev: s.ships_us_ev } : {}), ...(s.free_min_ev ? { free_min_ev: s.free_min_ev } : {}) };
 }
 
+/** Observed checkout_map stage -> the agent_readiness enum. Unrecognized stages stay null (not guessed). home is the
+ * probe's storefront stage (browse). shipform/shipping are the checkout form before payment. Not a score. */
+const STAGE_REACHED: Record<string, CheckoutStageReached> = {
+  none: "none", browse: "browse", home: "browse", product: "product", cart: "cart",
+  checkout: "checkout", shipform: "checkout", shipping: "checkout", paypage: "payment", payment: "payment",
+};
+export const CHECKOUT_STAGE_REACHED = ["none", "browse", "product", "cart", "checkout", "payment"] as const;
+export type CheckoutStageReached = (typeof CHECKOUT_STAGE_REACHED)[number];
+/** form-gate is the probe vocabulary's "not a block" (a field the probe does not fill). none means the probe recorded no blocker. */
+export const NOT_A_CHECKOUT_BLOCKER = new Set(["none", "form-gate"]);
+
+export function firstBlockerKind(raw: Record<string, unknown>): string | null {
+  const m = raw.checkout_map;
+  if (m && typeof m === "object") {
+    const fb = (m as { first_blocker?: unknown }).first_blocker;
+    if (fb && typeof fb === "object") {
+      const kind = (fb as { kind?: unknown }).kind;
+      return typeof kind === "string" && kind.trim() ? kind.trim() : null;
+    }
+    return null;
+  }
+  return typeof raw.block === "string" && raw.block.trim() ? raw.block.trim() : null;
+}
+
+export function checkoutStageReached(raw: Record<string, unknown>): CheckoutStageReached | null {
+  const m = raw.checkout_map;
+  if (!m || typeof m !== "object") return null;
+  const stage = (m as { stage?: unknown }).stage;
+  if (typeof stage !== "string" || !stage.trim()) return null;
+  return STAGE_REACHED[stage.trim()] ?? null;
+}
+
+function payObserved(raw: Record<string, unknown>): boolean {
+  for (const k of ["pay", "pay_online", "pay_instore", "pay_unscoped"]) {
+    const v = raw[k];
+    if (Array.isArray(v) && v.some((x) => typeof x === "string" && x.length > 0)) return true;
+  }
+  return false;
+}
+
+export interface AgentReadiness {
+  ready: boolean;
+  guest_confirmed: true | false | null;
+  checkout_stage_reached: CheckoutStageReached | null;
+  first_blocker: string | null;
+  shipping_shown_before_pay: true | false | null;
+  no_browser_pay: boolean;
+}
+
+/** Factual summary for /check and compact /q. ready matches GET /q?ready=1. No numeric score. null stays null. */
+export function agentReadiness(
+  row: { status: string; guest: number | null; co: number | null },
+  raw: Record<string, unknown>,
+  signals?: { no_browser_pay?: boolean; verified_paid_rail?: boolean },
+): AgentReadiness {
+  const guest_confirmed: true | false | null = row.guest === null || row.guest === undefined ? null : row.guest === 1;
+  const no_browser_pay = signals?.no_browser_pay === true;
+  const verifiedRail = signals?.verified_paid_rail === true || no_browser_pay;
+  const kind = firstBlockerKind(raw);
+  const noBlocker = kind !== null && NOT_A_CHECKOUT_BLOCKER.has(kind);
+  const guestPath = row.status === "crawled" && guest_confirmed === true && typeof row.co === "number" && row.co >= 2 && noBlocker;
+  const payOk = payObserved(raw) || verifiedRail;
+  const ready = row.status === "crawled" && (guestPath || no_browser_pay) && payOk;
+  return {
+    ready,
+    guest_confirmed,
+    checkout_stage_reached: checkoutStageReached(raw),
+    first_blocker: kind,
+    shipping_shown_before_pay: shipOf(raw).pre_pay,
+    no_browser_pay,
+  };
+}
+
 /** One source of truth for the headline store facts; every endpoint (check, alternatives, offers, MCP) uses this. */
 export function storeFacts(row: IndexRow) {
   const guest = row.guest === null ? null : row.guest === 1;

@@ -7,6 +7,7 @@ import { parseRaw, rowToCompact } from "./records-api";
 import { TRUST_SCOPE_NOTE } from "./submissions";
 import { checkExtras, checkoutOf, deriveVerdict, checkoutKnown } from "./explain";
 import { contributeHintFor } from "./demand";
+import { agentReadinessFor, unknownReadiness } from "./readiness";
 
 export type Verdict = "reachable" | "checkout-blocked" | "agents-not-welcome" | "blocked-tos" | "error" | "not-in-index";
 
@@ -41,6 +42,7 @@ export function checkDomain(snap: Snapshot, input: string, origin: string): { ok
         github_issue: GITHUB_SUGGEST,
         submit_note: "Not indexed. POST /submit {domain} or call MCP submit_store. Nothing is submitted unless you ask. No key required.",
         contribute_hint: contributeHintFor({ verdict: "not-in-index" }),
+        agent_readiness: unknownReadiness(),
       },
     };
   }
@@ -82,6 +84,7 @@ export function checkDomain(snap: Snapshot, input: string, origin: string): { ok
       record: `${origin}/records/${encodeURIComponent(row.d)}`,
       live_crawl: false,
       ...(anJson(row.d) ? { agent_native: anJson(row.d) } : {}),
+      agent_readiness: agentReadinessFor(row),
       protocols: { ...protocolsOf(row.d, raw), note: PROTOCOLS_NOTE },
       ...(row.status === "crawled" && !checkoutKnown(row, raw) ? {
         next_step: {

@@ -2,6 +2,7 @@
 import type { IndexRow } from "./index-mem";
 import { rowToCompact as coreRowToCompact } from "../../../packages/core/src/records-api";
 import { SITE_ENRICHER } from "./site-enricher";
+import { agentReadinessFor } from "./readiness";
 
 export {
   type CompactRecord,
@@ -16,5 +17,5 @@ export {
 } from "../../../packages/core/src/records-api";
 
 export function rowToCompact(row: IndexRow, origin: string) {
-  return coreRowToCompact(row, origin, SITE_ENRICHER);
+  return { ...coreRowToCompact(row, origin, SITE_ENRICHER), agent_readiness: agentReadinessFor(row) };
 }

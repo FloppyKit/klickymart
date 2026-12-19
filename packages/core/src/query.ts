@@ -1,4 +1,5 @@
 import type { CoreEnricher } from "./enricher.js";
+import { agentReadiness } from "./explain.js";
 import { canonPay, PAY_ALIASES, PAY_GROUP_NAMES, Q_CATEGORIES } from "./vocab.js";
 import { queryTokens } from "./search-terms.js";
 import { CATEGORY_MAP } from "./category-map.js";
@@ -66,6 +67,8 @@ export interface QueryParams {
   an_cat?: string;
   rail_status?: string;
   bolt11_no_browser?: 1;
+  /** ready=1: crawled, and (guest true with co>=2 and no checkout blocker, or verified bolt11_no_browser), and an observed pay method or verified l402/x402 rail. Not a score. */
+  ready?: 1;
   protocol?: string[];
   sort?: string[];
   limit?: number;
@@ -85,7 +88,7 @@ const DEFAULT_SORT = ["-btc", "-ag", "d"];
 export const KNOWN_PARAMS = new Set([
   "q", "status", "reachable", "btc", "btc_min", "btc_any", "pay", "pay_all", "pay_group",
   "scope", "no_ar", "ar", "ag_min", "co_min", "ease_min", "guest", "tos", "kyc", "cat", "category",
-  "sub", "ship_pre", "ships_us", "btc_indirect", "free_ship_max", "agent_native", "an_cat", "rail_status", "bolt11_no_browser", "protocol", "sort", "limit", "cursor", "fields", "format",
+  "sub", "ship_pre", "ships_us", "btc_indirect", "free_ship_max", "agent_native", "an_cat", "rail_status", "bolt11_no_browser", "ready", "protocol", "sort", "limit", "cursor", "fields", "format",
 ]);
 
 export function validateQueryParams(searchParams: URLSearchParams, enricher?: CoreEnricher): { ok: true; params: QueryParams } | { ok: false; param: string; message: string } {
@@ -297,6 +300,11 @@ export function validateQueryParams(searchParams: URLSearchParams, enricher?: Co
     if (bnb !== "1") return { ok: false, param: "bolt11_no_browser", message: "bolt11_no_browser must be 1 (stores where our probe got a bolt11 invoice from a plain HTTP request, never paid)" };
     params.bolt11_no_browser = 1;
   }
+  const ready = searchParams.get("ready");
+  if (ready !== null) {
+    if (ready !== "1") return { ok: false, param: "ready", message: "ready must be 1 (verified checkout-ready or verified no-browser pay; not a score)" };
+    params.ready = 1;
+  }
   const proto = searchParams.get("protocol");
   if (proto) {
     const ps = proto.toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
@@ -463,6 +471,10 @@ function matches(row: IndexRow, p: QueryParams, enricher?: CoreEnricher): boolea
 
   if (p.protocol?.length) { let rw: Record<string, unknown> = {}; try { rw = JSON.parse(row.raw_json ?? "{}"); } catch { /* */ } const fn = enricher?.hasProtocolForRow; if (!fn || !p.protocol.every((k) => fn(row.d, rw, k))) return false; }
   if (p.bolt11_no_browser && enricher?.railCheck?.(row.d)?.bolt11_no_browser.verified !== true) return false;
+  if (p.ready === 1) {
+    const noBrowser = enricher?.railCheck?.(row.d)?.bolt11_no_browser.verified === true;
+    if (!agentReadiness(row, rawOf(row), { no_browser_pay: noBrowser, verified_paid_rail: enricher?.verifiedPaidRail?.(row.d) === true }).ready) return false;
+  }
   if (p.agent_native !== undefined || p.an_cat || p.rail_status) {
     const a = enricher?.anOf?.(row.d) ?? null;
     if (p.agent_native !== undefined && (a !== null) !== (p.agent_native === 1)) return false;
