@@ -57,6 +57,9 @@ CONTACT = "bot@klickymart.com"
 RELAY_URLS = "wss://relay.klickymart.com,wss://nos.lol,wss://relay.primal.net"
 # Set PREVIEW_DATA = "1" in a preview deployment to load synthetic *.example records only.
 # PREVIEW_DATA = "0"
+# GO-KM-SWARM-3: operator swarm trust list. Set as a var or secret at deploy, not committed here.
+# KM_SWARM_TRUST_LIST = "30000:<64-hex-owner>:<d>"  # follow_sets lookup; not an edge-cache CONFIG_KEY
+# KM_SWARM_TRUSTED_PUBKEYS = ""  # CSV fallback of 64-hex keys, used only when the coordinate above is unset
 
 # Production: deploy with `wrangler deploy --env production` (custom domains; do not deploy from CI).
 [env.production]

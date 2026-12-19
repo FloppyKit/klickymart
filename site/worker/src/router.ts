@@ -39,6 +39,7 @@ import { rowToCompact, computeStats, parseRaw, suggestDomains } from "./records-
 import { buildOpenApi, createMcpHandler, parseMcpRequest, MCP_BODY_MAX, type OpenApiFlags } from "./mcp";
 import { readCapped } from "./capped-read";
 import { bearerOk, contributeHintFor, demandItemsFromChecks, handleFlagStale, isSelfDemandSource, readDemandQueue, recordDemand } from "./demand";
+import { buildSwarmWork, parseSwarmWorkQuery, swarmJsonBody, swarmNdjsonBody } from "./swarm-scheduler";
 import { keyRecordsEnabled } from "./key-records";
 import { snapshotDigestEnabled } from "./snapshot-tree";
 import { validateClaimDomain, hexToNpub } from "./claim";
@@ -167,6 +168,10 @@ export interface Env {
   /** GO-KM-D1-SCANS: edge cache for heavy public GETs; on by default, "0"/"off"/"false" turns it off. */
   KM_EDGE_CACHE?: string;
   INGEST_TOKEN?: string;
+  /** GO-KM-SWARM-3: 30000:<owner>:<d> looked up in follow_sets. Not an edge-cache key. */
+  KM_SWARM_TRUST_LIST?: string;
+  /** CSV of 64-hex swarm pubkeys used only when KM_SWARM_TRUST_LIST is unset. Not an edge-cache key. */
+  KM_SWARM_TRUSTED_PUBKEYS?: string;
   FIXTURE_NDJSON?: string;
   USE_TEST_FIXTURES?: string;
   PREVIEW_DATA?: string;
@@ -812,6 +817,27 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const rows = await readDemandQueue(env.DB);
     const body = rows.map((x) => JSON.stringify(x)).join("\n") + (rows.length ? "\n" : "");
     return new Response(body, { headers: { "Content-Type": "application/x-ndjson", ...noStore, "X-Count": String(rows.length), ...(rows.length ? {} : { "X-KM-Empty-OK": "1" }) } });
+  }
+  // Before the /submit/<id> catch-all below. Bearer header only; never a query-string token; never edge-cached.
+  if (path === "/submit/swarm-work.ndjson" && request.method === "GET") {
+    const noStore = { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" };
+    if (!env.INGEST_TOKEN) return Response.json({ ok: false, error: { code: "disabled", message: "swarm work pull is not enabled" } }, { status: 404, headers: noStore });
+    if (!bearerOk(request.headers.get("Authorization"), env.INGEST_TOKEN)) return Response.json({ ok: false, error: { code: "unauthorized", message: "Bearer token required" } }, { status: 401, headers: noStore });
+    const nowS = Math.floor(Date.now() / 1000);
+    const parsed = parseSwarmWorkQuery(url.searchParams, nowS);
+    if (!parsed.ok) return Response.json({ ok: false, error: { code: "bad_param", message: parsed.message } }, { status: 400, headers: noStore });
+    const built = await buildSwarmWork(env, parsed.q, nowS);
+    if (!built.ok) return Response.json({ ok: false, error: { code: "storage_unavailable", message: built.message } }, { status: built.status, headers: noStore });
+    if (parsed.q.format === "json") return Response.json(swarmJsonBody(built.result), { headers: noStore });
+    const nd = swarmNdjsonBody(built.result);
+    return new Response(nd.body, {
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        ...noStore,
+        "X-Count": String(nd.workLines),
+        ...(nd.workLines ? {} : { "X-KM-Empty-OK": "1" }),
+      },
+    });
   }
   if ((path === "/submit/queue.ndjson" || path === "/submit/queue.json") && request.method === "GET") {
     const st = url.searchParams.get("state") ?? "pending";

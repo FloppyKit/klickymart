@@ -292,6 +292,7 @@ function routeKey(request: Request, env: Record<string, unknown>, body?: string)
     if (path === "/offers") return { route: "/offers", key: offersKey(sp, accept) };
     if (path === "/tips.json" || path === "/curators.json" || path === "/flags.json") return { route: path, key: domainKey(path, sp) };
     if (path.startsWith("/records/") || path.startsWith("/merchant/")) return { route: path.startsWith("/records/") ? "/records" : "/merchant", key: pageKey(path, sp, accept) };
+    // /submit/swarm-work.ndjson is intentionally absent: INGEST_TOKEN-gated, Cache-Control no-store, never edge-cached.
     return null;
   }
   if (request.method === "POST" && path === "/mcp") return { route: "mcp", key: mcpKey(body ?? "") };
