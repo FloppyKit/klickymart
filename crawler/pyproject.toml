@@ -27,6 +27,7 @@ py-modules = [
   "nostr_tags",
   "url_redact",
   "publish_relay",
+  "klicky_scout",
   "crawl",
   "extract",
   "egress",

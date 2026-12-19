@@ -38,7 +38,7 @@ from url_redact import redact  # noqa: E402
 DEFAULT_NSEC = "/home/box/secrets/klickymart/crawler.nsec"
 DEFAULT_RECORDS = os.path.join(REPO, "data", "records.ndjson")
 # Kinds a mirror is expected to carry. Pre-signed input must be one of these.
-PUBLISH_KINDS = {31420, 30420, 30421, 30423, 420, 421, 422, 1420, 1423}
+PUBLISH_KINDS = {31420, 30420, 30421, 30423, 30425, 420, 421, 422, 1420, 1423, 1426}
 LOCAL_WS_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -621,9 +621,8 @@ class _WS:
                 return opcode, data
 
 
-def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
-    """Send one [\"EVENT\", event] and wait for [\"OK\", id, accepted, msg]."""
-    deadline = time.monotonic() + timeout
+def _open_ws(url: str, deadline: float):
+    """RFC 6455 upgrade. Caller closes the socket. Fail-closed on a bad handshake."""
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
@@ -632,7 +631,6 @@ def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
     if not path.startswith("/"):
         path = "/" + path
     sock = _tcp_connect(host, port, deadline)
-    ws = None
     try:
         if scheme == "wss":
             _arm_socket(sock, deadline)
@@ -654,7 +652,20 @@ def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
         status, headers, rest = _read_http_headers(sock, deadline)
         want = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
         _upgrade_ok(status, headers, want)
-        ws = _WS(sock, rest, deadline)
+        return sock, _WS(sock, rest, deadline)
+    except BaseException:
+        try:
+            sock.close()
+        except OSError:
+            pass
+        raise
+
+
+def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
+    """Send one [\"EVENT\", event] and wait for [\"OK\", id, accepted, msg]."""
+    deadline = time.monotonic() + timeout
+    sock, ws = _open_ws(url, deadline)
+    try:
         ws.send(0x1, json.dumps(["EVENT", ev], separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
         eid = str(ev.get("id") or "").lower()
         while True:
@@ -677,6 +688,74 @@ def _ws_publish(url: str, ev: dict, timeout: float = 20) -> bool:
             sock.close()
         except OSError:
             pass
+
+
+def fetch_events(relay_url: str, req_filter: dict, timeout_s: float = 15, max_events: int = 100) -> list:
+    """Bounded REQ/EOSE read. Drops any payload that fails BIP-340 verification.
+
+    Opens a read socket only. Does not publish. ``max_events`` is hard-capped at 100
+    and each message is already limited by ``MAX_MESSAGE_BYTES``.
+    """
+    url = validate_relay_url(relay_url)
+    if not isinstance(req_filter, dict):
+        raise ValueError("req_filter must be an object")
+    timeout_s = float(timeout_s)
+    if not (0 < timeout_s <= 60):
+        raise ValueError("timeout_s must be between 0 and 60 seconds")
+    cap = int(max_events)
+    if cap < 1:
+        raise ValueError("max_events must be positive")
+    cap = min(cap, 100)
+    filt = dict(req_filter)
+    authors = filt.get("authors")
+    if isinstance(authors, list):
+        filt["authors"] = [str(a).strip().lower() for a in authors[:200] if str(a).strip()]
+    sub = "km-scout-" + os.urandom(4).hex()
+    frame = json.dumps(["REQ", sub, filt], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(frame) > 65536:
+        raise ValueError("REQ filter is too large")
+    import bip340  # local import: publish dry-run does not need the signer
+
+    deadline = time.monotonic() + timeout_s
+    sock, ws = _open_ws(url, deadline)
+    out = []
+    kinds = filt.get("kinds")
+    try:
+        ws.send(0x1, frame)
+        while len(out) < cap:
+            if deadline - time.monotonic() <= 0:
+                break
+            try:
+                opcode, payload = ws.recv_data()
+            except TimeoutError:
+                break
+            if opcode != 0x1:
+                continue
+            try:
+                msg = json.loads(payload.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(msg, list) or not msg:
+                continue
+            kind = msg[0]
+            if kind in ("EOSE", "CLOSED"):
+                break
+            if kind != "EVENT" or len(msg) < 3 or not isinstance(msg[2], dict):
+                continue
+            ev = msg[2]
+            ok, _reason = bip340.verify_nostr_event(ev)
+            if not ok:
+                continue
+            if isinstance(kinds, list) and int(ev.get("kind", -1)) not in {int(k) for k in kinds}:
+                continue
+            out.append(ev)
+    finally:
+        ws.close()
+        try:
+            sock.close()
+        except OSError:
+            pass
+    return out
 
 
 def publish_live(relays: list, events: list) -> int:

@@ -8,6 +8,8 @@ Subcommands:
   verify      Verify signed kind-31420 NDJSON events (BIP-340 signature + tag/content parity)
   publish     Publish verified Nostr events to relays (dry-run by default; requires --publish)
   list-event  Build & sign a NIP-51 kind-30000 follow-set of trusted crawler pubkeys
+  request-freshness  Sign a kind-30425 scout-need (dry-run unless --publish)
+  scout       Honest freshness scout (kind 31420 + kind 1426; dry-run unless --publish)
 
 Key safety: secrets are loaded by file path only (--key-file or $KM_CRAWLER_NSEC),
 never accepted as a raw secret argument, and never printed or logged.
@@ -30,6 +32,7 @@ if HERE not in sys.path:
 
 import bip340  # noqa: E402
 from kinds import KIND_SITE, LEGACY_NS, NS  # noqa: E402
+import klicky_scout  # noqa: E402
 from nostr_tags import tags_for, tags_match_content, validate_domain  # noqa: E402
 import publish_relay  # noqa: E402
 from url_redact import redact  # noqa: E402
@@ -308,7 +311,7 @@ def cmd_list_event(args: argparse.Namespace) -> int:
         print("error: too many crawler pubkeys (max 500)", file=sys.stderr)
         return 1
 
-    tags: list[list[str]] = [["d", d_tag]]
+    tags: list[list[str]] = [["d", d_tag], ["L", NS]]
     if args.title:
         tags.append(["title", args.title.strip()[:120]])
     for pk in crawlers:
@@ -528,6 +531,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_pb.add_argument("--limit", type=int, default=None, help="Max events to read/publish")
     p_pb.add_argument("--timeout", type=float, default=20.0, help="Per-event relay timeout seconds")
     p_pb.set_defaults(func=cmd_publish)
+
+    p_rf = sub.add_parser("request-freshness", help="Sign a kind-30425 scout-need (dry-run unless --publish)")
+    p_rf.add_argument("--domain", required=True, help="Canonical registrable domain")
+    p_rf.add_argument("--scope", default="checkout", help="basic, checkout, 402, or offers (default checkout)")
+    p_rf.add_argument("--reward", default=None, help="Informational reward text, at most 80 characters (zero ranking weight)")
+    p_rf.add_argument("--max-age-s", type=int, default=None, help="Optional positive max age in seconds")
+    p_rf.add_argument("--out", default=None, help="Write the signed event JSON here")
+    p_rf.add_argument("--relay", action="append", default=[], help="Relay URL (repeatable; wss://, or ws:// on loopback)")
+    p_rf.add_argument("--publish", action="store_true", help="Send the event to --relay (default is local only)")
+    p_rf.add_argument("--key-file", default=None, help="Path to nsec file (never a raw key)")
+    p_rf.add_argument("--created-at", type=int, default=None, help="Optional fixed Unix timestamp")
+    p_rf.add_argument("--timeout", type=float, default=15.0, help="Relay timeout seconds")
+    p_rf.set_defaults(func=klicky_scout.cmd_request_freshness)
+
+    p_sc = sub.add_parser("scout", help="Honest scout: answer 30425 needs and/or refresh a domain list")
+    p_sc.add_argument("--once", action="store_true", help="Run a single cycle and exit")
+    p_sc.add_argument("--interval-s", type=int, default=None, help="Loop forever, sleeping at least 30 seconds between cycles")
+    p_sc.add_argument("--watch-needs", action="store_true", help="Poll --relay for verified kind-30425 scout-needs")
+    p_sc.add_argument("--allow-requesters", default=None, help="Pubkey file or csv; only these requesters can trigger a crawl")
+    p_sc.add_argument("--domains-file", default=None, help="Newline-separated maintenance domains")
+    p_sc.add_argument("--domains", default=None, help="Comma-separated maintenance domains")
+    p_sc.add_argument("--freshness-days", type=int, default=30, help="Skip maintenance domains observed more recently than this (default 30)")
+    p_sc.add_argument("--agent-name", required=True, help="Honest product token, e.g. MyScout/0.1")
+    p_sc.add_argument("--contact", required=True, help="https:// URL or email for the User-Agent")
+    p_sc.add_argument("--key-file", default=None, help="Path to nsec file (never a raw key)")
+    p_sc.add_argument("--relay", action="append", default=[], help="Relay URL (repeatable)")
+    p_sc.add_argument("--publish", action="store_true", help="Publish signed events (default writes --out-dir only)")
+    p_sc.add_argument("--domain-cooldown-s", type=int, default=3600, help="Minimum seconds between probes of one domain (default 3600, minimum 60)")
+    p_sc.add_argument("--max-domains-per-cycle", type=int, default=20, help="Probe budget per cycle (default 20, maximum 100)")
+    p_sc.add_argument("--out-dir", required=True, help="Directory for signed events and evidence")
+    p_sc.add_argument("--state", default=None, help="Cooldown/cursor JSON (default: <out-dir>/scout-state.json)")
+    p_sc.add_argument("--timeout", type=float, default=15.0, help="Relay timeout seconds")
+    p_sc.add_argument("--created-at", type=int, default=None, help="Optional fixed Unix timestamp for signed events")
+    p_sc.set_defaults(func=klicky_scout.cmd_scout)
 
     return ap
 

@@ -10,6 +10,8 @@ KIND_STALL = 30420     # addressable person-posted stall card (served on /local)
 KIND_OFFER = 30421     # addressable person-posted stall offer on the signer's own 30420 stall card (single purpose only)
 KIND_ENDPOINT_BINDING = 30422  # addressable store endpoint binding (M2 provisional)
 KIND_MERCHANT_OFFERS = 30423   # addressable domain-hosted merchant offers manifest (klickymart-offers/1)
+KIND_SCOUT_NEED = 30425       # addressable freshness scout-need (d = domain). Not kind 420.
+KIND_SCOUT_FULFILLMENT = 1426 # regular scout fulfillment linking a 31420 to a 30425. Not kind 421.
 NS = "klickymart"      # Canonical NIP-32 label namespace (locked 2026-12-07)
 LEGACY_NS = ("nip-xx",)  # Historical placeholder namespace accepted on read during Phase 2 migration
 LICENSE = "CC0-1.0"

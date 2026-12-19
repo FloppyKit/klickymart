@@ -148,6 +148,7 @@ def test_sign_verify_and_list_event_end_to_end(tmp_path, capsys):
     assert ok, reason
     p_tags = [t[1] for t in list_ev["tags"] if t[0] == "p"]
     assert p_tags == [meta["pubkey"], other_pub]
+    assert ["L", "klickymart"] in list_ev["tags"]
 
 
 def _start_mock_relay():

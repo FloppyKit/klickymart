@@ -6,7 +6,8 @@ Run your own KlickyMart store crawler, sign canonical `L=klickymart` kind `31420
 - **Honest User-Agent only:** Browser-spoofing tokens (`Mozilla/`, `Chrome/`, `Safari/`) are rejected. Always identify your bot and link to an info/opt-out contact.
 - **Respects `robots.txt` and site terms:** Every crawl goes through `egress.py` and `gate.py`. No stealth, no login, no CAPTCHA bypassing. Walls are recorded honestly in `ar`.
 - **Key hygiene:** Secret keys (`nsec`) are loaded by file path only (`--key-file` or `$KM_CRAWLER_NSEC`, mode `0600`), never accepted as raw CLI values, and never printed or logged.
-- **Dry-run by default:** `publish` verifies signatures and exits without opening sockets unless `--publish` and at least one `--relay` are explicitly passed.
+- **Dry-run by default:** `publish`, `request-freshness`, and `scout` verify or write local files and do not open relay write sockets unless `--publish` is explicitly passed.
+- **Scout kinds are 30425 and 1426, not 420/421.** Kind 420/421 remain stall tasks and handshake notes. See `docs/RUN-A-SCOUT.md`.
 
 ## Quick start
 
@@ -63,4 +64,25 @@ klicky-crawl list-event \
 
 # Inspect coordinate printed as 30000:<owner-pubkey>:<d>, then publish:
 klicky-crawl publish ./my-crawl/crawler-list.json --relay wss://relay.example.org --publish
+```
+
+The list event includes `["L", "klickymart"]` so a relay subscription can stay on that namespace.
+
+### 6. Run a scout
+
+`docs/RUN-A-SCOUT.md` is the operator guide (flags match the CLI). Short version:
+
+```bash
+# Local only. Writes signed kind 31420 JSON. Does not open a relay write socket.
+klicky-crawl scout --once \
+  --domains example.com \
+  --agent-name MyScout/0.1 \
+  --contact https://example.org/bot \
+  --key-file ~/.config/klickymart/my-crawler.nsec \
+  --out-dir ./scout-out
+
+# Ask for a freshness check (kind 30425). Add --publish and --relay to send it.
+klicky-crawl request-freshness --domain example.com \
+  --key-file ~/.config/klickymart/my-crawler.nsec \
+  --out ./scout-out/need.json
 ```

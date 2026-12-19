@@ -209,6 +209,27 @@ def _validate_1420(ev: dict) -> bool:
     return len(rs) == 1 and bool(_DOMAIN.match(rs[0]))
 
 
+def _validate_30425(ev: dict) -> bool:
+    if not verify_nostr_event(ev, kinds.KIND_SCOUT_NEED):
+        return False
+    if kinds.NS not in _tag_vals(ev, "L"):
+        return False
+    if not any(isinstance(t, list) and len(t) >= 3 and t[0] == "l" and t[1] == "scout-need" and t[2] == kinds.NS for t in ev["tags"]):
+        return False
+    ds, rs = _tag_vals(ev, "d"), _tag_vals(ev, "r")
+    return len(ds) == 1 and ds == rs and bool(_DOMAIN.fullmatch(ds[0])) and not ds[0].startswith("www.")
+
+
+def _validate_1426(ev: dict, need: dict) -> bool:
+    if not verify_nostr_event(ev, kinds.KIND_SCOUT_FULFILLMENT):
+        return False
+    es, ps, az = _tag_vals(ev, "e"), _tag_vals(ev, "p"), _tag_vals(ev, "a")
+    if es != [need["id"]] or ps != [need["pubkey"]] or len(az) != 1:
+        return False
+    kind_s, pk, domain = az[0].split(":", 2)
+    return kind_s == "31420" and pk == ev["pubkey"] and _tag_vals(ev, "d") == [domain] and _tag_vals(ev, "r") == [domain]
+
+
 def _validate_1423(ev: dict) -> bool:
     if not verify_nostr_event(ev, kinds.KIND_CLAIM):
         return False
@@ -256,6 +277,8 @@ class ProtocolGoldenVectorsTests(unittest.TestCase):
             "30421": kinds.KIND_OFFER,
             "30422": kinds.KIND_ENDPOINT_BINDING,
             "30423": kinds.KIND_MERCHANT_OFFERS,
+            "30425": kinds.KIND_SCOUT_NEED,
+            "1426": kinds.KIND_SCOUT_FULFILLMENT,
         }
         for k_str, k_val in expected_kinds.items():
             self.assertIn(k_str, self.vectors["kinds"])
@@ -308,6 +331,12 @@ class ProtocolGoldenVectorsTests(unittest.TestCase):
         self.assertFalse(_validate_1420(K["1420"]["invalid"]))
         self.assertTrue(_validate_1423(K["1423"]["valid"]))
         self.assertFalse(_validate_1423(K["1423"]["invalid"]))
+        self.assertTrue(_validate_30425(K["30425"]["valid"]))
+        self.assertFalse(_validate_30425(K["30425"]["invalid_domain"]))
+        self.assertFalse(_validate_30425(K["30425"]["invalid_missing_label"]))
+        self.assertFalse(verify_nostr_event(K["30425"]["invalid_bad_sig"], kinds.KIND_SCOUT_NEED))
+        self.assertTrue(_validate_1426(K["1426"]["valid"], K["30425"]["valid"]))
+        self.assertFalse(_validate_1426(K["1426"]["invalid_missing_e"], K["30425"]["valid"]))
 
     def test_10_key_sybil_stall_task_defense_in_python(self):
         S = self.vectors["stall_task_sybil"]
