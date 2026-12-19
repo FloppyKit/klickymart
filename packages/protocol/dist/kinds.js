@@ -32,6 +32,13 @@ export const NOSTR_KIND_SCOUT_NEED = 30425;
 /** Regular scout fulfillment linking a signed 31420 observation to a 30425 scout-need.
  *  Not kind 421: stall and handshake fulfillments already use 421. Zero ranking weight. */
 export const NOSTR_KIND_SCOUT_FULFILLMENT = 1426;
+/** Addressable arbiter profile (d = slug). Ruling-only v1. Not inserted into KLICKYMART_NOSTR_KINDS:
+ *  site protocol-kit requires a top-level schema file per map value and asserts exactly 12 of those files. */
+export const NOSTR_KIND_ARBITER_PROFILE = 30424;
+/** Regular dispute escalation or filer withdrawal. Kind is below 10000 so relays keep history. */
+export const NOSTR_KIND_DISPUTE = 1424;
+/** Regular arbiter ruling. Kind is below 10000 so a later note cannot replace an earlier ruling. */
+export const NOSTR_KIND_ARBITER_RULING = 1425;
 /** Standard NIP-99 classified listing kind (optional interop bridge; never alters native ranking). */
 export const NOSTR_KIND_NIP99_LISTING = 30402;
 export const RECORD_SCHEMA_VERSION = "0.5-draft";
