@@ -6,8 +6,8 @@ Every outbound HTTP(S) request made by this crawler goes through `check(url)`:
   2. the stored terms verdict for the domain (records, tos.jsonl files, gate_blocklist.json):
      - tos "ok" and status crawled           -> any public page allowed (still robots-checked)
      - blocked-tos / bans-automation / error / agents-not-welcome / explicitly "unknown" -> REFUSED (robots.txt only)
-     - no terms verdict yet (new or never-checked domain) -> discovery only: robots.txt, the home page and terms/policy pages,
-       so tos.py can establish the verdict. Nothing else until the verdict is "ok".
+     - no terms verdict yet (no terms page, or never checked) -> not a block. Public pages are allowed.
+       Robots.txt still applies. A later bans-automation verdict refuses the shop from then on.
 `install()` enforces this at the lowest layers (urllib OpenerDirector.open, and Playwright document navigations via a context
 route), and ua.py calls it, so every module that imports the UA is gated. Non-store API hosts (OpenRouter, our own site, RDAP)
 are allowlisted. Refusals raise GateRefused and are appended to out/runs/gate-refusals.log.
@@ -152,7 +152,10 @@ def check(url, purpose="page"):
     status, tos = (v or {}).get("status"), (v or {}).get("tos")
     if status in REFUSE_STATUS or tos in REFUSE_TOS:
         _refuse(url, f"stored verdict status={status} tos={tos} ({(v or {}).get('src')})")
-    discovery = tos != "ok"
+    # Matt 2026-12-18: no terms page is not a block. A missing verdict allows
+    # public pages (robots.txt still applies). A stored prohibition still refuses above.
+    # If a later terms check finds bans-automation, that verdict blocks from then on.
+    discovery = False if tos in (None, "ok") else True
     if discovery and not (sp.path in ("", "/") or TERMS_PATH.match(sp.path or "/") or _override_terms_url(url)):
         _refuse(url, f"no terms verdict yet (status={status} tos={tos}): only robots.txt, the home page and terms pages may be fetched")
     if not _robots_ok(url):

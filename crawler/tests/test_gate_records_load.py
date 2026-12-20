@@ -31,7 +31,7 @@ def _use_records(monkeypatch, tmp_path, text):
     gate.reload()
 
 
-def test_tracked_ok_loads_when_out_is_empty_and_missing_tos_stays_discovery(monkeypatch, tmp_path):
+def test_tracked_ok_loads_when_out_is_empty_and_missing_tos_is_not_a_block(monkeypatch, tmp_path):
     _use_records(monkeypatch, tmp_path, _lines(
         {"d": "WWW.Shop.Example", "status": "crawled", "tos": "ok"},
         {"d": "new.example", "status": "crawled", "tos": None},
@@ -45,19 +45,17 @@ def test_tracked_ok_loads_when_out_is_empty_and_missing_tos_stays_discovery(monk
     assert gate.check("https://www.shop.example/products.json") == "allowed (terms ok)"
     assert gate.check("https://shop.example/sitemap.xml") == "allowed (terms ok)"
 
+    # Matt 2026-12-18: a missing terms verdict is not a block. Public pages stay allowed.
     fresh = gate.verdict("new.example")
     assert fresh["status"] == "crawled" and fresh["tos"] is None and fresh["src"] == "data/records.ndjson"
-    assert gate.check("https://new.example/") == "allowed (terms discovery)"
-    assert gate.check("https://new.example/policies/terms-of-service") == "allowed (terms discovery)"
-    with pytest.raises(gate.GateRefused):
-        gate.check("https://new.example/products.json")
-    with pytest.raises(gate.GateRefused):
-        gate.check("https://www.new.example/products/mug")
+    assert gate.check("https://new.example/") == "allowed (terms ok)"
+    assert gate.check("https://new.example/policies/terms-of-service") == "allowed (terms ok)"
+    assert gate.check("https://new.example/products.json") == "allowed (terms ok)"
+    assert gate.check("https://www.new.example/products/mug") == "allowed (terms ok)"
 
     bare = gate.verdict("bare.example")
     assert bare["tos"] is None and bare["status"] == "crawled"
-    with pytest.raises(gate.GateRefused):
-        gate.check("https://bare.example/products/x")
+    assert gate.check("https://bare.example/products/x") == "allowed (terms ok)"
 
 
 def test_tracked_refusals_are_enforced(monkeypatch, tmp_path):
