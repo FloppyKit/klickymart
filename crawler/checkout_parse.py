@@ -3,8 +3,11 @@ import re
 
 # (method code, regex) for payment screen text; codes match the rubric/extract.py
 METHOD_RX = [
-    ("card", r"\bcard number\b|\b(credit|debit) cards?\b|\bvisa\b|\bmastercard\b|\bamex\b|\bamerican express\b"),
+    ("card", r"\bcard number\b|\b(credit|debit) cards?\b|\bvisa\b|\bmastercard\b|\bamex\b|\bamerican express\b|\btarjeta\b|\bkreditkarte\b|\bcarte bancaire\b"),
     ("pp", r"\bpaypal\b"), ("apay", r"\bapple pay\b"), ("gpay", r"\bgoogle pay\b"), ("spay", r"\bshop pay\b"),
+    ("amzpay", r"\bamazon pay\b"), ("venmo", r"\bvenmo\b"),
+    ("bank", r"\b(direct )?bank transfer\b|\bwire transfer\b|\bsepa\b|\bach\b|\beft\b|\bbizum\b|\bideal\b|\binterac\b|\btransferencia\b"),
+    ("cod", r"\bcash on delivery\b|\bpay on delivery\b|\bpay with cash\b"),
     ("ln", r"\blightning\b"), ("btc", r"\bbitcoin\b|\bbtc\b|\bon-?chain\b"),
     ("cashu", r"\bcashu\b|\becash\b"), ("fedi", r"\bfedimint\b"), ("liq", r"\bliquid\b"),
     ("usdt", r"\busdt\b|\btether\b"), ("usdc", r"\busdc\b"), ("eth", r"\bethereum\b"),
@@ -200,6 +203,9 @@ def merge(record, probe, today=None, anomaly_sink=None):
     if probe.get("step_reached") == "payment_methods" and seen:
         r["pay_checkout"] = seen
     r["checkout_probe"] = {k: probe.get(k) for k in ("step_reached", "pm_visible", "btc_offered", "ts", "shot")}
+    cart_methods = probe.get("cart_methods")
+    if cart_methods:
+        r["checkout_probe"]["cart_methods"] = cart_methods
     pr = phone_required(probe)
     if pr is not None: r["checkout_probe"]["phone_required"] = pr
     apply_ship_facts(r, probe)

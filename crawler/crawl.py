@@ -80,9 +80,12 @@ def detect_wall(page, status, title, html):
         if "cf-chl" in html or "challenge-platform" in html: return "cf"
         if "edgesuite.net" in html or "Reference&#32;&#35;" in html: return "ak"
         return str(status)
-    # visible captcha widgets (not just a script tag)
-    try: body_len = len(page.inner_text("body"))
-    except Exception: body_len = 0
+    # visible captcha widgets (not just a script tag); also short HTTP 200 WAF bodies
+    try: body_text = page.inner_text("body") or ""
+    except Exception: body_text = ""
+    body_len = len(body_text)
+    if status == 200 and body_len < 500 and re.search(r"(?i)\baccess denied\b|you don't have permission to access|you don’t have permission to access", body_text):
+        return "ak"
     for sel, code in [("iframe[src*='recaptcha'][src*='anchor']","cap!" if body_len < 600 else None),("iframe[src*='hcaptcha']","cap!"),
                       ("iframe[src*='challenges.cloudflare.com']","cf"),("#px-captcha","px")]:
         try:

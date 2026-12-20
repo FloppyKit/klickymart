@@ -33,20 +33,31 @@ CHECKOUT_SEL = ["button[name=checkout]", "a.checkout-button", "a[href*='/checkou
                 "button:has-text('Continue to checkout')", "a:has-text('Continue to checkout')",
                 "button:has-text('Secure checkout')", "a:has-text('Secure checkout')",
                 "button:has-text('Proceed to purchase')", "a:has-text('Proceed to purchase')",
+                "button:has-text('Finalizar compra')", "a:has-text('Finalizar compra')",
+                "button:has-text('Ir a pagar')", "a:has-text('Ir a pagar')",
+                "button:has-text('Zur Kasse')", "a:has-text('Zur Kasse')",
+                "button:has-text('Commander')", "a:has-text('Commander')",
+                "button:has-text('Afrekenen')", "a:has-text('Afrekenen')",
+                "button:has-text('Procedi al checkout')", "a:has-text('Procedi al checkout')",
                 "input[name=checkout]", "button:text-matches('check ?out|proceed', 'i')", "a:text-matches('check ?out|proceed', 'i')",
                 "[aria-label*='checkout' i]", "[data-testid*=checkout i]",
                 "button[class*=checkout i]", "a[class*=checkout i]",
                 "form[action*=checkout] button[type=submit]"]
 # WooCommerce grid quick-add / ?add-to-cart= (still label-filtered by FORBIDDEN in safe_click).
 ATC_SEL = ATC_SEL + ["a[href*='add-to-cart=']", "a.ajax_add_to_cart", "button.ajax_add_to_cart",
-                     "[data-action*='add-to-cart' i]", "button[class*=add_to_cart i]", "a[class*=add_to_cart i]"]
+                     "[data-action*='add-to-cart' i]", "button[class*=add_to_cart i]", "a[class*=add_to_cart i]",
+                     "button.cart-button",
+                     "button:has-text('Añadir al carrito')", "button:has-text('Agregar al carrito')",
+                     "button:has-text('In den Warenkorb')", "button:has-text('Ajouter au panier')",
+                     "button:has-text('Aggiungi al carrello')", "button:has-text('In winkelwagen')"]
 PRODUCT_HREF = re.compile(r"/products?/[^/?#]+|/shop/[^/?#]+/[^/?#]+|/shop/p/[^/?#]+|/shop/[^/?#]+/?$|/p/[^/?#]+|/item/[^/?#]+"
                           r"|/store/p/[^/?#]+|/store/[^/?#]+"
                           r"|/site/[^?#]+\.p$|/dp/[A-Z0-9]{10}|/ip/[^/?#]+/\d+|/gift-cards/[a-z0-9]+[_-][a-z0-9_-]+/?$|/pd/[^/?#]+|/sku/[^/?#]+|-p-\d+|/product-detail/"
                           r"|/product-page/[^/?#]+|/goods/[^/?#]+|/merch/[^/?#]+|/catalog/[^/?#]+/[^/?#]+|/detail/[^/?#]+"
-                          r"|/[a-z]{2}(?:-[a-z]{2})?/products/[^/?#]+")
-SHOP_HREF = re.compile(r"(?i)/(shop|store|products|collections/all|catalog|merch|all-products|menu|order-online|buy)/?$")
-NAV_TEXT_RX = re.compile(r"(?i)^(shop( all| now)?|store|products|catalog|all products|merch|gift cards|order online)$")
+                          r"|/[a-z]{2}(?:-[a-z]{2})?/products/[^/?#]+"
+                          r"|/producto/[^/?#]+|/produkte/[^/?#]+|/produit/[^/?#]+|/prodotto/[^/?#]+")
+SHOP_HREF = re.compile(r"(?i)/(shop|store|products|collections/all|catalog|merch|all-products|menu|order-online|buy|s/shop|s/order|tienda|winkel|boutique|productos|produkte)/?$")
+NAV_TEXT_RX = re.compile(r"(?i)^(shop( all| now)?|store|products|catalog|all products|merch|gift cards|order online|tienda|winkel|boutique)$")
 SITEMAP_SEED_PATHS = ("/sitemap_index.xml", "/product-sitemap.xml", "/wp-sitemap-posts-product-1.xml", "/sitemap.xml")
 SITEMAP_SUB_LIMIT = 4
 EXCLUDE_LEAF = re.compile(r"(?i)(?:^|/)(?:cart|checkout|checkouts|account|login|signin|sign-in|search|wp-admin|wp-login|tag|author|wishlist)(?:/|$)|\.(?:xml|jpe?g|png|gif|webp|css|js|svg|pdf)$")
@@ -60,17 +71,44 @@ DRAWER_CHECKOUT_SEL = [
     "[class*=drawer i] button:has-text('Begin checkout')", "[class*=drawer i] a:has-text('Begin checkout')",
     "[data-cart-drawer] a[href*='checkout']", "[data-cart-drawer] button[name=checkout]",
     "#CartDrawer a[href*='checkout']", "#CartDrawer button[name=checkout]",
+    "[role=dialog] a[href*='checkout']", "[role=dialog] button[name=checkout]",
+    "[role=dialog] button:has-text('Checkout')", "[role=dialog] a:has-text('Checkout')",
+    "[role=dialog] button:has-text('Check out')", "[role=dialog] a:has-text('Check out')",
+    "[aria-modal=true] a[href*='checkout']", "[aria-modal=true] button[name=checkout]",
+    "[aria-modal=true] button:has-text('Checkout')", "[aria-modal=true] a:has-text('Checkout')",
+    "[aria-modal=true] button:has-text('Check out')", "[role=dialog] button:has-text('Finalizar compra')",
+    "[role=dialog] a:has-text('Finalizar compra')", "[aria-modal=true] button:has-text('Finalizar compra')",
+    "[role=dialog] button:has-text('Ir a pagar')", "[role=dialog] button:has-text('Zur Kasse')",
+    "[role=dialog] button:has-text('Commander')", "[role=dialog] button:has-text('Afrekenen')",
+    "[role=dialog] button:has-text('Procedi al checkout')", "[aria-modal=true] button:has-text('Zur Kasse')",
 ]
 DRAWER_VIEW_SEL = [
     "[class*=drawer i] a:has-text('View cart')", "[class*=drawer i] a:has-text('View Cart')",
     "[class*=drawer i] a:has-text('View bag')", "[class*=mini-cart i] a[href*='/cart']",
     "[class*=cart-drawer i] a[href*='/cart']", "[id*=cart-drawer i] a[href*='/cart']",
     "[class*=drawer i] a[href*='/bag']", "[class*=drawer i] a[href*='/basket']",
+    "[role=dialog] a:has-text('View cart')", "[role=dialog] a:has-text('View Cart')",
+    "[aria-modal=true] a:has-text('View cart')", "[role=dialog] a[href*='/cart']",
+    "[aria-modal=true] a[href*='/cart']", "[role=dialog] a[href*='/bag']",
 ]
 CART_LINK_SEL = ["a[href*='/cart']", "a[href*='/bag']", "a[href*='/basket']", "a[href*='/shopping-cart']",
                  "a[aria-label*='cart' i]", "[aria-label*='cart' i]"]
-CART_PATHS = ("/cart", "/bag", "/basket")
-CHECKOUT_PATHS = ("/checkout", "/checkout/", "/checkouts")
+CART_BUTTON_SEL = ["button.cart-icon", "button[class*=cart-icon i]", "button[class*=mini-cart i]",
+                   "button[aria-label*=cart i]", "button[aria-label*=bag i]"]
+CART_BUTTON_TEXT = re.compile(r"(?i)^\s*(cart|bag|basket|carrito|warenkorb|panier)(\s*\(?\d+\)?)?\s*$")
+CART_PATHS = ("/cart", "/bag", "/basket", "/carrito", "/warenkorb", "/panier", "/winkelwagen")
+CHECKOUT_PATHS = ("/checkout", "/checkout/", "/checkouts", "/finalizar-compra", "/kasse", "/commande")
+EXPRESS_METHOD_SELS = (
+    ".additional-checkout-buttons", "[data-shopify='dynamic-checkout-cart']", "[data-shopify=\"dynamic-checkout-cart\"]",
+    "button[aria-label*='Shop Pay' i]", "button:has-text('Shop Pay')",
+    "iframe[title*='PayPal' i]", "iframe[src*='paypal']", "[aria-label*='PayPal' i]",
+    "[aria-label*='Apple Pay' i]", "[aria-label*='Google Pay' i]", "[aria-label*='Amazon Pay' i]",
+    "button:has-text('Apple Pay')", "button:has-text('Google Pay')", "button:has-text('Amazon Pay')",
+)
+TERMS_RX = re.compile(r"(?i)terms|conditions|agree|policy")
+TERMS_SKIP_RX = re.compile(r"(?i)subscribe|newsletter|marketing|email|account|register")
+MODAL_TRIGGER_RX = re.compile(r"(?i)check your address|select pickup location")
+ADDON_RX = re.compile(r"(?i)route|routeins|shipping[- ]?protection|package[- ]?protection|navidium|corso|checkout[- ]?protection|tip\b|donation|gift[- ]?wrap|extended[- ]?warranty")
 
 class Budget(Exception): pass
 
@@ -106,8 +144,8 @@ def dismiss_overlays(page):
                 except Exception: pass
     except Exception: pass
 
-ROLE_RX = {"atc": re.compile(r"(?i)^\W*(add to (cart|bag|basket|order)|add|add item|buy gift card|purchase gift card)\b|\badd to (cart|bag|basket)\b"),
-           "checkout": re.compile(r"(?i)^\s*(secure )?(check ?out|begin checkout|go to checkout|continue to checkout|proceed to (checkout|payment|purchase)|checkout now)\b"),
+ROLE_RX = {"atc": re.compile(r"(?i)^\W*(add to (cart|bag|basket|order)|add|add item|buy gift card|purchase gift card|añadir al carrito|agregar al carrito|in den warenkorb|ajouter au panier|aggiungi al carrello|in winkelwagen)\b|\badd to (cart|bag|basket)\b|\bañadir al carrito\b|\bagregar al carrito\b|\bin den warenkorb\b|\bajouter au panier\b|\baggiungi al carrello\b|\bin winkelwagen\b"),
+           "checkout": re.compile(r"(?i)^\s*(secure )?(check ?out|begin checkout|go to checkout|continue to checkout|proceed to (checkout|payment|purchase)|checkout now|finalizar compra|ir a pagar|zur kasse|commander|afrekenen|procedi al checkout)\b"),
            "guest": re.compile(r"(?i)(continue|check ?out|proceed|shop) as (a )?guest|guest check ?out|continue without (an )?account|checkout without (an )?account")}
 
 def role_click(site, page, kind):
@@ -150,20 +188,87 @@ def role_click(site, page, kind):
         except Exception: pass
     return None
 
+SELECT_OPTS_JS = "os => os.filter(o => !o.disabled).map(o => ({value: o.value || '', text: (o.textContent || '').trim(), selected: !!o.selected}))"
+def _option_placeholder(text, value):
+    if not value or str(value) in ("", "0", "select"):
+        return True
+    return bool(re.match(r"(?i)^(select|choose|pick)\b", (text or "").strip()))
+def _option_oos(text):
+    return bool(re.search(r"(?i)out of stock|sold out|unavailable", text or ""))
+def _radio_label(el):
+    try:
+        lab = el.evaluate("""e => {
+            const id = e.id; let t = '';
+            if (id) { const l = document.querySelector('label[for="'+CSS.escape(id)+'"]'); if (l) t = l.innerText || ''; }
+            if (!t && e.closest && e.closest('label')) t = e.closest('label').innerText || '';
+            if (!t) t = e.getAttribute('aria-label') || e.value || '';
+            return t;
+        }""")
+        return (lab or "").strip()
+    except Exception:
+        try: return (el.get_attribute("aria-label") or el.get_attribute("value") or "").strip()
+        except Exception: return ""
+def _prefer_fulfillment(options):
+    """First enabled non-modal radio, preferring ship/shipping over pickup/delivery."""
+    enabled = []
+    for el, label in options:
+        if MODAL_TRIGGER_RX.search(label or "") or FORBIDDEN.search(label or ""): continue
+        enabled.append((el, label or ""))
+    if not enabled: return None
+    ships = [x for x in enabled if re.search(r"(?i)\bship(ping)?\b", x[1]) and not re.search(r"(?i)pickup|pick up", x[1])]
+    if len(enabled) > 1 and ships: return ships[0]
+    return enabled[0]
 def choose_variants(page):
     """Pick the first real option in required selects / first enabled swatch, so add-to-cart is enabled. No typing."""
     picked = []
     try:
         for el in page.query_selector_all("select:visible")[:4]:
-            opts = el.eval_on_selector_all("option", "os => os.filter(o => o.value && !o.disabled).map(o => o.value)")
-            cur = el.evaluate("e => e.value")
-            if opts and (not cur or cur in ("", "0", "select")):
-                el.select_option(value=opts[0]); picked.append("select")
+            raw = el.eval_on_selector_all("option", SELECT_OPTS_JS) or []
+            opts = []
+            for o in raw:
+                if isinstance(o, str):
+                    opts.append({"value": o, "text": o, "selected": False})
+                elif isinstance(o, dict):
+                    opts.append(o)
+            try: cur = el.evaluate("e => e.value")
+            except Exception: cur = ""
+            selected = next((o for o in opts if o.get("selected") or o.get("value") == cur), None)
+            needs = (not cur or cur in ("", "0", "select") or (selected and _option_placeholder(selected.get("text"), selected.get("value"))))
+            real = [o for o in opts if o.get("value") and not _option_placeholder(o.get("text"), o.get("value")) and not _option_oos(o.get("text"))]
+            if real and needs:
+                el.select_option(value=real[0]["value"]); picked.append("select")
+        radios = []
+        try: radio_els = page.query_selector_all("input[type=radio]:visible")[:20]
+        except Exception: radio_els = []
+        any_checked = False
+        for el in radio_els:
+            try:
+                if el.evaluate("e => !!e.checked"): any_checked = True; continue
+                if el.evaluate("e => !!e.disabled"): continue
+            except Exception: pass
+            label = _radio_label(el)
+            if MODAL_TRIGGER_RX.search(label): continue
+            radios.append((el, label))
+        if radios and not any_checked:
+            best = _prefer_fulfillment(radios)
+            if best:
+                try: best[0].check(timeout=3000); picked.append("radio")
+                except Exception: pass
         for grp in page.query_selector_all("[role=radiogroup]:visible, fieldset:visible")[:3]:
             if grp.query_selector("input:checked, [aria-checked=true]"): continue
-            opt = grp.query_selector("input[type=radio]:not([disabled]), [role=radio]:not([aria-disabled=true])")
-            if opt:
-                try: opt.check(timeout=3000) if opt.evaluate("e => e.tagName") == "INPUT" else opt.click(timeout=3000); picked.append("radio")
+            opts = []
+            try: found = grp.query_selector_all("input[type=radio]:not([disabled]), [role=radio]:not([aria-disabled=true])")[:8]
+            except Exception: found = []
+            if not found:
+                one = grp.query_selector("input[type=radio]:not([disabled]), [role=radio]:not([aria-disabled=true])")
+                found = [one] if one else []
+            for opt in found:
+                opts.append((opt, _radio_label(opt)))
+            best = _prefer_fulfillment(opts)
+            if best:
+                try:
+                    best[0].check(timeout=3000) if best[0].evaluate("e => e.tagName") == "INPUT" else best[0].click(timeout=3000)
+                    picked.append("radio")
                 except Exception: pass
         for grp in page.query_selector_all("[class*=variant i], [class*=swatch i], [data-option], form[action*=cart] [role=radiogroup], fieldset")[:6]:
             buttons = grp.query_selector_all("button, [role=button], [role=radio]")[:12]
@@ -265,13 +370,25 @@ def price_text_hit(text):
     """True when a product-card snippet shows a currency symbol or code and is not a whole-page dump."""
     t = text or ""
     return bool(PRICE_CUR_RX.search(t)) and len(t) < 600
+PRICE_CHROME_SEL = "header, footer, nav, [role=banner], [role=navigation], [role=contentinfo]"
+PRICE_BAD_PATH_SRC = r"^/(?:about(?:-us)?|contact(?:-us)?|pricing|terms(?:-of-service)?|privacy(?:-policy)?|blog|news|faq|features|solutions|signup|sign-up|register|pages|cart|checkout|account|login|signin|help|search)(?:/|$)"
+PRICE_ARCHIVE_SRC = r"^/(?:shop|store|collections)/?$"
+PRICE_BAD_PATH_RX = re.compile(PRICE_BAD_PATH_SRC, re.I)
+PRICE_ARCHIVE_RX = re.compile(PRICE_ARCHIVE_SRC, re.I)
 PRICE_LINKS_JS = """() => {
   const host = location.host, out = [];
   const cur = /(?:[$€£]\\s?\\d|\\b(?:USD|EUR|GBP|CAD|AUD|BTC|sats)\\b)/i;
   const cardSel = 'article, [class*=product i], [data-product-id]';
+  const chrome = 'header, footer, nav, [role=banner], [role=navigation], [role=contentinfo]';
+  const bad = new RegExp(__BAD__, 'i');
+  const archive = new RegExp(__ARCH__, 'i');
+  const productish = /\\/(?:products?|producto|produkte|produit|prodotto|item|goods|sku|p)\\//i;
   for (const a of document.querySelectorAll('a[href]')) {
+    if (a.closest && a.closest(chrome)) continue;
     let u; try { u = new URL(a.href); } catch (e) { continue; }
-    if (u.host !== host || u.pathname.length < 4 || /\\/(cart|checkout|account|login|signin|help|search)/i.test(u.pathname)) continue;
+    if (u.host !== host || !u.pathname || u.pathname === '/' || u.pathname.length < 2) continue;
+    if (bad.test(u.pathname) || archive.test(u.pathname)) continue;
+    if (/\\/(cart|checkout|account|login|signin|help|search)/i.test(u.pathname)) continue;
     let el = a, ok = false;
     for (let i = 0; i < 6 && el; i++, el = el.parentElement) {
       const t = (el.innerText || '').slice(0, 800);
@@ -287,13 +404,43 @@ PRICE_LINKS_JS = """() => {
     }
     if (ok && a.offsetParent) out.push(u.href.split('#')[0]);
   }
-  return [...new Set(out)].slice(0, 20);
-}"""
-CATEGORY_HREF = re.compile(r"(?i)/(c|category|categories|collections|shop|browse|store|deals|gift-cards?|best-?sellers?|product-category|catalog|merch|all-products|menu|order-online|buy)(/|$)|\.c$|/cat\d")
+  const uniq = [...new Set(out)];
+  uniq.sort((a, b) => {
+    let ap = 1, bp = 1;
+    try { ap = productish.test(new URL(a).pathname) ? 0 : 1; } catch (e) {}
+    try { bp = productish.test(new URL(b).pathname) ? 0 : 1; } catch (e) {}
+    return ap - bp;
+  });
+  return uniq.slice(0, 20);
+}""".replace("__BAD__", json.dumps(PRICE_BAD_PATH_SRC)).replace("__ARCH__", json.dumps(PRICE_ARCHIVE_SRC))
+CATEGORY_HREF = re.compile(r"(?i)/(c|category|categories|collections|shop|browse|store|deals|gift-cards?|best-?sellers?|product-category|catalog|merch|all-products|menu|order-online|buy|s/shop|s/order|tienda|winkel|boutique|productos|produkte)(/|$)|\.c$|/cat\d")
+def price_path_rejected(path):
+    """True for /, archive indexes, and info/legal/cart paths that must not be treated as product tiles."""
+    p = path or "/"
+    if p in ("", "/") or len(p) < 2:
+        return True
+    return bool(PRICE_ARCHIVE_RX.search(p) or PRICE_BAD_PATH_RX.search(p))
+def rank_price_links(urls):
+    """Product-shaped paths ahead of generic priced links."""
+    def key(u):
+        path = urlparse(u).path or "/"
+        return (0 if PRODUCT_HREF.search(path) else 1, len(u))
+    seen, out = set(), []
+    for u in sorted(urls or [], key=key):
+        if u not in seen:
+            seen.add(u); out.append(u)
+    return out
 def price_links(page):
     """Same-host links inside a card that shows a price: product tiles on home/category pages, whatever the URL shape."""
-    try: return page.evaluate(PRICE_LINKS_JS)
+    try: raw = page.evaluate(PRICE_LINKS_JS) or []
     except Exception: return []
+    kept = []
+    for u in raw:
+        try: path = urlparse(u).path or "/"
+        except Exception: continue
+        if price_path_rejected(path): continue
+        kept.append(u)
+    return rank_price_links(kept)
 
 def safe_click(site, page, selectors):
     """Locator click: skip disabled/sold-out/FORBIDDEN, scroll into view, retry once after overlays. Never aborts the probe on timeout/detach."""
@@ -330,10 +477,49 @@ def site_slug(d):
 
 LOCAL_CFG = os.path.join(HERE, "probe.local.json")   # gitignored; holds the business address
 
-def load_local_cfg(path=LOCAL_CFG):
-    """{"name","email_fmt","address":{line1,line2,city,state,zip,country}} or {} if absent."""
-    if not os.path.exists(path): return {}
+def load_local_cfg(path=None):
+    """{"name","email_fmt","address":{line1,line2,city,state,zip,country}} or {} if absent.
+    path wins; else KM_PROBE_LOCAL_CFG when set and non-empty; else crawler/probe.local.json."""
+    if path is None:
+        env = os.environ.get("KM_PROBE_LOCAL_CFG")
+        path = env if env else LOCAL_CFG
+    if not path or not os.path.exists(path): return {}
     with open(path) as f: return json.load(f)
+US_STATE_NAMES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
+    "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa",
+    "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
+    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri",
+    "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey",
+    "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio",
+    "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+    "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont",
+    "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+    "DC": "District of Columbia",
+}
+US_STATE_CODES = {v.lower(): k for k, v in US_STATE_NAMES.items()}
+COUNTRY_ALIAS = {
+    "us": ("United States", "US", "USA", "United States (US)"),
+    "usa": ("United States", "US", "USA", "United States (US)"),
+    "united states": ("United States", "US", "USA", "United States (US)"),
+    "united states (us)": ("United States", "US", "USA", "United States (US)"),
+}
+def select_fill_values(kind, val):
+    """Configured value plus US state code<->name and country aliases for <select> matching."""
+    cands = [val] if val else []
+    if kind == "addr:state" and val:
+        raw = val.strip()
+        code = raw.upper() if len(raw) == 2 else US_STATE_CODES.get(raw.lower())
+        if code and code in US_STATE_NAMES:
+            cands.extend((code, US_STATE_NAMES[code], raw))
+    if kind == "addr:country" and val:
+        cands.extend(COUNTRY_ALIAS.get(val.strip().lower(), ()))
+    out, seen = [], set()
+    for c in cands:
+        if c and c not in seen:
+            seen.add(c); out.append(c)
+    return out
 
 ADDR_KEYS = [("line2", r"address.?2|apartment|suite|apt|line.?2"), ("line1", r"address.?1|street|address|line.?1"),
              ("city", r"city|locality|town"), ("state", r"state|province|region|zone"),
@@ -384,29 +570,48 @@ def fill_contact(page, plan):
             if desc != key or el.get_attribute("type") in ("password", "tel", "hidden"): continue
             try:
                 if el.evaluate("e => e.tagName") == "SELECT":
-                    try: el.select_option(label=val)
-                    except Exception: el.select_option(value=val)
+                    picked = False
+                    for cand in select_fill_values(kind, val):
+                        try:
+                            el.select_option(label=cand); picked = True; break
+                        except Exception:
+                            try:
+                                el.select_option(value=cand); picked = True; break
+                            except Exception: continue
+                    if not picked: continue
                 else: el.fill(val)
                 done.append({"field": key, "kind": kind, "value": "<address>" if kind.startswith("addr:") else val})
             except Exception: pass
             break
     return done
 
-def shopify_cheapest(site, base):
+def is_addon_product(handle, title):
+    """Shipping-protection, insurance, tip, donation, and gift-wrap add-ons are not products to probe."""
+    return bool(ADDON_RX.search(f"{handle or ''} {title or ''}"))
+def shopify_cheapest_candidates(site, base, limit=3):
+    """Up to `limit` cheapest distinct in-stock non-addon product URLs. Respects robots."""
     url = base + "/products.json?limit=250"
-    if not site.allowed(url): return None
+    if not site.allowed(url): return []
     site.tick()
     try:
         r = site.ctx.request.get(url, timeout=20000)
-        if not r.ok: return None
-        best = None
+        if not r.ok: return []
+        best = {}
         for p in r.json().get("products", []):
+            handle, title = p.get("handle") or "", p.get("title") or ""
+            if not handle or is_addon_product(handle, title): continue
             for v in p.get("variants", []):
-                price = float(v.get("price") or 0)
-                if v.get("available") and price > 0 and (best is None or price < best[0]):
-                    best = (price, f"{base}/products/{p['handle']}?variant={v['id']}")
-        return best[1] if best else None
-    except Exception: return None
+                try: price = float(v.get("price") or 0)
+                except (TypeError, ValueError): continue
+                if not v.get("available") or price <= 0: continue
+                u = f"{base}/products/{handle}?variant={v.get('id')}"
+                if handle not in best or price < best[handle][0]:
+                    best[handle] = (price, u)
+        return [u for _price, u in sorted(best.values())[:limit]]
+    except Exception: return []
+def shopify_cheapest(site, base):
+    cands = shopify_cheapest_candidates(site, base, limit=1)
+    return cands[0] if cands else None
 
 PAY_CONTAINER_SEL = ("#payment, .wc_payment_methods, [class*=payment-method i], [id*=payment-method i], [data-testid*=payment i], "
                      "fieldset:has(legend:text-matches('payment', 'i')), section:has(h2:text-matches('payment', 'i'))")
@@ -430,13 +635,46 @@ def site_host(url):
     return h[4:] if h.startswith("www.") else h
 def same_site(url, base):
     return bool(site_host(url)) and site_host(url) == site_host(base)
+def registrable_host(host):
+    parts = (host or "").split(".")
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in ("co", "com", "org", "net", "ac", "gov"):
+        return ".".join(parts[-3:])
+    if len(parts) >= 2:
+        return ".".join(parts[-2:])
+    return host or ""
+def is_shop_subdomain(url, base):
+    """True for shop.<registrable> or store.<registrable> of base (store.blockstream.com for blockstream.com)."""
+    raw = base or ""
+    if raw and "://" not in raw:
+        raw = "https://" + raw
+    h, b = site_host(url), site_host(raw)
+    if not h or not b:
+        return False
+    reg = registrable_host(b)
+    return h in (f"shop.{reg}", f"store.{reg}")
+def is_non_product_path(path):
+    """Reject homepages, archive indexes, category/blog paths, and info/legal pages."""
+    p = path or ""
+    if p in ("", "/"):
+        return True
+    if EXCLUDE_LEAF.search(p):
+        return True
+    if re.search(r"(?i)/(shop|store|tienda|winkel|products|catalog|collections|merch|menu|order-online|all-products)/?$", p):
+        return True
+    if re.search(r"(?i)/(category|categories|product-category|collections|blog|news|tag|author|pages?)/?$", p):
+        return True
+    if re.search(r"(?i)/(blog|news|product-category|category)/", p):
+        return True
+    if re.search(r"(?i)/(about|about-us|contact|contact-us|pricing|plans|features|solutions|terms|terms-of-service|privacy|privacy-policy|faq|help|support|shipping-policy|delivery-policy|returns|refund-policy|signup|sign-up|register)(?:/|$)", p):
+        return True
+    return False
 def nav_text_is_shop(text):
     return bool(NAV_TEXT_RX.match(re.sub(r"\s+", " ", (text or "").strip())))
 def collection_links(pairs, base):
-    """Same-host shop/category/nav links, shop indexes first. Used for up to 2 collection hops."""
+    """Same-host shop/category/nav links, plus shop./store. subdomain hops. Shop indexes first."""
     scored = []
     for href, text in pairs or []:
-        if not href or not same_site(href, base): continue
+        if not href or not (same_site(href, base) or is_shop_subdomain(href, base)): continue
         path = urlparse(href).path or "/"
         if EXCLUDE_LEAF.search(path): continue
         if SHOP_HREF.search(path): score = 0
@@ -464,6 +702,7 @@ def _abs_url(raw, base):
 def _add_product_url(out, seen, raw, base):
     u = _abs_url(raw, base)
     if not u or not same_site(u, base) or u in seen: return
+    if is_non_product_path(urlparse(u).path or "/"): return
     seen.add(u); out.append(u)
 def _ld_types(o):
     t = o.get("@type") if isinstance(o, dict) else None
@@ -548,7 +787,7 @@ def sitemap_leaf_urls(xml, base, from_product_sitemap=False):
         u = _abs_url(loc, base)
         if not u or not same_site(u, base) or is_sitemap_url(u): continue
         path = urlparse(u).path or "/"
-        if EXCLUDE_LEAF.search(path): continue
+        if EXCLUDE_LEAF.search(path) or is_non_product_path(path): continue
         if from_product_sitemap or PRODUCT_HREF.search(path):
             if u not in out: out.append(u)
     return out
@@ -589,7 +828,7 @@ def sitemap_products(site, base, limit=4, robots_text=None):
     out, seen = [], set()
     for u, from_prod in leaves:
         path = urlparse(u).path or "/"
-        if EXCLUDE_LEAF.search(path): continue
+        if EXCLUDE_LEAF.search(path) or is_non_product_path(path): continue
         if not (from_prod or PRODUCT_HREF.search(path)): continue
         if not site.allowed(u) or u in seen: continue
         seen.add(u); out.append(u)
@@ -622,10 +861,12 @@ def control_disabled(attrs):
     if attrs.get("disabled"): return True
     if str(attrs.get("aria-disabled") or "").lower() == "true": return True
     blob = f"{attrs.get('class') or ''} {attrs.get('text') or ''}"
-    if re.search(r"(?i)disabled|sold-?out|out-of-stock", blob): return True
+    if re.search(r"(?i)sold[- ]?out|out[- ]of[- ]stock|unavailable", blob): return True
+    if re.search(r"(?i)(?:^|[\s_-])disabled(?:$|[\s_-])|is-disabled", attrs.get("class") or ""): return True
     if FORBIDDEN.search(attrs.get("text") or ""): return True
     return False
 def swatch_skip(attrs):
+    if MODAL_TRIGGER_RX.search((attrs or {}).get("text") or ""): return True
     return control_disabled(attrs)
 def group_already_selected(attrs_list):
     for a in attrs_list or []:
@@ -734,14 +975,84 @@ def looks_like_checkout(status, url, title):
     if not status or status >= 400:
         return False
     return bool(re.search(r"(?i)checkout|sign|login|guest", f"{url or ''} {title or ''}"))
-def open_allowed_cart(site, page, base, res):
-    """After add-to-cart: drawer, then an allowed header cart link, then /cart /bag /basket.
-    site.allowed(url) is checked for that candidate immediately before navigation. A disallowed
-    /checkout or /checkouts/ never aborts an allowed drawer, header link, /cart, /bag, or /basket.
-    Returns 'checkout', 'cart', 'disallowed', or None (every cart URL disallowed)."""
-    try: page.wait_for_load_state("networkidle", timeout=1500)
-    except Exception: pass
-    drawer = drawer_action(site, page)
+def cart_http_error(status):
+    """HTTP >= 400 on a cart navigation must not be recorded as step_reached=cart."""
+    return isinstance(status, int) and status >= 400
+def _note_cart_nav(res, page, st, kind):
+    res["path"].append([kind, page.url, st])
+    res["cart_http"] = st
+    return "http_error" if cart_http_error(st) else "cart"
+def mark_cart_step(res, opened):
+    """Set step_reached=cart only for a real cart page. Never on HTTP >= 400."""
+    if opened != "cart":
+        return False
+    if cart_http_error(res.get("cart_http")):
+        return False
+    res["step_reached"] = "cart"
+    return True
+def prepare_host_robots(site, url):
+    """Load a new hostname's own robots.txt and can_fetch before any navigation to it.
+    A disallowed hop does not leave the previous host using the other host's rules."""
+    host = site_host(url)
+    if not host:
+        return False
+    cache = getattr(site, "_robots_by_host", None)
+    if cache is None:
+        cache = {}
+        site._robots_by_host = cache
+        cur = getattr(site, "_robots_host", None)
+        if cur and getattr(site, "rp", None) is not None:
+            cache[cur] = site.rp
+    prev_rp, prev_host = getattr(site, "rp", None), getattr(site, "_robots_host", None)
+    if host not in cache:
+        parsed = urlparse(url)
+        origin = f"{parsed.scheme or 'https'}://{parsed.netloc}"
+        tick = getattr(site, "tick", None)
+        if tick:
+            tick()
+        rp, _info = crawl.load_robots(site.ctx, origin)
+        cache[host] = rp
+    site.rp = cache[host]
+    site._robots_host = host
+    ok = bool(site.allowed(url))
+    if not ok and prev_host and prev_host != host:
+        site.rp = prev_rp
+        site._robots_host = prev_host
+    return ok
+def open_cart_button(site, page):
+    """Click one visible non-FORBIDDEN header cart <button>. Returns True if a click landed."""
+    try:
+        for sel in CART_BUTTON_SEL:
+            try: loc = page.locator(sel)
+            except Exception: continue
+            try: n = min(loc.count(), 4)
+            except Exception: n = 0
+            for i in range(n):
+                el = loc.nth(i)
+                try:
+                    if not el.is_visible() or _locator_disabled(el): continue
+                    label = (el.inner_text(timeout=1000) or el.get_attribute("aria-label") or "").strip()
+                    if FORBIDDEN.search(label): continue
+                    if not _click_resilient(site, page, el): continue
+                    return True
+                except Budget: raise
+                except Exception: continue
+        try: buttons = page.query_selector_all("button:visible")[:30]
+        except Exception: buttons = []
+        for el in buttons:
+            try:
+                if not el.is_visible(): continue
+                label = (el.inner_text(timeout=1000) or el.get_attribute("aria-label") or "").strip()
+                if not CART_BUTTON_TEXT.match(label) or FORBIDDEN.search(label): continue
+                if _locator_disabled(el): continue
+                if not _click_resilient(site, page, el): continue
+                return True
+            except Budget: raise
+            except Exception: continue
+    except Budget: raise
+    except Exception: return False
+    return False
+def _consume_drawer(site, page, base, res, drawer):
     if drawer and drawer[0] == "checkout":
         if not site.allowed(page.url):
             res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {page.url}; not read")
@@ -749,11 +1060,30 @@ def open_allowed_cart(site, page, base, res):
         res["path"].append(["drawer_checkout", drawer[1], drawer[2], page.url])
         return "checkout"
     if drawer and drawer[0] == "view_cart" and site.allowed(drawer[1]):
-        st = site.goto(page, drawer[1]); res["path"].append(["drawer_cart", page.url, st])
-    elif not re.search(r"(?i)/(cart|basket|bag|shopping-cart)(/|$|\?)", page.url or ""):
+        st = site.goto(page, drawer[1])
+        return _note_cart_nav(res, page, st, "drawer_cart")
+    return None
+def open_allowed_cart(site, page, base, res):
+    """After add-to-cart: drawer, header cart link, header cart button, then /cart paths.
+    site.allowed(url) is checked for that candidate immediately before navigation. A disallowed
+    /checkout or /checkouts/ never aborts an allowed drawer, header link, /cart, /bag, or /basket.
+    Returns 'checkout', 'cart', 'http_error', 'disallowed', or None (every cart URL disallowed).
+    HTTP >= 400 is 'http_error' and must not become step_reached=cart."""
+    try: page.wait_for_load_state("networkidle", timeout=1500)
+    except Exception: pass
+    opened = _consume_drawer(site, page, base, res, drawer_action(site, page))
+    if opened: return opened
+    if not re.search(r"(?i)/(cart|basket|bag|shopping-cart|carrito|warenkorb|panier|winkelwagen)(/|$|\?)", page.url or ""):
         cart = visible_cart_url(site, page)
         if cart and not site.allowed(cart):
             cart = None
+        if not cart and open_cart_button(site, page):
+            time.sleep(0.8)
+            opened = _consume_drawer(site, page, base, res, drawer_action(site, page))
+            if opened: return opened
+            cart = visible_cart_url(site, page)
+            if cart and not site.allowed(cart):
+                cart = None
         if not cart:
             for p in CART_PATHS:
                 url = base + p
@@ -763,8 +1093,103 @@ def open_allowed_cart(site, page, base, res):
         if not cart or not site.allowed(cart):
             res.update(n="robots disallows cart paths; stopped", shot=site.shot(page, "cart")); res["robots_stop"] = "/cart"
             return None
-        st = site.goto(page, cart); res["path"].append(["cart", page.url, st])
+        st = site.goto(page, cart)
+        return _note_cart_nav(res, page, st, "cart")
     return "cart"
+def tick_cart_terms(page):
+    """Check a visible unchecked Terms checkbox. Ignore newsletter, marketing, and account boxes."""
+    try: boxes = page.query_selector_all("input[type=checkbox]:visible")[:12]
+    except Exception: return False
+    for el in boxes:
+        try:
+            if el.evaluate("e => !!e.checked"): continue
+            blob = el.evaluate("""e => {
+                const bits = [e.name, e.id, e.getAttribute('aria-label'), e.value];
+                const lab = e.closest && e.closest('label');
+                if (lab) bits.push(lab.innerText);
+                else if (e.id) {
+                    const l = document.querySelector('label[for="'+CSS.escape(e.id)+'"]');
+                    if (l) bits.push(l.innerText);
+                }
+                const p = e.parentElement;
+                if (p) bits.push((p.innerText || '').slice(0, 240));
+                return bits.filter(Boolean).join(' ');
+            }""") or ""
+            if TERMS_SKIP_RX.search(blob) or not TERMS_RX.search(blob): continue
+            if FORBIDDEN.search(blob) and re.search(r"(?i)subscribe|sign ?in|log ?in|create account|register", blob): continue
+            try: el.check(timeout=3000)
+            except Exception: el.click(timeout=3000)
+            return True
+        except Exception: continue
+    return False
+def extract_cart_express_methods(page):
+    """Express-checkout buttons/containers on an allowed cart. Never scans the generic body or product titles."""
+    blobs = []
+    try:
+        for sel in EXPRESS_METHOD_SELS:
+            try: loc = page.locator(sel)
+            except Exception: continue
+            try: n = min(loc.count(), 6)
+            except Exception: n = 0
+            for i in range(n):
+                el = loc.nth(i)
+                try:
+                    if hasattr(el, "is_visible") and not el.is_visible(): continue
+                except Exception: pass
+                parts = []
+                for attr in ("aria-label", "title", "alt", "src", "name", "value"):
+                    try: v = el.get_attribute(attr)
+                    except Exception: v = None
+                    if v: parts.append(v)
+                try:
+                    t = el.inner_text(timeout=1000)
+                    if t: parts.append(t[:200])
+                except Exception: pass
+                if parts: blobs.append(" ".join(parts))
+    except Exception: return []
+    return find_methods("\n".join(blobs))
+def checkout_transition_ok(page, text=None):
+    """True when checkout left /cart|/bag|/basket or a payment/checkout form is actually open."""
+    try: url = page.url or ""
+    except Exception: url = ""
+    on_cart = bool(re.search(r"(?i)/(cart|bag|basket)(/|$)", urlparse(url).path or ""))
+    if not on_cart:
+        return True
+    try: fields = visible_fields(page)
+    except Exception: fields = []
+    if fields: return True
+    try: ptext = payment_text(page)
+    except Exception: ptext = ""
+    if ptext: return True
+    if text is None:
+        try: text = page.inner_text("body")
+        except Exception: text = ""
+    if PAY_SCREEN_RX.search(text or ""): return True
+    return False
+def note_checkout_click(res, page, text=None):
+    """False when Checkout left the browser on an unchanged cart with no payment form (do not promote)."""
+    if checkout_transition_ok(page, text=text):
+        return True
+    res["n"] = res.get("n") or "checkout click stayed on cart"
+    res["btc_offered"] = "unknown"
+    return False
+def promote_payment_methods(res, text, fields):
+    """Dedicated payment container + >=1 method promotes; body text keeps the stricter >=2 guard."""
+    methods = res.get("methods") or []
+    if not methods:
+        return False
+    codes = {m["c"] for m in methods}
+    src = res.get("pay_text_src")
+    if src == "payment-container" and len(codes) >= 1:
+        res.update(step_reached="payment_methods", pm_visible="yes")
+        return True
+    if src == "body" and (not fields or (PAY_SCREEN_RX.search(text or "") and len(codes) >= 2)):
+        res.update(step_reached="payment_methods", pm_visible="yes")
+        return True
+    if src not in ("payment-container", "body") and methods and (not fields or (PAY_SCREEN_RX.search(text or "") and len(codes) >= 2)):
+        res.update(step_reached="payment_methods", pm_visible="yes")
+        return True
+    return False
 def direct_checkout_fallback(site, page, base, res):
     """Try /checkout, /checkout/, /checkouts. Skip a robots-disallowed URL. An allowed 4xx/5xx or
     non-checkout miss does not stop the search. Returns ('direct', path) or None. Never fetches a disallowed URL."""
@@ -800,6 +1225,7 @@ def probe(browser, d, tos, out_dir):
             res.update(step_reached="skipped", n=f"robots.txt {rinfo['status']}"); return res
         site = Site(d, ctx, rp, os.path.join(out_dir, "checkout-shots"))
         site.loads = 1   # robots.txt
+        site._robots_host = site_host(base)
         if not site.allowed(base + "/"):
             res.update(step_reached="skipped", n="robots disallows /"); return res
         page = ctx.new_page()
@@ -813,52 +1239,91 @@ def probe(browser, d, tos, out_dir):
             except Exception: home_html = ""
             note_ship(res, home_html, page.url, home=True)
             hop_urls = [page.url]
-            purl = shopify_cheapest(site, base)
+            if site_host(page.url) != getattr(site, "_robots_host", None):
+                if not prepare_host_robots(site, page.url):
+                    res.update(step_reached="skipped", n="robots disallows landed host"); return res
             hrefs = page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")
             try: nav_pairs = page.eval_on_selector_all("a[href]", "els => els.map(e => [e.href, ((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')).replace(/\\s+/g,' ').trim()])")
             except Exception: nav_pairs = [(h, "") for h in hrefs]
-            if not purl:
-                purl = (rank_products([h for h in hrefs if same_site(h, base) and PRODUCT_HREF.search(urlparse(h).path) and site.allowed(h)]) or [None])[0]
-            if not purl:
-                jld = [u for u in jsonld_product_urls(home_html, base) if site.allowed(u)]
+            def _cap(urls):
+                out, seen = [], set()
+                for u in urls or []:
+                    if not u or u in seen: continue
+                    if is_non_product_path(urlparse(u).path or "/"): continue
+                    seen.add(u); out.append(u)
+                    if len(out) >= 3: break
+                return out
+            def _href_products(links, origin):
+                out = []
+                for h in links or []:
+                    if not h: continue
+                    path = urlparse(h).path or "/"
+                    if is_non_product_path(path) or not PRODUCT_HREF.search(path): continue
+                    if not (same_site(h, origin) or is_shop_subdomain(h, origin)): continue
+                    if same_site(h, origin) and not site.allowed(h): continue
+                    out.append(h.split("#")[0])
+                return rank_products(out)
+            cands, src = [], None
+            shop = [u for u in (shopify_cheapest_candidates(site, base, limit=3) or []) if site.allowed(u)]
+            if shop:
+                cands, src = _cap(shop), "shopify"
+            if not cands:
+                hp = _href_products(hrefs, page.url)
+                if hp:
+                    cands, src = _cap(hp), "href"
+            if not cands:
+                jld = rank_products([u for u in jsonld_product_urls(home_html, base) if site.allowed(u)])
                 if jld:
-                    purl = rank_products(jld)[0]; res["path"].append(["jsonld", purl])
-            if not purl:
-                sm = sitemap_products(site, base); res["sitemap_products"] = len(sm)
-                purl = sm[0] if sm else None
-                if purl: res["path"].append(["sitemap", purl])
-            if not purl:   # product tiles with a visible price (currency symbol or code)
-                pl = [h for h in price_links(page) if site.allowed(h)]
-                if pl: purl = pl[0]; res["path"].append(["price_tile", purl])
-            if not purl:   # up to 2 collection/shop hops: home -> shop -> category -> product
+                    cands, src = _cap(jld), "jsonld"; res["path"].append(["jsonld", cands[0]])
+            if not cands:
+                sm = [u for u in sitemap_products(site, base) if site.allowed(u)]
+                res["sitemap_products"] = len(sm)
+                if sm:
+                    cands, src = _cap(sm), "sitemap"; res["path"].append(["sitemap", cands[0]])
+            if not cands:   # product tiles with a visible price (currency symbol or code)
+                pl = [h for h in price_links(page) if site.allowed(h) and not is_non_product_path(urlparse(h).path or "/")]
+                if pl:
+                    cands, src = _cap(pl), "price_tile"; res["path"].append(["price_tile", cands[0]])
+            if not cands:   # up to 2 collection/shop hops, including shop./store. subdomains (own robots.txt first)
                 seen_hops = set(hop_urls)
                 for _hop in range(2):
-                    cols = [u for u in collection_links(nav_pairs, page.url) if u not in seen_hops and site.allowed(u)]
-                    if not cols: break
-                    cat = cols[0]; seen_hops.add(cat)
-                    st = site.goto(page, cat); res["path"].append(["collection", page.url, st]); hop_urls.append(page.url)
+                    cols = [u for u in collection_links(nav_pairs, page.url) if u not in seen_hops]
+                    hopped = False
+                    for cat in cols:
+                        seen_hops.add(cat)
+                        if site_host(cat) != getattr(site, "_robots_host", None):
+                            if not prepare_host_robots(site, cat): continue
+                        elif not site.allowed(cat):
+                            continue
+                        st = site.goto(page, cat); res["path"].append(["collection", page.url, st]); hop_urls.append(page.url)
+                        hopped = True
+                        break
+                    if not hopped: break
                     if crawl.detect_wall(page, st, page.title(), page.content()): break
                     try: hop_html = page.content()
                     except Exception: hop_html = ""
                     hrefs = page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")
                     try: nav_pairs = page.eval_on_selector_all("a[href]", "els => els.map(e => [e.href, ((e.innerText||'')+' '+(e.getAttribute('aria-label')||'')).replace(/\\s+/g,' ').trim()])")
                     except Exception: nav_pairs = [(h, "") for h in hrefs]
-                    jld = [u for u in jsonld_product_urls(hop_html, page.url) if site.allowed(u)]
-                    pl = ([h for h in price_links(page) if site.allowed(h)]
-                          or rank_products(jld)
-                          or rank_products([h for h in hrefs if same_site(h, page.url) and PRODUCT_HREF.search(urlparse(h).path) and site.allowed(h)]))
+                    jld = rank_products([u for u in jsonld_product_urls(hop_html, page.url) if site.allowed(u)])
+                    pl = ([h for h in price_links(page) if site.allowed(h) and not is_non_product_path(urlparse(h).path or "/")]
+                          or jld
+                          or _href_products(hrefs, page.url))
                     if pl:
-                        purl = pl[0]; break
+                        cands, src = _cap(pl), "collection"; break
                     base = f"{urlparse(page.url).scheme}://{urlparse(page.url).netloc}"
+            cands = _cap(list(cands) + _href_products(hrefs, page.url))
+            if src: res["product_source"] = src
             c = None
-            if not purl:
+            if not cands:
                 c = _quick_add(site, page, hop_urls)
                 if not c:
                     res.update(n="no product link found", shot=site.shot(page, "home")); return res
             else:
-                cands = [purl] + rank_products([h for h in hrefs if same_site(h, purl) and h != purl and PRODUCT_HREF.search(urlparse(h).path) and site.allowed(h)])
+                fail_shot = None
                 for purl in cands[:3]:
-                    if not site.allowed(purl): res["n"] = "product page disallowed by robots"; continue
+                    if not prepare_host_robots(site, purl):
+                        res["n"] = "product page disallowed by robots"; continue
                     st = site.goto(page, purl); res["path"].append(["product", page.url, st]); res["step_reached"] = "product"
                     if crawl.detect_wall(page, st, page.title(), page.content()) or (st and st in (401, 403, 429)):
                         res.update(step_reached="product_blocked", n=f"product page HTTP {st}", shot=site.shot(page, "blocked")); return res
@@ -867,12 +1332,17 @@ def probe(browser, d, tos, out_dir):
                     res["variants"] = choose_variants(page)
                     c = safe_click(site, page, ATC_SEL) or role_click(site, page, "atc")
                     if c: break
+                    fail_shot = site.shot(page, "product")
                 if not c:
+                    if not fail_shot:
+                        fail_shot = site.shot(page, "product")
                     c = _quick_add(site, page, hop_urls)
                 if not c:
-                    res.update(n="no add-to-cart button (or out of stock)", shot=site.shot(page, "product")); return res
+                    res.update(n="no add-to-cart button (or out of stock)", shot=fail_shot); return res
             res["path"].append(["add_to_cart", c[0], c[1]]); res["step_reached"] = "added_to_cart"
             opened = open_allowed_cart(site, page, base, res)
+            if opened == "http_error" or cart_http_error(res.get("cart_http")):
+                res.update(n=f"cart HTTP {res.get('cart_http')}", shot=site.shot(page, "cart")); return res
             if opened == "disallowed" or not opened:
                 return res
             if opened != "checkout":
@@ -880,12 +1350,21 @@ def probe(browser, d, tos, out_dir):
                 except Exception: body = ""
                 if EMPTY_CART.search(body):
                     res.update(n="add-to-cart click did not register (cart empty)", shot=site.shot(page, "cart")); return res
-                res["step_reached"] = "cart"
+                if not mark_cart_step(res, opened):
+                    res.update(n=f"cart HTTP {res.get('cart_http')}", shot=site.shot(page, "cart")); return res
                 try: res["landed_cart"] = landed_cost(page.inner_text("body"))
                 except Exception: pass
+                if tick_cart_terms(page):
+                    res["path"].append(["cart_terms", "checked"])
+                express = extract_cart_express_methods(page)
+                if express:
+                    res["cart_methods"] = express
                 c = safe_click(site, page, CHECKOUT_SEL) or role_click(site, page, "checkout")
                 if not c and re.search(r"(?i)/(cart|basket|bag)", page.url) and site.allowed(base + "/cart"):
                     st = site.goto(page, base + "/cart"); res["path"].append(["cart_reload", page.url, st])
+                    res["cart_http"] = st
+                    if cart_http_error(st):
+                        res.update(n=f"cart HTTP {st}", shot=site.shot(page, "cart")); return res
                     c = safe_click(site, page, CHECKOUT_SEL) or role_click(site, page, "checkout")
                 if not c:   # /checkout, /checkout/, /checkouts when robots allows; skip allowed misses
                     c = direct_checkout_fallback(site, page, base, res)
@@ -893,6 +1372,10 @@ def probe(browser, d, tos, out_dir):
                 res["path"].append(["checkout_click", c[0], c[1], page.url])
                 if not site.allowed(page.url):
                     res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {page.url}; not read"); return res
+                try: hopped = page.inner_text("body")
+                except Exception: hopped = ""
+                if not note_checkout_click(res, page, hopped):
+                    return res
             res["step_reached"] = "checkout"
             text = page.inner_text("body"); html = page.content()
             frames = [f.url for f in page.frames]
@@ -922,10 +1405,7 @@ def probe(browser, d, tos, out_dir):
             res["processor_urls"] = processor_urls(page)
             hosts = hosts + [urlparse(u).netloc for u in res["processor_urls"]]
             res["processors"] = find_processors(html + " " + " ".join(frames + res["processor_urls"]), d, hosts)
-            pay_codes = {m["c"] for m in res["methods"]}
-            if res["methods"] and (not fields or (PAY_SCREEN_RX.search(text) and len(pay_codes) >= 2)):
-                res.update(step_reached="payment_methods", pm_visible="yes")
-            else:
+            if not promote_payment_methods(res, text, fields):
                 gate = classify_gate(fields)
                 cfg = load_local_cfg()
                 for _ in range(2):   # contact step, then (if configured) address step
@@ -943,8 +1423,11 @@ def probe(browser, d, tos, out_dir):
                     text = page.inner_text("body"); html = page.content(); frames = [f.url for f in page.frames]
                     fields = visible_fields(page); gate = classify_gate(fields)
                     ptext = payment_text(page)
+                    res["pay_text_src"] = "payment-container" if ptext else "body"
                     res["methods"] = find_methods(ptext or text)
                     res["processors"] = find_processors(html + " " + " ".join(frames), d, hosts)
+                    if promote_payment_methods(res, text, fields):
+                        break
                     if res["methods"] and gate is None:
                         res.update(step_reached="payment_methods", pm_visible="yes"); break
                 if res.get("pm_visible") != "yes":
