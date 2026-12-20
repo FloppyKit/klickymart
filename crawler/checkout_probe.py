@@ -190,25 +190,55 @@ SHIP_RX = re.compile(
     r"|estimated\s+shipping"
     r"|(?:shipping|delivery)\b[^\n]{0,48}(?:\$\s?\d|free\b|calculated|tbd)"
     r")")
+# Negated free-shipping is not a concrete amount. Trailing words must stay in the quote
+# ("Free shipping not available" used to be cut at the regex match and counted as free).
+_APOS = "['\u2019]"
+_NEGATED_FREE_SHIP = re.compile(
+    "(?i)(?:"
+    rf"\b(?:no|not|without|never|isn{_APOS}?t)\b(?:\s+\w+){{0,6}}\s+free\s+shipping\b"
+    rf"|\b(?:does(?:\s*n{_APOS}?t| not)|do not|don{_APOS}?t|can(?:not|{_APOS}t))\b(?:\s+\w+){{0,8}}\s+free\s+shipping\b"
+    rf"|\bfree\s+shipping\b\s*[:\-]?\s*(?:is\s+)?(?:not\b|unavailable\b|isn{_APOS}?t\b|no longer\b)"
+    ")")
+def negated_free_shipping(blob):
+    """True for 'no free shipping', 'Free shipping not available', and the same idea in other words."""
+    return bool(_NEGATED_FREE_SHIP.search(blob or ""))
 def ship_line_flags(blob):
-    """amount=True for a concrete price or 'free'; calculated_later=True only when deferred and no amount."""
+    """amount=True for a concrete price or positive 'free'. Negated free shipping is not an amount.
+    calculated_later=True only when deferred and no amount. Never treat a negation as free."""
     blob = blob or ""
-    amount = bool(re.search(r"(?i)\$\s?\d|\bfree\b", blob))
+    dollar = bool(re.search(r"(?i)\$\s?\d", blob))
+    positive_free = bool(re.search(r"(?i)\bfree\b", blob)) and not negated_free_shipping(blob)
+    amount = dollar or positive_free
     calculated_later = bool(re.search(r"(?i)\bcalculated\b|\btbd\b|next step", blob)) and not amount
     return amount, calculated_later
+def _ship_window(text, m):
+    """Keep a trailing negation on the same line. Stopping at the match hid 'not available'."""
+    start = text.rfind("\n", 0, m.start()) + 1
+    nl = text.find("\n", m.end())
+    end = nl if nl >= 0 else min(len(text), m.end() + 96)
+    return text[start:end].strip()
 def landed_cost(text):
     """What the page shows before any payment step: shipping and tax lines (with amounts or 'calculated at next step')."""
     out = {}
     text = text or ""
-    for k, rx in (("ship", SHIP_RX), ("tax", TAX_RX)):
-        m = rx.search(text)
-        if m:
-            end = text.find("\n", m.end())
-            line = text[max(0, text.rfind("\n", 0, m.start()) + 1): end if end > 0 else m.end()].strip()
-            amount, calculated_later = ship_line_flags(m.group(0) + " " + line)
-            rec = {"q": line[:160], "amount": amount}
-            if k == "ship": rec["calculated_later"] = calculated_later
-            out[k] = rec
+    m = TAX_RX.search(text)
+    if m:
+        end = text.find("\n", m.end())
+        line = text[max(0, text.rfind("\n", 0, m.start()) + 1): end if end > 0 else m.end()].strip()
+        amount, _calculated_later = ship_line_flags(m.group(0) + " " + line)
+        out["tax"] = {"q": line[:160], "amount": amount}
+    ship_best = None
+    for m in SHIP_RX.finditer(text):
+        line = _ship_window(text, m)
+        amount, calculated_later = ship_line_flags(m.group(0) + " " + line)
+        rec = {"q": line[:160], "amount": amount, "calculated_later": calculated_later}
+        if amount:
+            ship_best = rec
+            break
+        if ship_best is None or (calculated_later and not ship_best["calculated_later"]):
+            ship_best = rec
+    if ship_best:
+        out["ship"] = ship_best
     return out
 
 EMPTY_CART = re.compile(r"(?i)(your )?(shopping )?(cart|bag|basket) is (currently )?empty|no items in (your )?(cart|bag)")
@@ -688,6 +718,58 @@ def visible_cart_url(site, page):
     except Exception: return None
     return None
 
+def looks_like_checkout(status, url, title):
+    """A direct checkout URL counts only when it loaded and looks like checkout, not a 4xx/5xx or a miss."""
+    if not status or status >= 400:
+        return False
+    return bool(re.search(r"(?i)checkout|sign|login|guest", f"{url or ''} {title or ''}"))
+def open_allowed_cart(site, page, base, res):
+    """After add-to-cart: drawer, then an allowed header cart link, then /cart /bag /basket.
+    site.allowed(url) is checked for that candidate immediately before navigation. A disallowed
+    /checkout or /checkouts/ never aborts an allowed drawer, header link, /cart, /bag, or /basket.
+    Returns 'checkout', 'cart', 'disallowed', or None (every cart URL disallowed)."""
+    try: page.wait_for_load_state("networkidle", timeout=1500)
+    except Exception: pass
+    drawer = drawer_action(site, page)
+    if drawer and drawer[0] == "checkout":
+        if not site.allowed(page.url):
+            res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {page.url}; not read")
+            return "disallowed"
+        res["path"].append(["drawer_checkout", drawer[1], drawer[2], page.url])
+        return "checkout"
+    if drawer and drawer[0] == "view_cart" and site.allowed(drawer[1]):
+        st = site.goto(page, drawer[1]); res["path"].append(["drawer_cart", page.url, st])
+    elif not re.search(r"(?i)/(cart|basket|bag|shopping-cart)(/|$|\?)", page.url or ""):
+        cart = visible_cart_url(site, page)
+        if cart and not site.allowed(cart):
+            cart = None
+        if not cart:
+            for p in CART_PATHS:
+                url = base + p
+                if site.allowed(url):
+                    cart = url
+                    break
+        if not cart or not site.allowed(cart):
+            res.update(n="robots disallows cart paths; stopped", shot=site.shot(page, "cart")); res["robots_stop"] = "/cart"
+            return None
+        st = site.goto(page, cart); res["path"].append(["cart", page.url, st])
+    return "cart"
+def direct_checkout_fallback(site, page, base, res):
+    """Try /checkout, /checkout/, /checkouts. Skip a robots-disallowed URL. An allowed 4xx/5xx or
+    non-checkout miss does not stop the search. Returns ('direct', path) or None. Never fetches a disallowed URL."""
+    for p in CHECKOUT_PATHS:
+        url = base + p
+        if not site.allowed(url):
+            continue
+        st = site.goto(page, url); res["path"].append(["checkout_direct", page.url, st])
+        if not site.allowed(page.url):
+            continue
+        try: title = page.title()
+        except Exception: title = ""
+        if looks_like_checkout(st, page.url, title):
+            return ("direct", p)
+    return None
+
 def visible_fields(page):
     return page.eval_on_selector_all("input:visible,select:visible,textarea:visible",
         "els => els.filter(e => !['hidden','submit','button','checkbox','radio'].includes(e.type)).map(e => [e.name,e.id,e.autocomplete,e.placeholder,e.getAttribute('aria-label')].filter(Boolean).join(' '))")
@@ -779,30 +861,10 @@ def probe(browser, d, tos, out_dir):
                 if not c:
                     res.update(n="no add-to-cart button (or out of stock)", shot=site.shot(page, "product")); return res
             res["path"].append(["add_to_cart", c[0], c[1]]); res["step_reached"] = "added_to_cart"
-            for p in ("/cart", "/checkout", "/checkouts/"):
-                if not site.allowed(base + p):
-                    res.update(n=f"robots disallows {p}; stopped", shot=site.shot(page, "cart")); res["robots_stop"] = p; return res
-            try: page.wait_for_load_state("networkidle", timeout=1500)
-            except Exception: pass
-            drawer = drawer_action(site, page)
-            on_checkout = False
-            if drawer and drawer[0] == "checkout":
-                if not site.allowed(page.url):
-                    res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {page.url}; not read"); return res
-                on_checkout = True
-                res["path"].append(["drawer_checkout", drawer[1], drawer[2], page.url])
-            elif drawer and drawer[0] == "view_cart" and site.allowed(drawer[1]):
-                st = site.goto(page, drawer[1]); res["path"].append(["drawer_cart", page.url, st])
-            if not on_checkout:
-                if not re.search(r"(?i)/(cart|basket|bag|shopping-cart)(/|$|\?)", page.url):
-                    cart = visible_cart_url(site, page)
-                    if not cart:
-                        for p in CART_PATHS:
-                            if site.allowed(base + p):
-                                cart = base + p; break
-                    if not cart or not site.allowed(cart):
-                        res.update(n="robots disallows cart paths; stopped", shot=site.shot(page, "cart")); res["robots_stop"] = "/cart"; return res
-                    st = site.goto(page, cart); res["path"].append(["cart", page.url, st])
+            opened = open_allowed_cart(site, page, base, res)
+            if opened == "disallowed" or not opened:
+                return res
+            if opened != "checkout":
                 try: body = page.inner_text("body")
                 except Exception: body = ""
                 if EMPTY_CART.search(body):
@@ -814,12 +876,8 @@ def probe(browser, d, tos, out_dir):
                 if not c and re.search(r"(?i)/(cart|basket|bag)", page.url) and site.allowed(base + "/cart"):
                     st = site.goto(page, base + "/cart"); res["path"].append(["cart_reload", page.url, st])
                     c = safe_click(site, page, CHECKOUT_SEL) or role_click(site, page, "checkout")
-                if not c:   # conventional checkout URL, only when robots allows and the cart was non-empty
-                    for p in CHECKOUT_PATHS:
-                        if site.allowed(base + p):
-                            st = site.goto(page, base + p); res["path"].append(["checkout_direct", page.url, st])
-                            if st and st < 400 and re.search(r"(?i)checkout|sign|login|guest", page.url + " " + page.title()): c = ("direct", p)
-                            break
+                if not c:   # /checkout, /checkout/, /checkouts when robots allows; skip allowed misses
+                    c = direct_checkout_fallback(site, page, base, res)
                 if not c: res.update(n="no checkout button", shot=site.shot(page, "cart")); return res
                 res["path"].append(["checkout_click", c[0], c[1], page.url])
                 if not site.allowed(page.url):

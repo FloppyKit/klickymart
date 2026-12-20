@@ -210,6 +210,193 @@ def test_merge_writes_pre_pay_and_does_not_overwrite_hand_ship():
     assert kept["ship"]["flat_usd"] == 1.5
     assert kept["ship"]["pre_pay_ev"]["method"] == "hand"
 
+class _NavEl:
+    def __init__(self, href, text="Cart"):
+        self._href, self._text = href, text
+    def is_visible(self):
+        return True
+    def inner_text(self, timeout=1000):
+        return self._text
+    def get_attribute(self, name):
+        if name == "href": return self._href
+        if name == "aria-label": return self._text
+        return None
+
+class _NavLoc:
+    def __init__(self, els):
+        self._els = els
+    def count(self):
+        return len(self._els)
+    def nth(self, i):
+        return self._els[i]
+
+class _NavPage:
+    def __init__(self, url, links=None, status_for=None, title_for=None):
+        self.url = url
+        self.links = links or {}
+        self.status_for = status_for or {}
+        self.title_for = title_for or {}
+        self._title = "Product"
+    def locator(self, sel):
+        return _NavLoc(self.links.get(sel, []))
+    def wait_for_load_state(self, *a, **k):
+        return None
+    def title(self):
+        return self.title_for.get(self.url, self._title)
+    def inner_text(self, sel="body"):
+        return "1 item\nSubtotal $5"
+
+class _NavSite:
+    """Records robots checks and navigations. goto refuses a URL that was not just allowed."""
+    def __init__(self, disallow=(), redirect=None):
+        self.disallow = set(disallow)
+        self.redirect = redirect or {}
+        self.checked, self.gone = [], []
+    def allowed(self, url):
+        path = urlparse_path(url)
+        ok = path not in self.disallow and url not in self.disallow
+        self.checked.append((url, ok))
+        return ok
+    def goto(self, page, url):
+        assert self.allowed(url), url
+        self.gone.append(url)
+        page.url = self.redirect.get(url, url)
+        page._title = page.title_for.get(page.url, page.title_for.get(url, page._title))
+        return page.status_for.get(url, page.status_for.get(page.url, 200))
+    def shot(self, page, tag):
+        return None
+    def tick(self):
+        pass
+
+def urlparse_path(url):
+    rest = url.split("://", 1)[-1]
+    return "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+
+def test_disallowed_checkouts_does_not_skip_allowed_cart():
+    """F1: Disallow: /checkouts/ (and /checkout) must not abort before an allowed /cart."""
+    src = open(os.path.join(os.path.dirname(__file__), "..", "checkout_probe.py")).read()
+    assert 'for p in ("/cart", "/checkout", "/checkouts/"):' not in src
+    assert "robots disallows {p}" not in src
+    assert "open_allowed_cart(" in src and "direct_checkout_fallback(" in src
+    base = "https://shop.example"
+    site = _NavSite(disallow={"/checkout", "/checkouts", "/checkouts/", "/bag", "/basket"})
+    page = _NavPage(base + "/products/hat")
+    res = {"path": []}
+    opened = P.open_allowed_cart(site, page, base, res)
+    assert opened == "cart"
+    assert site.gone == [base + "/cart"]
+    assert res["path"][0][0] == "cart"
+    assert res.get("n") is None and res.get("robots_stop") is None
+    assert all(urlparse_path(u) not in {"/checkout", "/checkouts", "/checkouts/"} for u in site.gone)
+
+def test_disallowed_cart_and_checkout_does_not_skip_drawer_bag(monkeypatch):
+    base = "https://shop.example"
+    monkeypatch.setattr(P, "drawer_action", lambda site, page: ("view_cart", base + "/bag", "View bag"))
+    site = _NavSite(disallow={"/cart", "/checkout", "/checkouts", "/checkouts/"})
+    page = _NavPage(base + "/products/hat")
+    res = {"path": []}
+    opened = P.open_allowed_cart(site, page, base, res)
+    assert opened == "cart"
+    assert site.gone == [base + "/bag"]
+    assert res["path"][0][0] == "drawer_cart"
+    assert "robots disallows" not in (res.get("n") or "")
+
+def test_drawer_checkout_not_blocked_by_disallowed_checkouts(monkeypatch):
+    base = "https://shop.example"
+    monkeypatch.setattr(P, "drawer_action", lambda site, page: ("checkout", "[class*=drawer i]", "Checkout"))
+    site = _NavSite(disallow={"/cart", "/checkout", "/checkouts", "/checkouts/", "/bag", "/basket"})
+    page = _NavPage(base + "/products/hat")
+    res = {"path": []}
+    opened = P.open_allowed_cart(site, page, base, res)
+    assert opened == "checkout"
+    assert site.gone == []
+    assert res["path"][0][0] == "drawer_checkout"
+    assert res.get("n") is None
+
+def test_header_bag_used_when_cart_path_disallowed():
+    base = "https://shop.example"
+    page = _NavPage(base + "/products/hat", links={"a[href*='/bag']": [_NavEl("/bag", "Bag")]})
+    site = _NavSite(disallow={"/cart", "/checkout", "/checkouts/"})
+    res = {"path": []}
+    opened = P.open_allowed_cart(site, page, base, res)
+    assert opened == "cart"
+    assert site.gone == [base + "/bag"]
+    assert base + "/cart" not in site.gone
+
+def test_direct_checkout_fallback_skips_allowed_misses():
+    """F2: an allowed non-checkout miss must not stop the search before a later real checkout."""
+    base = "https://shop.example"
+    site = _NavSite(disallow={"/checkout"}, redirect={base + "/checkout/": base + "/pages/missing"})
+    page = _NavPage(base + "/cart", status_for={
+        base + "/checkout/": 200,
+        base + "/checkouts": 200,
+    }, title_for={
+        base + "/pages/missing": "Shop",
+        base + "/checkouts": "Checkout",
+    })
+    res = {"path": []}
+    hit = P.direct_checkout_fallback(site, page, base, res)
+    assert hit == ("direct", "/checkouts")
+    assert site.gone == [base + "/checkout/", base + "/checkouts"]
+    assert base + "/checkout" not in site.gone
+    assert [row[0] for row in res["path"]] == ["checkout_direct", "checkout_direct"]
+
+def test_direct_checkout_fallback_404_then_real_checkout():
+    base = "https://shop.example"
+    site = _NavSite()
+    page = _NavPage(base + "/cart", status_for={
+        base + "/checkout": 404,
+        base + "/checkout/": 500,
+        base + "/checkouts": 200,
+    }, title_for={base + "/checkouts": "Guest checkout"})
+    res = {"path": []}
+    hit = P.direct_checkout_fallback(site, page, base, res)
+    assert hit == ("direct", "/checkouts")
+    assert site.gone == [base + "/checkout", base + "/checkout/", base + "/checkouts"]
+
+def test_direct_checkout_fallback_stops_on_first_real_page():
+    base = "https://shop.example"
+    site = _NavSite()
+    page = _NavPage(base + "/cart", status_for={base + "/checkout": 200}, title_for={base + "/checkout": "Sign in"})
+    res = {"path": []}
+    hit = P.direct_checkout_fallback(site, page, base, res)
+    assert hit == ("direct", "/checkout")
+    assert site.gone == [base + "/checkout"]
+
+def test_negated_free_shipping_is_not_an_amount():
+    """F3: negated free shipping must not set amount, and must not write ship.pre_pay True."""
+    negated = (
+        "no free shipping",
+        "Free shipping not available",
+        "free shipping unavailable",
+        "doesn't offer free shipping",
+        "does not offer free shipping",
+        "without free shipping",
+        "Free shipping is not available",
+    )
+    for phrase in negated:
+        amount, later = P.ship_line_flags(phrase)
+        assert amount is False, phrase
+        assert later is False, phrase
+        landed = P.landed_cost(phrase)
+        assert landed.get("ship", {}).get("amount") is not True, phrase
+        probe = {"d": "shop.example", "ts": 1, "step_reached": "checkout",
+                 "path": [["checkout", "https://shop.example/checkout"]],
+                 "landed_checkout": P.landed_cost(phrase)}
+        pre, _ev = C.derive_ship_pre_pay(probe)
+        assert pre is not True, phrase
+        merged = C.merge({"d": "shop.example"}, probe)
+        assert (merged.get("ship") or {}).get("pre_pay") is not True, phrase
+    assert P.ship_line_flags("free shipping")[0] is True
+    assert P.ship_line_flags("You get free shipping on this order")[0] is True
+    assert P.landed_cost("You get free shipping on this order")["ship"]["amount"] is True
+    assert P.ship_line_flags("Shipping: $4.50")[0] is True
+    assert P.ship_line_flags("Delivery: $3")[0] is True
+    assert P.landed_cost("Shipping: $4.50")["ship"]["amount"] is True
+    assert P.landed_cost("Delivery: $3")["ship"]["amount"] is True
+    both = P.landed_cost("no free shipping\nShipping: $4.50")
+    assert both["ship"]["amount"] is True and "$4.50" in both["ship"]["q"]
+
 def test_ship_cli_records_and_only(tmp_path):
     a = ship.parse_args(["--records", "data/records.ndjson", "--only", "a.com,b.com", "--out", "out/ship.jsonl"])
     assert a.records == "data/records.ndjson" and a.only == "a.com,b.com" and a.out == "out/ship.jsonl"
