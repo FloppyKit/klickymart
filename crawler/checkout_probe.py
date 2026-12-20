@@ -190,27 +190,38 @@ SHIP_RX = re.compile(
     r"|estimated\s+shipping"
     r"|(?:shipping|delivery)\b[^\n]{0,48}(?:\$\s?\d|free\b|calculated|tbd)"
     r")")
-# Negated free-shipping is not a concrete amount. Trailing words must stay in the quote
-# ("Free shipping not available" used to be cut at the regex match and counted as free).
+# Negated free-shipping / free-delivery is not a concrete amount. Judge the quote line
+# once: concatenating the match onto the line invented "not free shipping" and hid the
+# real result. Trailing words stay in the quote ("Free shipping not available").
 _APOS = "['\u2019]"
+# "no minimum for free shipping" is an offer (verify N6), not a denial. Strip it before the scan.
+_NO_MINIMUM_FREE = re.compile(r"(?i)\bno\s+minimum\b(?:\s+\w+){0,8}\s+free\s+shipping\b")
 _NEGATED_FREE_SHIP = re.compile(
     "(?i)(?:"
     rf"\b(?:no|not|without|never|isn{_APOS}?t)\b(?:\s+\w+){{0,6}}\s+free\s+shipping\b"
     rf"|\b(?:does(?:\s*n{_APOS}?t| not)|do not|don{_APOS}?t|can(?:not|{_APOS}t))\b(?:\s+\w+){{0,8}}\s+free\s+shipping\b"
-    rf"|\bfree\s+shipping\b\s*[:\-]?\s*(?:is\s+)?(?:not\b|unavailable\b|isn{_APOS}?t\b|no longer\b)"
+    rf"|\bfree\s+shipping\b\s*[:\-]?\s*(?:is\s+)?(?:not\b|unavailable\b|isn{_APOS}?t\b|no longer\b|excluded\b)"
+    rf"|\bexclud(?:e|es|ed|ing)\b(?:\s+\w+){{0,6}}\s+free\s+shipping\b"
+    # "shipping is not free", "Delivery: not free", "Delivery isn't free"
+    rf"|\b(?:shipping|delivery)\b[^\n]{{0,80}}?(?:\bnot\b|\bisn{_APOS}?t\b)\s+free\b"
+    rf"|\b(?:not|isn{_APOS}?t)\s+free\b[^\n]{{0,40}}?\b(?:shipping|delivery)\b"
     ")")
 def negated_free_shipping(blob):
-    """True for 'no free shipping', 'Free shipping not available', and the same idea in other words."""
-    return bool(_NEGATED_FREE_SHIP.search(blob or ""))
+    """True when free shipping or free delivery is denied. 'no minimum for free shipping' is not a denial."""
+    blob = _NO_MINIMUM_FREE.sub(" ", blob or "")
+    return bool(_NEGATED_FREE_SHIP.search(blob))
 def ship_line_flags(blob):
-    """amount=True for a concrete price or positive 'free'. Negated free shipping is not an amount.
-    calculated_later=True only when deferred and no amount. Never treat a negation as free."""
+    """amount=True for a concrete price or positive 'free'. Negated free shipping/delivery is not an amount.
+    calculated_later=True when the line defers the price and there is no positive free shipping and no dollar amount.
+    Never treat a negation as free."""
     blob = blob or ""
     dollar = bool(re.search(r"(?i)\$\s?\d", blob))
     positive_free = bool(re.search(r"(?i)\bfree\b", blob)) and not negated_free_shipping(blob)
     amount = dollar or positive_free
-    calculated_later = bool(re.search(r"(?i)\bcalculated\b|\btbd\b|next step", blob)) and not amount
-    return amount, calculated_later
+    deferred = bool(re.search(r"(?i)\bcalculated\b|\btbd\b|next step", blob))
+    if deferred and not dollar and not positive_free:
+        return False, True
+    return amount, False
 def _ship_window(text, m):
     """Keep a trailing negation on the same line. Stopping at the match hid 'not available'."""
     start = text.rfind("\n", 0, m.start()) + 1
@@ -225,12 +236,12 @@ def landed_cost(text):
     if m:
         end = text.find("\n", m.end())
         line = text[max(0, text.rfind("\n", 0, m.start()) + 1): end if end > 0 else m.end()].strip()
-        amount, _calculated_later = ship_line_flags(m.group(0) + " " + line)
+        amount, _calculated_later = ship_line_flags(line)
         out["tax"] = {"q": line[:160], "amount": amount}
     ship_best = None
     for m in SHIP_RX.finditer(text):
         line = _ship_window(text, m)
-        amount, calculated_later = ship_line_flags(m.group(0) + " " + line)
+        amount, calculated_later = ship_line_flags(line)
         rec = {"q": line[:160], "amount": amount, "calculated_later": calculated_later}
         if amount:
             ship_best = rec

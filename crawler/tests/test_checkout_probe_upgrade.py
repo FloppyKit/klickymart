@@ -397,6 +397,66 @@ def test_negated_free_shipping_is_not_an_amount():
     both = P.landed_cost("no free shipping\nShipping: $4.50")
     assert both["ship"]["amount"] is True and "$4.50" in both["ship"]["q"]
 
+def _merge_prepay(phrase):
+    probe = {"d": "shop.example", "ts": 1, "step_reached": "checkout",
+             "path": [["checkout", "https://shop.example/checkout"]],
+             "landed_checkout": P.landed_cost(phrase)}
+    pre, _ev = C.derive_ship_pre_pay(probe)
+    merged = C.merge({"d": "shop.example"}, probe)
+    return pre, (merged.get("ship") or {}).get("pre_pay"), probe["landed_checkout"]
+
+def test_residual_negated_free_delivery_is_not_an_amount():
+    """F1: judge the quote once. Negated free shipping/delivery is not amount, and not ship.pre_pay True."""
+    negated = (
+        "shipping is not free",
+        "delivery is not free",
+        "Delivery: not free",
+        "delivery not free",
+        "Delivery isn't free",
+        "Standard delivery is not free",
+        "excluding free shipping",
+        "free shipping excluded",
+    )
+    for phrase in negated:
+        amount, later = P.ship_line_flags(phrase)
+        assert amount is False, phrase
+        assert later is False, phrase
+        pre, written, landed = _merge_prepay(phrase)
+        assert "ship" in landed, phrase
+        assert landed["ship"]["amount"] is False, phrase
+        assert landed["ship"]["calculated_later"] is False, phrase
+        assert phrase.lower() in landed["ship"]["q"].lower(), phrase
+        assert pre is not True, phrase
+        assert written is not True, phrase
+    deferred = (
+        "Shipping calculated at next step is not free",
+        "Shipping is not free. Calculated at next step",
+        "delivery is not free. Calculated at checkout",
+    )
+    for phrase in deferred:
+        amount, later = P.ship_line_flags(phrase)
+        assert amount is False, phrase
+        assert later is True, phrase
+        pre, written, landed = _merge_prepay(phrase)
+        assert landed["ship"]["amount"] is False, phrase
+        assert landed["ship"]["calculated_later"] is True, phrase
+        assert pre is False, phrase
+        assert written is False, phrase
+    positives = (
+        "free shipping",
+        "Shipping: $4.50",
+        "Delivery: $3",
+        "no minimum for free shipping",
+    )
+    for phrase in positives:
+        amount, later = P.ship_line_flags(phrase)
+        assert amount is True, phrase
+        assert later is False, phrase
+        pre, written, landed = _merge_prepay(phrase)
+        assert landed["ship"]["amount"] is True, phrase
+        assert pre is True, phrase
+        assert written is True, phrase
+
 def test_ship_cli_records_and_only(tmp_path):
     a = ship.parse_args(["--records", "data/records.ndjson", "--only", "a.com,b.com", "--out", "out/ship.jsonl"])
     assert a.records == "data/records.ndjson" and a.only == "a.com,b.com" and a.out == "out/ship.jsonl"
