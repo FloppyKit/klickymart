@@ -136,7 +136,8 @@ def _robots_rule_matches(pattern, path, path_query):
         return False
     end = pattern.endswith("$")
     body = pattern[:-1] if end else pattern
-    target = path if end else path_query
+    # A `?` rule has to see the query. `$` alone still anchors the path (RFC end-of-match).
+    target = path_query if "?" in body else (path if end else path_query)
     parts = []
     for ch in body:
         parts.append(".*" if ch == "*" else re.escape(ch))
@@ -189,6 +190,12 @@ Disallow: /checkouts/
     assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/product/hat?add-to-cart=99")
     assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/?add-to-cart%3D12")
     assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/product/hat")
+    qend = "User-agent: *\nDisallow: /*?add-to-cart=*$\n"
+    rp = Rfc9309Robots(); rp.parse(qend.splitlines())
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/?add-to-cart=12")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/product/hat?add-to-cart=99")
+    assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/product/hat")
+    assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/?ref=cart")
     end = "User-agent: *\nAllow: /\nDisallow: /checkout$\n"
     rp = Rfc9309Robots(); rp.parse(end.splitlines())
     assert not rp.can_fetch("KlickyMartBot", "https://shop.example/checkout")

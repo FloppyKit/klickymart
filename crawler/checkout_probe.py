@@ -137,7 +137,7 @@ _CHECKOUT_AUTOCOMPLETE_RX = re.compile(r"(?i)(?:^|\s)(?:email|given-name|family-
 DRAWER_ROOTS = ("[role=dialog]", "[aria-modal=true]", "[class*=drawer i]", "[id*=cart-drawer i]")
 HOSTED_CHECKOUT_DOMAINS = frozenset({
     "shop.app", "shopify.com", "stripe.com", "square.site", "squareup.com",
-    "squarespace.com", "bigcommerce.com", "wixstatic.com", "wix.com",
+    "squarespace.com", "bigcommerce.com", "wix.com",
 })
 _LOCALE_CHECKOUT = (("nl", "/afrekenen"), ("de", "/kasse"), ("fr", "/commande"), ("it", "/cassa"), ("es", "/finalizar-compra"))
 _SUPPORTED_CART_LANGS = frozenset({"nl", "de", "it", "fr", "es"})
@@ -168,6 +168,9 @@ class Site:
     def __init__(self, d, ctx, rp, shots):
         self.d, self.ctx, self.rp, self.shots = d, ctx, rp, shots
         self.loads, self.last = 0, 0.0
+        self.base = f"https://{d}"
+        self._robots_host = site_host(self.base)
+        self._origin_hosts = {self._robots_host} if self._robots_host else set()
     def allowed(self, url): return self.rp.can_fetch(crawl.UA_TOKEN, url)
     def tick(self):
         if self.loads >= MAX_LOADS: raise Budget()
@@ -176,10 +179,11 @@ class Site:
         self.loads += 1; self.last = time.time()
     def goto(self, page, url):
         self.tick(); r = page.goto(url, timeout=NAV_TIMEOUT, wait_until="domcontentloaded")
-        try:
-            if not self.allowed(page.url):
-                return r.status if r else None
-        except Exception: pass
+        try: landed = page.url
+        except Exception: landed = ""
+        # Host + robots before networkidle or any dismiss click. Offsite and disallowed landings are not read.
+        if check_landed_url(self, landed) != "ok":
+            return r.status if r else None
         try: page.wait_for_load_state("networkidle", timeout=8000)
         except Exception: pass
         dismiss_overlays(page)
@@ -711,6 +715,52 @@ def site_host(url):
     try: h = (urlparse(url).hostname or "").lower()
     except Exception: return ""
     return h[4:] if h.startswith("www.") else h
+def _set_site_base(site, url):
+    """Remember a resolved shop origin (home or collection hop) for later host checks."""
+    try: parsed = urlparse(url or "")
+    except Exception: return getattr(site, "base", None)
+    if parsed.scheme and parsed.netloc:
+        site.base = f"{parsed.scheme}://{parsed.netloc}"
+        host = site_host(site.base)
+        if host:
+            origins = getattr(site, "_origin_hosts", None)
+            if origins is None:
+                site._origin_hosts = {host}
+            else:
+                origins.add(host)
+    return getattr(site, "base", None)
+def _shop_hosts(site, base=None):
+    """Hosts the cart express read may stay on. Third-party payment hosts are not included."""
+    hosts = set()
+    raws = []
+    extra = getattr(site, "_origin_hosts", None)
+    if extra:
+        raws.extend(extra)
+    for raw in (base, getattr(site, "base", None), getattr(site, "d", None)):
+        if raw:
+            raws.append(raw)
+    for raw in raws:
+        text = str(raw)
+        if "://" not in text:
+            text = "https://" + text
+        host = site_host(text)
+        if host:
+            hosts.add(host)
+    return hosts
+def _on_shop_host(site, url, base=None):
+    host = site_host(url)
+    return bool(host) and host in _shop_hosts(site, base)
+_NOTE_CHECKOUT_TOKEN = re.compile(r"(?i)/checkouts/(?:cn|c|ac|co)/[^/]+")
+_NOTE_CHECKOUT_LONG = re.compile(r"(?i)/checkouts/[^/]{16,}")
+def _redact_url_for_note(url):
+    """Drop query/fragment and checkout session tokens before they land in res['n']."""
+    try: parsed = urlparse(url or "")
+    except Exception: return ""
+    path = _NOTE_CHECKOUT_TOKEN.sub("/checkouts/<redacted>", parsed.path or "")
+    path = _NOTE_CHECKOUT_LONG.sub("/checkouts/<redacted>", path)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}{path}"
+    return path
 def same_site(url, base):
     return bool(site_host(url)) and site_host(url) == site_host(base)
 def registrable_host(host):
@@ -1343,25 +1393,37 @@ def _save_express(page, res, roots=None):
     try: found = extract_cart_express_methods(page, roots=roots)
     except Exception: found = []
     if found: res["cart_methods"] = found
+def check_landed_url(site, url, base=None):
+    """Validate the URL the browser actually landed on. Returns ok, offsite, or disallowed.
+    Call before networkidle, dismiss clicks, title, or body reads. Does not write res."""
+    if not base:
+        base = getattr(site, "base", None) or (f"https://{site.d}" if getattr(site, "d", None) else "")
+    url = url or ""
+    if checkout_offsite(site, url, base):
+        return "offsite"
+    host = site_host(url)
+    loaded = getattr(site, "_robots_host", None)
+    # A known previous host that does not match the landing must use that landing's own robots.
+    if host and loaded and host != loaded:
+        try: prepared = bool(prepare_host_robots(site, url))
+        except Exception: prepared = False
+        if not prepared:
+            return "disallowed"
+    try: allowed = bool(site.allowed(url))
+    except Exception: allowed = False
+    if not allowed:
+        return "disallowed"
+    return "ok"
 def landed_ok(site, page, base, res):
     """Robots (and offsite) check for where the browser actually is. Call after every goto/click/wait, before any read."""
     try: url = page.url or ""
     except Exception:
         return False
-    if checkout_offsite(site, url, base):
+    status = check_landed_url(site, url, base)
+    if status == "offsite":
         res.update(step_reached="checkout_offsite", n=f"checkout moved offsite: {site_host(url)}; stopped")
         return False
-    host = site_host(url)
-    loaded = getattr(site, "_robots_host", None)
-    if host and loaded and host != loaded:
-        if not prepare_host_robots(site, url):
-            abort_disallowed_checkout(site, page, base, res)
-            return False
-    try:
-        allowed = bool(site.allowed(url))
-    except Exception:
-        allowed = False
-    if not allowed:
+    if status == "disallowed":
         abort_disallowed_checkout(site, page, base, res)
         return False
     return True
@@ -1396,19 +1458,22 @@ def capture_allowed_cart_express(site, page, base, res):
     cart = (base or "").rstrip("/") + "/cart"
     if is_asset_url(cart) or not site.allowed(cart): return
     st = site.goto(page, cart)
-    res["path"].append(["cart_express_fallback", page.url, st])
+    try: landed = page.url or ""
+    except Exception: landed = ""
+    res["path"].append(["cart_express_fallback", landed, st])
     res["cart_http"] = st
-    try:
-        if not site.allowed(page.url): return
-    except Exception: return
+    # Stripe, Shop Pay, and any other host are not an allowed cart. Do not parse, and do not recurse into abort.
+    if not _on_shop_host(site, landed, base) or check_landed_url(site, landed, base) != "ok":
+        return
     if isinstance(st, int) and st >= 400: return
     _save_express(page, res)
     try: res["landed_cart"] = landed_cost(page.inner_text("body"))
     except Exception: pass
 def abort_disallowed_checkout(site, page, base, res):
-    try: bad = page.url or ""
-    except Exception: bad = ""
-    if _on_cart_path(bad):
+    try: raw = page.url or ""
+    except Exception: raw = ""
+    bad = _redact_url_for_note(raw)
+    if _on_cart_path(raw):
         res.update(step_reached="cart_disallowed", n=f"cart URL disallowed by robots: {bad}; not read")
     else:
         res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {bad}; not read")
@@ -1679,8 +1744,8 @@ def direct_checkout_fallback(site, page, base, res):
         res["path"].append(["checkout_direct", page.url, st])
         if st in (401, 403, 429):
             return None
-        if not site.allowed(page.url):
-            continue
+        if not landed_ok(site, page, base, res):
+            return None
         try: title = page.title()
         except Exception: title = ""
         if looks_like_checkout(st, page.url, title):
@@ -1775,7 +1840,10 @@ def probe(browser, d, tos, out_dir):
             res.update(step_reached="skipped", n=f"robots.txt {rinfo['status']}"); return res
         site = Site(d, ctx, rp, os.path.join(out_dir, "checkout-shots"))
         site.loads = 1   # robots.txt
+        site.base = base
         site._robots_host = site_host(base)
+        if site._robots_host:
+            site._origin_hosts = {site._robots_host}
         if not site.allowed(base + "/"):
             res.update(step_reached="skipped", n="robots disallows /"); return res
         page = ctx.new_page()
@@ -1784,7 +1852,7 @@ def probe(browser, d, tos, out_dir):
             wall = crawl.detect_wall(page, st, page.title(), page.content())
             if wall: res.update(step_reached="home_blocked", n=f"wall {wall}", shot=site.shot(page, "blocked")); return res
             res["step_reached"] = "home"
-            base = f"{urlparse(page.url).scheme}://{urlparse(page.url).netloc}"
+            base = _set_site_base(site, page.url) or base
             try: home_html = page.content()
             except Exception: home_html = ""
             note_ship(res, home_html, page.url, home=True)
@@ -1861,7 +1929,7 @@ def probe(browser, d, tos, out_dir):
                           or _href_products(hrefs, page.url))
                     if pl:
                         cands, src = _cap(pl), "collection"; break
-                    base = f"{urlparse(page.url).scheme}://{urlparse(page.url).netloc}"
+                    base = _set_site_base(site, page.url) or base
             cands = _cap(list(cands) + _href_products(hrefs, page.url))
             if src: res["product_source"] = src
             c = None

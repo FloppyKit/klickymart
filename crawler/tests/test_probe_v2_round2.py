@@ -336,7 +336,8 @@ def test_disallowed_checkout_captures_cart_express_without_reading_checkout(monk
     opened = P._consume_drawer(site, page, BASE, res, ("checkout", "[data-hook='checkout-button']", "Checkout"))
     assert opened == "disallowed"
     assert res["step_reached"] == "checkout_disallowed"
-    assert "not read" in res["n"] and "/checkouts/cn/" in res["n"]
+    assert "not read" in res["n"] and "/checkouts/<redacted>" in res["n"]
+    assert "secret-token" not in res["n"]
     assert site.gone == [BASE + "/cart"]
     assert res["cart_http"] == 200
     codes = {m["c"] for m in res["cart_methods"]}
