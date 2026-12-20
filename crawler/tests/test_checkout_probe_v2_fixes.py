@@ -457,10 +457,10 @@ def test_header_cart_button_opens_dialog_without_cart_404(monkeypatch):
     res = {"path": []}
     opened = P.open_allowed_cart(Site(), page, "https://shop.example", res)
     assert button.clicked and checkout.clicked
-    assert opened == "checkout"
-    assert gone == []
-    assert res["path"][0][0] == "drawer_checkout"
-    assert res.get("step_reached") != "cart"
+    # URL never left the product page and fields could not be queried: not a checkout.
+    assert opened != "checkout"
+    assert res.get("step_reached") != "checkout"
+    assert res.get("stuck_drawer")
 
 
 def test_cart_http_404_does_not_set_cart_step():

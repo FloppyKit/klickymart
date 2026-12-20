@@ -4,8 +4,8 @@ no captcha solving, no stealth, stop at walls and record them (rubric v0.2 `ar`)
 Usage: python crawl.py sites.json [--out out] [--batch 25] [--offset 0] [--force] [--only d1,d2]
 --force ignores the resume cache (domains already in records.jsonl) and replaces their records.
 --only restricts the run to the named domains (applied before --offset/--batch)."""
-import json, re, sys, time, hashlib, argparse, os, urllib.robotparser
-from urllib.parse import urljoin, urlparse
+import json, re, sys, time, hashlib, argparse, os
+from urllib.parse import urljoin, urlparse, unquote
 from playwright.sync_api import sync_playwright
 from extract import extract_payments, scope_split, utc_now_iso
 EVIDENCE_TEXT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out", "evidence-text")  # content-addressed <evidence_sha>.txt (git-ignored)
@@ -49,8 +49,190 @@ HIDDEN_JS = """() => { const out = []; const ugcSel = %s;
     out.push(t); }
   const seen = new Set(); return out.filter(x => x.startsWith('[ugc') || x.startsWith('## ') || (!seen.has(x) && seen.add(x))); }""" % json.dumps(UGC_SEL)
 
+class Rfc9309Robots:
+    """RFC 9309 robots matcher: path+query, longest match, * and $, Allow wins equal-length ties.
+
+    User-agent groups: the longest case-insensitive product-token substring wins; `*` is the fallback.
+    Rule and URL are percent-decoded the same way before comparison. `can_fetch` matches RobotFileParser.
+    """
+    def __init__(self):
+        self.groups = []  # [(agents: list[str], rules: list[(allow: bool, pattern: str)])]
+
+    def parse(self, lines):
+        groups, agents, rules = [], [], []
+        def flush():
+            if agents:
+                groups.append((list(agents), list(rules)))
+            agents.clear(); rules.clear()
+        for raw in lines or []:
+            line = _robots_strip_comment(raw).strip()
+            if not line:
+                continue
+            m = re.match(r"(?i)^(user-agent|allow|disallow)\s*:\s*(.*)$", line)
+            if not m:
+                continue
+            kind, val = m.group(1).lower(), m.group(2).strip()
+            if kind == "user-agent":
+                if rules:
+                    flush()
+                agents.append(val or "*")
+            else:
+                if not agents:
+                    agents.append("*")
+                if val == "":
+                    continue  # empty Allow/Disallow is ignored (not a match-all disallow)
+                rules.append((kind == "allow", _robots_norm_rule(val)))
+        flush()
+        self.groups = groups
+
+    def can_fetch(self, useragent, url):
+        rules = _robots_rules_for(self.groups, useragent or "")
+        path, path_query = _robots_url_target(url)
+        if path is None:
+            return False
+        best_len, best_allow, matched = -1, True, False
+        for allow, pattern in rules:
+            if not _robots_rule_matches(pattern, path, path_query):
+                continue
+            length = len(pattern)
+            if not matched or length > best_len:
+                best_len, best_allow, matched = length, allow, True
+            elif length == best_len and allow:
+                best_allow = True  # equal length: Allow wins over Disallow
+        return True if not matched else best_allow
+
+def _robots_strip_comment(line):
+    out = []
+    for i, ch in enumerate(line or ""):
+        if ch == "#" and (i == 0 or (line[i - 1].isspace())):
+            break
+        out.append(ch)
+    return "".join(out)
+
+def _robots_norm_rule(rule):
+    rule = unquote(rule or "")
+    if rule.endswith("$") and len(rule) > 1:
+        body, end = rule[:-1], "$"
+    else:
+        body, end = rule, ""
+    if body and not body.startswith("/") and not body.startswith("*"):
+        body = "/" + body
+    return body + end
+
+def _robots_url_target(url):
+    try:
+        parsed = urlparse(url or "")
+    except Exception:
+        return None, None
+    path = unquote(parsed.path or "") or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    query = unquote(parsed.query or "")
+    path_query = path + ("?" + query if query else "")
+    return path, path_query
+
+def _robots_rule_matches(pattern, path, path_query):
+    if not pattern:
+        return False
+    end = pattern.endswith("$")
+    body = pattern[:-1] if end else pattern
+    target = path if end else path_query
+    parts = []
+    for ch in body:
+        parts.append(".*" if ch == "*" else re.escape(ch))
+    rx = "^" + "".join(parts) + ("$" if end else "")
+    return re.match(rx, target) is not None
+
+def _robots_rules_for(groups, useragent):
+    ua = useragent or ""
+    best, chosen = -1, []
+    star = []
+    for agents, rules in groups:
+        specific = [a for a in agents if a and a != "*"]
+        if any(a == "*" for a in agents) or not specific:
+            if not specific:
+                star.extend(rules)
+                continue
+        hit = 0
+        for agent in specific:
+            token = agent.strip()
+            if token and token.lower() in ua.lower():
+                hit = max(hit, len(token))
+        if hit and hit > best:
+            best, chosen = hit, list(rules)
+        elif hit and hit == best:
+            chosen.extend(rules)
+        if any(a == "*" for a in agents) and not hit:
+            star.extend(rules)
+    if best >= 0:
+        return chosen
+    return star
+
+def _robots_matcher_assertions():
+    shopify = """User-agent: *
+Allow: /
+Disallow: /cart/
+Disallow: /checkout
+Disallow: /checkouts/
+"""
+    rp = Rfc9309Robots(); rp.parse(shopify.splitlines())
+    assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/")
+    assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/products/hat")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/checkout")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/checkout/contact")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/checkouts/cn/secret")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/cart/")
+    assert rp.can_fetch("KlickyMartBot", "https://shop.example/products/hat")
+    woo = "User-agent: *\nDisallow: /*add-to-cart=*\n"
+    rp = Rfc9309Robots(); rp.parse(woo.splitlines())
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/?add-to-cart=12")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/product/hat?add-to-cart=99")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/?add-to-cart%3D12")
+    assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/product/hat")
+    end = "User-agent: *\nAllow: /\nDisallow: /checkout$\n"
+    rp = Rfc9309Robots(); rp.parse(end.splitlines())
+    assert not rp.can_fetch("KlickyMartBot", "https://shop.example/checkout")
+    assert rp.can_fetch("KlickyMartBot", "https://shop.example/checkout/")
+    assert rp.can_fetch("KlickyMartBot", "https://shop.example/checkouts")
+    tie = "User-agent: *\nDisallow: /foo\nAllow: /foo\n"
+    rp = Rfc9309Robots(); rp.parse(tie.splitlines())
+    assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/foo")
+    longer = "User-agent: *\nDisallow: /foo\nAllow: /foo/public\n"
+    rp = Rfc9309Robots(); rp.parse(longer.splitlines())
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/foo/secret")
+    assert rp.can_fetch("FloppyKitMapBot", "https://shop.example/foo/public")
+    groups = """User-agent: KlickyMartBot
+Allow: /
+Disallow: /private
+
+User-agent: *
+Disallow: /
+"""
+    rp = Rfc9309Robots(); rp.parse(groups.splitlines())
+    assert rp.can_fetch("KlickyMartBot", "https://shop.example/products/hat")
+    assert not rp.can_fetch("KlickyMartBot", "https://shop.example/private")
+    assert not rp.can_fetch("OtherBot", "https://shop.example/")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/products/hat")
+    enc = "User-agent: *\nDisallow: /foo%20bar\n"
+    rp = Rfc9309Robots(); rp.parse(enc.splitlines())
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/foo%20bar")
+    assert not rp.can_fetch("FloppyKitMapBot", "https://shop.example/foo bar")
+    empty = Rfc9309Robots(); empty.parse([])
+    assert empty.can_fetch("FloppyKitMapBot", "https://shop.example/cart")
+    blocked = Rfc9309Robots(); blocked.parse(["User-agent: *", "Disallow: /"])
+    assert not blocked.can_fetch("FloppyKitMapBot", "https://shop.example/")
+
+def robots_matcher_self_test():
+    """Refuse to run if the RFC 9309 matcher disagrees with the built-in fixtures."""
+    try:
+        _robots_matcher_assertions()
+    except Exception as e:
+        raise RuntimeError("RFC 9309 robots matcher self-test failed: %s" % e) from e
+
+robots_matcher_self_test()
+
 def load_robots(ctx, base):
-    rp = urllib.robotparser.RobotFileParser(); info = {"status": None, "ai_rules": []}
+    rp = Rfc9309Robots(); info = {"status": None, "ai_rules": []}
     try:
         egress_check(base + "/robots.txt")  # KIMI-007: refused -> err status -> treated as Disallow
         r = ctx.request.get(base + "/robots.txt", timeout=20000, max_redirects=5)

@@ -275,8 +275,10 @@ def test_empty_cart_multilingual_and_checkout_phrases():
         assert P.EMPTY_CART.search(s), s
     assert P.EMPTY_CART.search("1 item in your cart") is None
     rx = P.ROLE_RX["checkout"]
-    for phrase in ("Ga door naar afrekenen", "Procedi all'ordine", "Concludi ordine", "Weiter zur Kasse", "Passer la commande"):
+    for phrase in ("Ga door naar afrekenen", "Procedi all'ordine", "Weiter zur Kasse", "Passer la commande"):
         assert rx.search(phrase), phrase
+    assert rx.search("Concludi ordine") is None
+    assert P.FORBIDDEN.search("Concludi ordine")
     assert "/afrekenen" in P.CHECKOUT_PATHS and "/cassa" in P.CHECKOUT_PATHS
     for sel in (".sqs-add-to-cart-button", "[data-test='add-to-cart']", "[data-hook='add-to-cart']"):
         assert sel in P.ATC_SEL

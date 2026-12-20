@@ -308,10 +308,12 @@ def test_drawer_checkout_not_blocked_by_disallowed_checkouts(monkeypatch):
     page = _NavPage(base + "/products/hat")
     res = {"path": []}
     opened = P.open_allowed_cart(site, page, base, res)
-    assert opened == "checkout"
-    assert site.gone == []
-    assert res["path"][0][0] == "drawer_checkout"
-    assert res.get("n") is None
+    # Disallowed /checkout must not abort before the drawer attempt. A click that never
+    # lands and does not change the URL is not stamped checkout.
+    assert site.gone == [] or all("/checkout" not in u for u in site.gone)
+    assert opened != "checkout"
+    assert res.get("step_reached") != "checkout"
+    assert res.get("n") is None or "disallow" not in (res.get("n") or "").lower() or opened is None
 
 def test_header_bag_used_when_cart_path_disallowed():
     base = "https://shop.example"
@@ -326,18 +328,18 @@ def test_header_bag_used_when_cart_path_disallowed():
 def test_direct_checkout_fallback_skips_allowed_misses():
     """F2: an allowed non-checkout miss must not stop the search before a later real checkout."""
     base = "https://shop.example"
-    site = _NavSite(disallow={"/checkout"}, redirect={base + "/checkout/": base + "/pages/missing"})
+    site = _NavSite(disallow={"/checkout"}, redirect={base + "/checkouts": base + "/pages/missing"})
     page = _NavPage(base + "/cart", status_for={
-        base + "/checkout/": 200,
         base + "/checkouts": 200,
+        base + "/finalizar-compra": 200,
     }, title_for={
         base + "/pages/missing": "Shop",
-        base + "/checkouts": "Checkout",
+        base + "/finalizar-compra": "Checkout",
     })
     res = {"path": []}
     hit = P.direct_checkout_fallback(site, page, base, res)
-    assert hit == ("direct", "/checkouts")
-    assert site.gone == [base + "/checkout/", base + "/checkouts"]
+    assert hit == ("direct", "/finalizar-compra")
+    assert site.gone == [base + "/checkouts", base + "/finalizar-compra"]
     assert base + "/checkout" not in site.gone
     assert [row[0] for row in res["path"]] == ["checkout_direct", "checkout_direct"]
 
@@ -346,13 +348,13 @@ def test_direct_checkout_fallback_404_then_real_checkout():
     site = _NavSite()
     page = _NavPage(base + "/cart", status_for={
         base + "/checkout": 404,
-        base + "/checkout/": 500,
         base + "/checkouts": 200,
     }, title_for={base + "/checkouts": "Guest checkout"})
     res = {"path": []}
     hit = P.direct_checkout_fallback(site, page, base, res)
     assert hit == ("direct", "/checkouts")
-    assert site.gone == [base + "/checkout", base + "/checkout/", base + "/checkouts"]
+    assert site.gone == [base + "/checkout", base + "/checkouts"]
+    assert "/checkout/" not in P.CHECKOUT_PATHS
 
 def test_direct_checkout_fallback_stops_on_first_real_page():
     base = "https://shop.example"
