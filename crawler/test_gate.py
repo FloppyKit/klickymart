@@ -58,10 +58,20 @@ class TestVerdicts(unittest.TestCase):
     def test_robots_txt_and_api_hosts_pass(self):
         self.assertEqual(gate.check("https://www.wacaco.com/robots.txt"), "robots.txt")
         self.assertEqual(gate.check("https://openrouter.ai/api/v1/chat/completions"), "api host")
-        # Site pages are blocked-tos / bans-automation. Only /api/ is the allowlisted chat API.
-        for u in ("https://openrouter.ai/", "https://openrouter.ai/models"):
+        # Site pages are blocked-tos / bans-automation. Only a real /api/ path is the chat API.
+        # Dot-segments and percent-encoded dots are not that path; they use the stored refusal.
+        for u in (
+            "https://openrouter.ai/",
+            "https://openrouter.ai/models",
+            "https://openrouter.ai/api/../models",
+            "https://openrouter.ai/api/../",
+            "https://openrouter.ai/api/v1/../../models",
+            "https://openrouter.ai/api/%2e%2e/models",
+        ):
             with self.assertRaises(gate.GateRefused, msg=u): gate.check(u)
         self.assertEqual(gate.check("https://openrouter.ai/api/v1/chat/completions"), "api host")
+        with self.assertRaises(gate.GateRefused):
+            gate.check("http://openrouter.ai/api/v1/chat/completions")
 
     def test_every_blocked_or_error_record_is_refused(self):
         import json

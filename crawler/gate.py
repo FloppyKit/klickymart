@@ -10,7 +10,7 @@ Every outbound HTTP(S) request made by this crawler goes through `check(url)`:
        Robots.txt still applies. A later bans-automation verdict refuses the shop from then on.
 `install()` enforces this at the lowest layers (urllib OpenerDirector.open, and Playwright document navigations via a context
 route), and ua.py calls it, so every module that imports the UA is gated. Non-store API hosts (our own site, RDAP) are
-allowlisted. OpenRouter is allowlisted only on /api/ paths (llm.py); other openrouter.ai pages use the stored terms verdict.
+allowlisted. OpenRouter is allowlisted only on a real /api/ path (llm.py). Dot-segments, percent-encoded dots, and backslashes are not that path; those openrouter.ai URLs use the stored terms verdict.
 Refusals raise GateRefused and are appended to out/runs/gate-refusals.log.
 """
 import glob, ipaddress, json, os, re, socket, threading, time, urllib.parse, urllib.request, urllib.robotparser
@@ -24,7 +24,8 @@ UA_TOKEN = "FloppyKitMapBot"
 # stripped by host_of), trust.py (rdap.org, whose IANA bootstrap redirects .com/.net -> rdap.verisign.com and .org ->
 # rdap.publicinterestregistry.org).
 API_HOSTS = frozenset({"openrouter.ai", "klickymart.com", "rdap.org", "rdap.verisign.com", "rdap.publicinterestregistry.org"})
-# openrouter.ai pages outside /api/ are not the chat API. They fall through to the stored terms verdict.
+# openrouter.ai is the chat API only on a literal /api/ path. A prefix match is not enough:
+# /api/../models and /api/%2e%2e/models normalize off /api/ and must use the stored verdict.
 API_PATH_HOSTS = frozenset({"openrouter.ai"})
 TERMS_PATH = re.compile(r"(?i)^/(policies/terms|pages/terms|terms|tos|legal|conditions|terms[-_]of[-_](service|use|sale)|terms[-_]and[-_]conditions|policies)(/|[-_.a-z]*)?")
 REFUSE_STATUS = {"blocked-tos", "error", "agents-not-welcome", "unknown", "robots-disallowed"}
@@ -141,6 +142,30 @@ def _robots_ok(url):
         with _lock: _robots[base] = rp
     return bool(rp) and rp.can_fetch(UA_TOKEN, url)
 
+def _has_dot_segment(path):
+    return any(seg in (".", "..") for seg in re.split(r"[/\\]", path or ""))
+
+def _literal_api_path(path):
+    """True only for a real /api/ path. Dot-segments, percent-encoded dots, and backslashes can
+    normalize off /api/ (the proxy vets the host only). Those are not the chat API."""
+    raw = path or ""
+    if not raw.startswith("/api/"):
+        return False
+    low = raw.lower()
+    if "\\" in raw or "%5c" in low or "%2e" in low:
+        return False
+    decoded = raw
+    for _ in range(3):  # raw, once-decoded, and double-encoded (%252e)
+        if _has_dot_segment(decoded) or "\\" in decoded:
+            return False
+        nxt = urllib.parse.unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+        if "%2e" in decoded.lower() or "%5c" in decoded.lower():
+            return False
+    return True
+
 def check(url, purpose="page"):
     """Raise GateRefused unless this fetch is allowed. Returns the reason string when allowed."""
     egress_check(url)  # KIMI-007: before everything, including the internal robots fetch and API hosts
@@ -148,7 +173,7 @@ def check(url, purpose="page"):
     sp = urllib.parse.urlsplit(url)
     if sp.scheme not in ("http", "https"): return "non-http"
     h = host_of(url)
-    if h in API_HOSTS and (h not in API_PATH_HOSTS or sp.path.startswith("/api/")):
+    if h in API_HOSTS and (h not in API_PATH_HOSTS or _literal_api_path(sp.path)):
         if sp.scheme != "https": _refuse(url, "api host over plain http")
         return "api host"
     if sp.path == "/robots.txt": return "robots.txt"
