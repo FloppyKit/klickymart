@@ -5,9 +5,11 @@ import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
 import { v2 as nip44v2 } from "nostr-tools/nip44";
 import {
   ARBITRATION_FUTURE_SKEW_S,
+  ARBITRATION_MAX_EVENTS,
   ARBITRATION_RAIL,
   ARBITRATION_THREAD_MAX_BYTES,
   KLICKYMART_OPERATOR_PUBKEYS,
+  NOSTR_KIND_ACCEPTANCE,
   NOSTR_KIND_ARBITER_PROFILE,
   NOSTR_KIND_ARBITER_RULING,
   NOSTR_KIND_DISPUTE,
@@ -324,23 +326,131 @@ export function dedupeRulingsForDisplay(rulings: readonly ArbitrationRuling[]): 
   return { groups, rationale_differs };
 }
 
-export function prepareArbitrationBundle(events: readonly unknown[]): unknown[] {
-  const rulings: NostrEvent[] = [];
-  const rest: unknown[] = [];
-  for (const raw of events) {
-    if (raw && typeof raw === "object" && (raw as NostrEvent).kind === NOSTR_KIND_ARBITER_RULING) rulings.push(raw as NostrEvent);
-    else rest.push(raw);
+function asThreadEvent(raw: unknown): NostrEvent | null {
+  if (!raw || typeof raw !== "object") return null;
+  const ev = raw as NostrEvent;
+  if (typeof ev.id !== "string" || !HEX64.test(ev.id)) return null;
+  if (typeof ev.kind !== "number" || !Array.isArray(ev.tags)) return null;
+  if (typeof ev.pubkey !== "string" || typeof ev.sig !== "string") return null;
+  if (typeof ev.content !== "string" || typeof ev.created_at !== "number") return null;
+  return ev;
+}
+
+function markerId(ev: NostrEvent, marker: string): string | null {
+  const id = (ev.tags.find((t) => t[0] === "e" && t[3] === marker)?.[1] ?? "").toLowerCase();
+  return HEX64.test(id) ? id : null;
+}
+
+function profileSlugOf(ev: NostrEvent): string | null {
+  const rows = ev.tags.filter((t) => t[0] === "d");
+  if (rows.length !== 1 || !SLUG_RE.test(rows[0]?.[1] ?? "")) return null;
+  return rows[0]![1]!;
+}
+
+function byEventId(events: readonly NostrEvent[]): NostrEvent[] {
+  const seen = new Set<string>();
+  const out: NostrEvent[] = [];
+  for (const ev of events) {
+    if (seen.has(ev.id)) continue;
+    seen.add(ev.id);
+    out.push(ev);
   }
+  return out;
+}
+
+/** Agreed fulfillment when a thread has more than one signed 421. Undefined when the protocol can pick the only one. */
+export function selectTargetFulfillmentId(events: readonly unknown[]): string | undefined {
+  const list = events.map(asThreadEvent).filter((ev): ev is NostrEvent => !!ev);
+  const fuls = list.filter((ev) => ev.kind === NOSTR_KIND_FULFILLMENT);
+  if (fuls.length <= 1) return undefined;
+  const needs = list.filter((ev) => ev.kind === NOSTR_KIND_NEED);
+  const need = needs.length <= 1 ? needs[0] ?? null : [...needs].sort((a, b) => (a.id < b.id ? -1 : 1))[0]!;
+  const needTag = need ? classifyArbiterTags(need.tags) : { status: "none" as const };
+  const referenced = new Set<string>();
+  for (const ev of list) {
+    if (ev.kind !== NOSTR_KIND_DISPUTE && ev.kind !== NOSTR_KIND_ARBITER_RULING && ev.kind !== NOSTR_KIND_ACCEPTANCE) continue;
+    const id = markerId(ev, "fulfillment");
+    if (id) referenced.add(id);
+  }
+  const echoes = (ful: NostrEvent): boolean => {
+    if (needTag.status !== "ok") return false;
+    const tag = classifyArbiterTags(ful.tags);
+    return tag.status === "ok"
+      && tag.pubkey === needTag.pubkey
+      && tag.rail === needTag.rail
+      && tag.slug === needTag.slug
+      && tag.pinned_id === needTag.pinned_id;
+  };
+  const score = (ful: NostrEvent): number => (echoes(ful) ? 2 : 0) + (referenced.has(ful.id) ? 1 : 0);
+  const ranked = [...fuls].sort((a, b) => {
+    const ds = score(b) - score(a);
+    if (ds) return ds;
+    if (a.created_at !== b.created_at) return a.created_at - b.created_at;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  const best = ranked[0];
+  if (!best || score(best) === 0) return undefined;
+  return best.id;
+}
+
+interface PackedThread {
+  events: NostrEvent[];
+  overflow: "too_many_rulings" | null;
+}
+
+/**
+ * Core handshake events are packed strictly ahead of kind 1425.
+ * Unparsed, structurally invalid, and wrong-arbiter rulings never take a slot.
+ * Distinct bound-arbiter rulings are kept so equivocation survives. If they cannot
+ * all fit in the 16-event cap, the pack fails closed instead of evicting 420/421/30424/1424.
+ */
+function packArbitrationEvents(events: readonly unknown[]): PackedThread {
+  const list = byEventId(events.map(asThreadEvent).filter((ev): ev is NostrEvent => !!ev));
+  const targetId = selectTargetFulfillmentId(list);
+  const needs = list.filter((ev) => ev.kind === NOSTR_KIND_NEED);
+  const fuls = list.filter((ev) => ev.kind === NOSTR_KIND_FULFILLMENT);
+  const targetFul = (targetId ? fuls.find((ev) => ev.id === targetId) : null) ?? fuls[0] ?? null;
+  const needId = targetFul ? markerId(targetFul, "need") : null;
+  const need = (needId ? needs.find((ev) => ev.id === needId) : null) ?? needs[0] ?? null;
+  const needTag = need ? classifyArbiterTags(need.tags) : { status: "none" as const };
+  const fulTag = targetFul ? classifyArbiterTags(targetFul.tags) : { status: "none" as const };
+  const boundPk = needTag.status === "ok" ? needTag.pubkey : fulTag.status === "ok" ? fulTag.pubkey : null;
+  const boundSlug = needTag.status === "ok" ? needTag.slug : fulTag.status === "ok" ? fulTag.slug : null;
+  const pinnedId = needTag.status === "ok" ? needTag.pinned_id : fulTag.status === "ok" ? fulTag.pinned_id : null;
+
+  const siblingFuls = fuls.filter((ev) => ev.id !== targetFul?.id);
+  const paymentSiblings = siblingFuls.filter((ev) => requestsPayment(ev));
+  const otherSiblings = siblingFuls.filter((ev) => !requestsPayment(ev));
+  const acceptances = list.filter((ev) => ev.kind === NOSTR_KIND_ACCEPTANCE);
+  const disputes = list.filter((ev) => ev.kind === NOSTR_KIND_DISPUTE);
+  const profiles = list.filter((ev) => ev.kind === NOSTR_KIND_ARBITER_PROFILE);
+  const pinned = pinnedId ? profiles.filter((ev) => ev.id === pinnedId) : [];
+  const sameSlug = boundPk && boundSlug
+    ? profiles.filter((ev) => ev.pubkey.toLowerCase() === boundPk && profileSlugOf(ev) === boundSlug)
+    : [];
+  const newest = [...sameSlug].sort((a, b) => (b.created_at - a.created_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0] ?? null;
+  const profileCore = byEventId([...pinned, ...(newest ? [newest] : [])]);
+
+  const core = byEventId([
+    ...needs.filter((ev) => !need || ev.id === need.id),
+    ...(targetFul ? [targetFul] : []),
+    ...paymentSiblings,
+    ...otherSiblings,
+    ...acceptances,
+    ...profileCore,
+    ...disputes,
+  ]);
+
   const parsed: ArbitrationRuling[] = [];
-  const byId = new Map<string, NostrEvent>();
-  const unparsed: NostrEvent[] = [];
-  for (const ev of rulings) {
+  const byRulingId = new Map<string, NostrEvent>();
+  for (const ev of list) {
+    if (ev.kind !== NOSTR_KIND_ARBITER_RULING) continue;
     const row = parseArbiterRulingEvent(ev);
-    if (!row.ok) {
-      unparsed.push(ev);
-      continue;
-    }
-    byId.set(ev.id, ev);
+    if (!row.ok) continue;
+    if (boundPk && row.value.pubkey !== boundPk) continue;
+    if (need && row.value.need_id !== need.id) continue;
+    if (targetFul && row.value.fulfillment_id !== targetFul.id) continue;
+    byRulingId.set(ev.id, ev);
     parsed.push({
       id: row.value.id,
       pubkey: row.value.pubkey,
@@ -353,22 +463,87 @@ export function prepareArbitrationBundle(events: readonly unknown[]): unknown[] 
       rationale: row.value.rationale,
     });
   }
-  const kept: NostrEvent[] = [];
+  const distinct: NostrEvent[] = [];
   for (const group of dedupeRulingsForDisplay(parsed).groups) {
     const id = [...group.ids].sort()[0];
-    const ev = id ? byId.get(id) : undefined;
-    if (ev) kept.push(ev);
+    const ev = id ? byRulingId.get(id) : undefined;
+    if (ev) distinct.push(ev);
   }
-  const ranked = [...kept, ...unparsed, ...rest];
-  return ranked.slice(0, 16);
+
+  if (core.length > ARBITRATION_MAX_EVENTS || core.length + distinct.length > ARBITRATION_MAX_EVENTS) {
+    return { events: core.slice(0, ARBITRATION_MAX_EVENTS), overflow: "too_many_rulings" };
+  }
+  return { events: [...core, ...distinct], overflow: null };
+}
+
+export function prepareArbitrationBundle(events: readonly unknown[]): unknown[] {
+  return packArbitrationEvents(events).events;
 }
 
 export function verifyLoadedThread(events: readonly unknown[], nowS = Math.floor(Date.now() / 1000)): ArbitrationThreadResult {
-  return verifyArbitrationThread({
-    events: prepareArbitrationBundle(events),
+  const packed = packArbitrationEvents(events);
+  const targetFulfillmentId = selectTargetFulfillmentId(events);
+  const result = verifyArbitrationThread({
+    events: packed.events,
     excludedOperatorPubkeys: KLICKYMART_OPERATOR_PUBKEYS,
     nowS,
+    ...(targetFulfillmentId ? { targetFulfillmentId } : {}),
   });
+  if (!packed.overflow) return result;
+  if (result.bound) {
+    return {
+      ...result,
+      error: "too_many_rulings",
+      status: "none",
+      canonical_ruling: null,
+      truncated: true,
+      rulings: [],
+    };
+  }
+  if (!result.error || result.error === "multiple_fulfillments") {
+    return { ...result, error: "too_many_rulings", truncated: true, canonical_ruling: null, status: "none" };
+  }
+  return { ...result, truncated: true };
+}
+
+/** Relay filters for the pinned 30424 and any newer same-(pubkey, d) profile. */
+export function arbitrationProfileFilters(events: readonly unknown[]): Record<string, unknown>[] {
+  const pinned = new Set<string>();
+  const slugs = new Map<string, Set<string>>();
+  for (const ev of events) {
+    const row = asThreadEvent(ev);
+    if (!row || (row.kind !== NOSTR_KIND_NEED && row.kind !== NOSTR_KIND_FULFILLMENT)) continue;
+    const tag = classifyArbiterTags(row.tags);
+    if (tag.status !== "ok") continue;
+    pinned.add(tag.pinned_id);
+    const set = slugs.get(tag.pubkey) ?? new Set<string>();
+    set.add(tag.slug);
+    slugs.set(tag.pubkey, set);
+  }
+  const filters: Record<string, unknown>[] = [];
+  if (pinned.size) filters.push({ ids: [...pinned], limit: pinned.size });
+  for (const [author, ds] of slugs) {
+    filters.push({ kinds: [NOSTR_KIND_ARBITER_PROFILE], authors: [author], "#d": [...ds], limit: 20 });
+    filters.push({ kinds: [NOSTR_KIND_ARBITER_PROFILE], authors: [author], limit: 20 });
+  }
+  return filters;
+}
+
+export async function fetchArbitrationThread(
+  profile: RelayProfile,
+  needId: string,
+  fetchImpl: (profile: RelayProfile, filters: Record<string, unknown>[]) => Promise<unknown[]> = fetchFilters,
+): Promise<NostrEvent[]> {
+  const id = needId.trim().toLowerCase();
+  const raw = await fetchImpl(profile, [
+    { ids: [id], limit: 1 },
+    { kinds: [NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_DISPUTE, NOSTR_KIND_ARBITER_RULING], "#e": [id], limit: 40 },
+  ]);
+  const events = raw.map(asThreadEvent).filter((ev): ev is NostrEvent => !!ev);
+  const filters = arbitrationProfileFilters(events);
+  if (!filters.length) return events;
+  const extra = await fetchImpl(profile, filters);
+  return byEventId([...events, ...extra.map(asThreadEvent).filter((ev): ev is NostrEvent => !!ev)]);
 }
 
 export function futureDatedWarning(events: readonly { kind?: number; created_at?: number }[], nowS: number, error: string | null): string | null {
@@ -378,10 +553,12 @@ export function futureDatedWarning(events: readonly { kind?: number; created_at?
   return null;
 }
 
+const PAYMENT_TAGS = new Set(["bolt11", "invoice", "amount", "cashu", "lud16", "lud06", "lnurl"]);
+
 function requestsPayment(ev: { tags?: string[][]; content?: string }): boolean {
   const tags = ev.tags ?? [];
-  if (tags.some((t) => t[0] === "bolt11" || t[0] === "invoice" || t[0] === "amount")) return true;
-  return typeof ev.content === "string" && /lnbc/i.test(ev.content);
+  if (tags.some((t) => PAYMENT_TAGS.has(t[0] ?? ""))) return true;
+  return typeof ev.content === "string" && (/lnbc/i.test(ev.content) || /cashu[AB]/i.test(ev.content));
 }
 
 export function unmatchedPaymentWarning(events: readonly NostrEvent[], agreedFulfillmentId: string | null): string | null {
@@ -618,7 +795,8 @@ function renderThreadResult(state: ArbiterUiState, viewer: string | null): HTMLE
   if (boundPk) {
     box.append(el("p", { testid: "arb-bound-pubkey", text: boundPk }));
     const inList = state.pubkeys.includes(boundPk);
-    const profile = state.profiles.find((p) => p.pubkey === boundPk) ?? null;
+    const pinnedId = verification.pinned_profile_id;
+    const profile = pinnedId ? state.profiles.find((p) => p.id === pinnedId) ?? null : null;
     if (inList) {
       const row = el("div", { testid: "arb-in-list" });
       row.append(el("p", { text: IN_LIST_COPY }));
@@ -721,6 +899,16 @@ function checked(id: string, name: string): boolean {
   return node instanceof HTMLInputElement && node.checked;
 }
 
+function absorbProfiles(events: readonly NostrEvent[]): void {
+  const next = new Map(arbState.profiles.map((p) => [p.id, p]));
+  for (const ev of events) {
+    if (ev.kind !== NOSTR_KIND_ARBITER_PROFILE) continue;
+    const parsed = parseArbiterProfileEvent(ev);
+    if (parsed.ok) next.set(parsed.value.id, parsed.value);
+  }
+  arbState.profiles = [...next.values()];
+}
+
 async function fetchArbiterProfiles(profile: RelayProfile, pubkeys: readonly string[]): Promise<ParsedArbiterProfile[]> {
   if (!pubkeys.length) return [];
   const raw = await fetchFilters(profile, [{ kinds: [NOSTR_KIND_ARBITER_PROFILE], authors: [...pubkeys].slice(0, 50), limit: 50 }]);
@@ -809,21 +997,8 @@ export async function onArbitrationAction(id: string, ctx: {
   if (id === "arb-verify-thread") {
     const needId = formValue("arb-thread-form", "need").trim().toLowerCase();
     if (!HEX64.test(needId)) throw new Error("Need id is invalid");
-    const raw = await fetchFilters(ctx.profile, [
-      { ids: [needId], limit: 1 },
-      { kinds: [421, 422, 1424, 1425], "#e": [needId], limit: 40 },
-    ]);
-    const events = raw.filter((item): item is NostrEvent => !!item && typeof item === "object" && typeof (item as NostrEvent).id === "string");
-    const arbiterPubs = new Set<string>();
-    for (const ev of events) {
-      const tag = classifyArbiterTags(ev.tags ?? []);
-      if (tag.status === "ok") arbiterPubs.add(tag.pubkey);
-    }
-    if (arbiterPubs.size) {
-      const extra = await fetchArbiterProfiles(ctx.profile, [...arbiterPubs]);
-      const seen = new Set(arbState.profiles.map((p) => p.id));
-      arbState.profiles = [...arbState.profiles, ...extra.filter((p) => !seen.has(p.id))];
-    }
+    const events = await fetchArbitrationThread(ctx.profile, needId);
+    absorbProfiles(events);
     const nowS = Math.floor(Date.now() / 1000);
     arbState.threadEvents = events;
     arbState.verifiedAt = nowS;

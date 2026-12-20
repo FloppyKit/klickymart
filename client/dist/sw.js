@@ -1,5 +1,5 @@
 /* App-shell cache only. Never caches query strings, WebSocket payloads, or secrets. */
-const CACHE = "km-client-shell-9ab7cfbb33b5";
+const CACHE = "km-client-shell-cfe5ecf6e97d";
 const SHELL = [
   "./",
   "./index.html",

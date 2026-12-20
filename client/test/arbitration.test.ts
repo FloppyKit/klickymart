@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
-import { KLICKYMART_OPERATOR_PUBKEYS, verifyArbitrationThread } from "@klickymart/protocol";
+import { KLICKYMART_OPERATOR_PUBKEYS, parseArbiterProfileEvent } from "@klickymart/protocol";
 
 import {
   ARBITRATION_DISCLAIMER,
@@ -28,6 +28,7 @@ import {
   fulfillerEchoDecision,
   futureDatedWarning,
   listOwnerBadge,
+  fetchArbitrationThread,
   onArbitrationAction,
   prepareArbitrationBundle,
   readArbiterSettings,
@@ -50,19 +51,21 @@ function sign(k: { sk: Uint8Array; pk: string }, kind: number, tags: string[][],
   return finalizeEvent({ kind, created_at, tags, content }, k.sk);
 }
 
-const profileBody = JSON.stringify({
-  name: "Ada Arbiter",
-  summary: "Ruling-only notes for local trades.",
-  rails: ["ruling-only"],
-  fee_policy: "display only, unenforced",
-  sla_hours: 24,
-});
+function profileBody(name = "Ada Arbiter") {
+  return JSON.stringify({
+    name,
+    summary: "Ruling-only notes for local trades.",
+    rails: ["ruling-only"],
+    fee_policy: "display only, unenforced",
+    sla_hours: 24,
+  });
+}
 
 function ruledThread(now = 1_700_000_000) {
   const alice = key(0x11);
   const bob = key(0x22);
   const ada = key(0x33);
-  const card = sign(ada, 30424, [["d", "ada"], ["L", "klickymart"], ["l", "arbiter-profile", "klickymart"]], profileBody, now - 100);
+  const card = sign(ada, 30424, [["d", "ada"], ["L", "klickymart"], ["l", "arbiter-profile", "klickymart"]], profileBody(), now - 100);
   const pin = ["arbiter", ada.pk, "ruling-only", "ada", card.id];
   const need = sign(alice, 420, [["p", bob.pk], pin], "need two cables", now - 80);
   const ful = sign(bob, 421, [["e", need.id, "", "need"], ["p", alice.pk], pin], "shipped", now - 70);
@@ -197,10 +200,23 @@ describe("local thread verification", () => {
     expect(document.querySelector("[data-testid='arb-in-list']")?.textContent).toContain("display only, unenforced");
     expect(document.querySelector("[data-testid='arb-withdraw']")).toBeTruthy();
 
-    const changed = verifyArbitrationThread({ events, nowS: now });
-    arbState.verification = { ...changed, profile_changed: true };
+    const newer = sign(thread.ada, 30424, thread.card.tags, profileBody("Ada v2"), now - 10);
+    const changedEvents = [...events, newer];
+    const changed = verifyLoadedThread(changedEvents, now);
+    expect(changed.profile_changed).toBe(true);
+    expect(changed.pinned_profile_id).toBe(thread.card.id);
+    expect(changed.status).toBe("ruled");
+    const pinnedParsed = parseArbiterProfileEvent(thread.card);
+    const newerParsed = parseArbiterProfileEvent(newer);
+    expect(pinnedParsed.ok && newerParsed.ok).toBe(true);
+    if (pinnedParsed.ok && newerParsed.ok) arbState.profiles = [newerParsed.value, pinnedParsed.value];
+    arbState.verification = changed;
+    arbState.threadEvents = changedEvents;
+    arbState.pubkeys = [thread.ada.pk];
     document.body.replaceChildren(renderArbitrationPanel({ crawlerListCoord: "", viewerPubkey: null, canEncrypt: false }));
     expect(document.querySelector("[data-testid='arb-profile-changed']")?.textContent).toBe(PROFILE_CHANGED_COPY);
+    expect(document.querySelector("[data-testid='arb-in-list']")?.textContent).toContain("Ada Arbiter");
+    expect(document.querySelector("[data-testid='arb-in-list']")?.textContent).not.toContain("Ada v2");
 
     const futureFul = sign(thread.bob, 421, thread.ful.tags, "later", now + 10_000);
     const future = verifyLoadedThread([thread.need, futureFul], now);
@@ -302,5 +318,170 @@ describe("settings action does not adopt a URL", () => {
     expect(status).toBe(CRAWLER_D_REUSE_WARNING);
     expect(storage.setItem).toHaveBeenCalledWith("km-client-trusted-arbiters-coord", "");
     expect(arbState.pubkeys).toEqual([]);
+  });
+});
+
+describe("verify fetch, multi-421, and 1425 packing", () => {
+  const now = 1_700_000_000;
+  const profile = { mode: "public" as const, publicRelays: [], privateRelay: "" };
+
+  it("loads raw pinned and newer 30424 events through the verify fetch helper", async () => {
+    const thread = ruledThread(now);
+    const newer = sign(thread.ada, 30424, thread.card.tags, profileBody("Ada v2"), now - 10);
+    const ruling = thread.ruling("requester", now - 40, "Goods were not as agreed.");
+    const calls: Record<string, unknown>[][] = [];
+    const loaded = await fetchArbitrationThread(profile, thread.need.id, async (_profile, filters) => {
+      calls.push(filters);
+      if (calls.length === 1) return [thread.need, thread.ful, thread.dispute, ruling, thread.accepted];
+      return [thread.card, newer];
+    });
+    expect(calls).toHaveLength(2);
+    const profileFilters = calls[1]!;
+    expect(profileFilters.some((f) => Array.isArray(f.ids) && (f.ids as string[]).includes(thread.card.id))).toBe(true);
+    expect(profileFilters.some((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(30424) && Array.isArray(f.authors) && (f.authors as string[]).includes(thread.ada.pk) && Array.isArray(f["#d"]) && (f["#d"] as string[]).includes("ada"))).toBe(true);
+    expect(profileFilters.some((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(30424) && (f.authors as string[] | undefined)?.includes(thread.ada.pk) && f.limit === 20 && f["#d"] === undefined)).toBe(true);
+    expect(loaded.some((ev) => ev.id === thread.card.id)).toBe(true);
+    expect(loaded.some((ev) => ev.id === newer.id)).toBe(true);
+    const result = verifyLoadedThread(loaded, now);
+    expect(result.profile_changed).toBe(true);
+    expect(result.pinned_profile_id).toBe(thread.card.id);
+    expect(result.status).toBe("ruled");
+    const pinned = parseArbiterProfileEvent(thread.card);
+    const changed = parseArbiterProfileEvent(newer);
+    expect(pinned.ok && changed.ok).toBe(true);
+    resetArbiterUi();
+    if (pinned.ok && changed.ok) arbState.profiles = [changed.value, pinned.value];
+    arbState.pubkeys = [thread.ada.pk];
+    arbState.verification = result;
+    arbState.threadEvents = loaded;
+    arbState.verifiedAt = now;
+    document.body.replaceChildren(renderArbitrationPanel({ crawlerListCoord: "", viewerPubkey: null, canEncrypt: false }));
+    expect(document.querySelector("[data-testid='arb-profile-changed']")?.textContent).toBe(PROFILE_CHANGED_COPY);
+    expect(document.querySelector("[data-testid='arb-in-list']")?.textContent).toContain("Ada Arbiter");
+    expect(document.querySelector("[data-testid='arb-in-list']")?.textContent).not.toContain("Ada v2");
+  });
+
+  it("selects the arbitrated 421 and still renders the sibling payment warning", () => {
+    const thread = ruledThread(now);
+    const carol = key(0x44);
+    const sibling = sign(carol, 421, [
+      ["e", thread.need.id, "", "need"],
+      ["p", thread.alice.pk],
+      ["bolt11", "lnbc10n1ptest"],
+    ], "pay me", now - 10);
+    const lud16 = sign(carol, 421, [
+      ["e", thread.need.id, "", "need"],
+      ["p", thread.alice.pk],
+      ["lud16", "pay@example.com"],
+    ], "lud16", now - 9);
+    const cashu = sign(carol, 421, [
+      ["e", thread.need.id, "", "need"],
+      ["p", thread.alice.pk],
+      ["cashu", "cashuAexample"],
+    ], "cashu", now - 8);
+    const ruling = thread.ruling("requester", now - 40, "Goods were not as agreed.");
+    const events = [thread.need, thread.ful, sibling, lud16, cashu, thread.dispute, ruling, thread.card, thread.accepted];
+    const result = verifyLoadedThread(events, now);
+    expect(result.error).not.toBe("multiple_fulfillments");
+    expect(result.status).toBe("ruled");
+    expect(result.bound).toBe(true);
+    expect(result.fulfillment_id).toBe(thread.ful.id);
+    expect(unmatchedPaymentWarning(events, result.fulfillment_id)).toBe(UNMATCHED_PAYMENT_WARNING);
+    resetArbiterUi();
+    arbState.verification = result;
+    arbState.threadEvents = events;
+    arbState.verifiedAt = now;
+    document.body.replaceChildren(renderArbitrationPanel({ crawlerListCoord: "", viewerPubkey: null, canEncrypt: false }));
+    expect(document.querySelector("[data-testid='arb-payment-warning']")?.textContent).toBe(UNMATCHED_PAYMENT_WARNING);
+    expect(document.querySelector("[data-testid='arb-status']")?.textContent).toBe("ruled");
+  });
+
+  it("keeps equivocation when unparsed and wrong-arbiter 1425s would fill the cap", () => {
+    const thread = ruledThread(now);
+    const carol = key(0x55);
+    const requester = thread.ruling("requester", now - 40, "Goods were not as agreed.");
+    const fulfiller = thread.ruling("fulfiller", now - 38, "Shipment matches the note.");
+    const junk = Array.from({ length: 16 }, (_, i) => sign(thread.ada, 1425, [
+      ["e", thread.need.id, "", "need"],
+      ["p", thread.ada.pk],
+    ], `junk ${i}`, now - 20 + i));
+    const wrong = Array.from({ length: 12 }, (_, i) => sign(carol, 1425, [
+      ["e", thread.need.id, "", "need"],
+      ["e", thread.ful.id, "", "fulfillment"],
+      ["e", thread.dispute.id, "", "dispute"],
+      ["p", thread.alice.pk, "", "requester"],
+      ["p", thread.bob.pk, "", "fulfiller"],
+      ["rail", "ruling-only"],
+      ["verdict", i % 2 === 0 ? "requester" : "fulfiller"],
+      ["L", "klickymart"],
+      ["l", "arbiter-ruling", "klickymart"],
+    ], `Wrong arbiter rationale ${i} stays out of the bundle.`, now - 15 + i));
+    const events = [thread.need, thread.ful, thread.dispute, thread.card, requester, fulfiller, ...junk, ...wrong];
+    const packed = prepareArbitrationBundle(events) as { kind?: number; id?: string }[];
+    expect(packed.some((ev) => ev.kind === 420 && ev.id === thread.need.id)).toBe(true);
+    expect(packed.some((ev) => ev.kind === 421)).toBe(true);
+    expect(packed.some((ev) => ev.kind === 30424)).toBe(true);
+    expect(packed.some((ev) => ev.kind === 1424)).toBe(true);
+    expect(packed.filter((ev) => ev.kind === 1425).map((ev) => ev.id).sort()).toEqual([requester.id, fulfiller.id].sort());
+    const result = verifyLoadedThread(events, now);
+    expect(result.status).toBe("arbiter_equivocated");
+    expect(result.bound).toBe(true);
+    expect(result.error).toBeNull();
+    expect(result.need_id).toBe(thread.need.id);
+  });
+
+  it("fails closed with too_many_rulings instead of dropping the handshake", () => {
+    const thread = ruledThread(now);
+    const fitting = [0, 1, 2, 3, 4].map((i) => thread.ruling("requester", now - 40 + i, `Unique agreeing rationale ${i} for this thread.`));
+    const capped = verifyLoadedThread([thread.need, thread.ful, thread.dispute, thread.card, ...fitting], now);
+    expect(capped.error).toBe("too_many_rulings");
+    expect(capped.bound).toBe(true);
+    expect(capped.need_id).toBe(thread.need.id);
+    expect(capped.fulfillment_id).toBe(thread.ful.id);
+    expect(capped.status).not.toBe("ruled");
+    expect(capped.canonical_ruling).toBeNull();
+
+    const overflowing = Array.from({ length: 13 }, (_, i) => thread.ruling("requester", now - 40 + i, `Overflow rationale ${i} cannot evict the handshake.`));
+    const events = [thread.need, thread.ful, thread.dispute, thread.card, ...overflowing];
+    const packed = prepareArbitrationBundle(events) as { kind?: number }[];
+    expect(packed.some((ev) => ev.kind === 420)).toBe(true);
+    expect(packed.some((ev) => ev.kind === 421)).toBe(true);
+    expect(packed.some((ev) => ev.kind === 30424)).toBe(true);
+    expect(packed.some((ev) => ev.kind === 1424)).toBe(true);
+    expect(packed.filter((ev) => ev.kind === 1425)).toEqual([]);
+    const result = verifyLoadedThread(events, now);
+    expect(result.error).toBe("too_many_rulings");
+    expect(result.bound).toBe(true);
+    expect(result.need_id).toBe(thread.need.id);
+    expect(result.fulfillment_id).toBe(thread.ful.id);
+    expect(result.status).not.toBe("ruled");
+    expect(result.status).toBe("none");
+    expect(result.truncated).toBe(true);
+  });
+
+  it("renders withdrawn_by_filer from a real signed withdrawal", () => {
+    const thread = ruledThread(now);
+    const ruling = thread.ruling("requester", now - 40, "Goods were not as agreed.");
+    const withdrawn = sign(thread.alice, 1424, [
+      ["e", thread.need.id, "", "need"],
+      ["e", thread.ful.id, "", "fulfillment"],
+      ["e", thread.dispute.id, "", "dispute"],
+      ["p", thread.ada.pk, "", "arbiter"],
+      ["stage", "withdrawn"],
+      ["reason", "other"],
+      ["L", "klickymart"],
+      ["l", "dispute", "klickymart"],
+    ], "", now - 30);
+    const events = [thread.need, thread.ful, thread.dispute, ruling, thread.card, withdrawn];
+    const result = verifyLoadedThread(events, now);
+    expect(result.withdrawn_by_filer).toBe(true);
+    expect(result.bound).toBe(true);
+    resetArbiterUi();
+    arbState.verification = result;
+    arbState.threadEvents = events;
+    arbState.verifiedAt = now;
+    document.body.replaceChildren(renderArbitrationPanel({ crawlerListCoord: "", viewerPubkey: thread.alice.pk, canEncrypt: false }));
+    expect(document.querySelector("[data-testid='arb-withdrawn-by-filer']")?.textContent).toBe("withdrawn_by_filer");
+    expect(document.querySelector("[data-testid='arb-status']")?.textContent).toBe(result.status);
   });
 });
