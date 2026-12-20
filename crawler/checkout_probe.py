@@ -42,14 +42,21 @@ CHECKOUT_SEL = ["button[name=checkout]", "a.checkout-button", "a[href*='/checkou
                 "input[name=checkout]", "button:text-matches('check ?out|proceed', 'i')", "a:text-matches('check ?out|proceed', 'i')",
                 "[aria-label*='checkout' i]", "[data-testid*=checkout i]",
                 "button[class*=checkout i]", "a[class*=checkout i]",
-                "form[action*=checkout] button[type=submit]"]
+                "form[action*=checkout] button[type=submit]",
+                "[data-hook='checkout-button']",
+                "button:has-text('Ga door naar afrekenen')", "a:has-text('Ga door naar afrekenen')",
+                "button:has-text('Procedi all\\'ordine')", "a:has-text('Procedi all\\'ordine')",
+                "button:has-text('Concludi ordine')", "a:has-text('Concludi ordine')",
+                "button:has-text('Weiter zur Kasse')", "a:has-text('Weiter zur Kasse')",
+                "button:has-text('Passer la commande')", "a:has-text('Passer la commande')"]
 # WooCommerce grid quick-add / ?add-to-cart= (still label-filtered by FORBIDDEN in safe_click).
 ATC_SEL = ATC_SEL + ["a[href*='add-to-cart=']", "a.ajax_add_to_cart", "button.ajax_add_to_cart",
                      "[data-action*='add-to-cart' i]", "button[class*=add_to_cart i]", "a[class*=add_to_cart i]",
                      "button.cart-button",
                      "button:has-text('Añadir al carrito')", "button:has-text('Agregar al carrito')",
                      "button:has-text('In den Warenkorb')", "button:has-text('Ajouter au panier')",
-                     "button:has-text('Aggiungi al carrello')", "button:has-text('In winkelwagen')"]
+                     "button:has-text('Aggiungi al carrello')", "button:has-text('In winkelwagen')",
+                     ".sqs-add-to-cart-button", "[data-test='add-to-cart']", "[data-hook='add-to-cart']"]
 PRODUCT_HREF = re.compile(r"/products?/[^/?#]+|/shop/[^/?#]+/[^/?#]+|/shop/p/[^/?#]+|/shop/[^/?#]+/?$|/p/[^/?#]+|/item/[^/?#]+"
                           r"|/store/p/[^/?#]+|/store/[^/?#]+"
                           r"|/site/[^?#]+\.p$|/dp/[A-Z0-9]{10}|/ip/[^/?#]+/\d+|/gift-cards/[a-z0-9]+[_-][a-z0-9_-]+/?$|/pd/[^/?#]+|/sku/[^/?#]+|-p-\d+|/product-detail/"
@@ -81,6 +88,9 @@ DRAWER_CHECKOUT_SEL = [
     "[role=dialog] button:has-text('Ir a pagar')", "[role=dialog] button:has-text('Zur Kasse')",
     "[role=dialog] button:has-text('Commander')", "[role=dialog] button:has-text('Afrekenen')",
     "[role=dialog] button:has-text('Procedi al checkout')", "[aria-modal=true] button:has-text('Zur Kasse')",
+    "[data-hook='checkout-button']", "[class*=cart i] button:has-text('Checkout')",
+    "[class*=cart i] a:has-text('Checkout')", "[class*=cart i] a[href*='/s/checkout']",
+    "[data-testid*=checkout i]",
 ]
 DRAWER_VIEW_SEL = [
     "[class*=drawer i] a:has-text('View cart')", "[class*=drawer i] a:has-text('View Cart')",
@@ -90,14 +100,37 @@ DRAWER_VIEW_SEL = [
     "[role=dialog] a:has-text('View cart')", "[role=dialog] a:has-text('View Cart')",
     "[aria-modal=true] a:has-text('View cart')", "[role=dialog] a[href*='/cart']",
     "[aria-modal=true] a[href*='/cart']", "[role=dialog] a[href*='/bag']",
+    "[class*=drawer i] a[href*='/cart-page']", "[class*=drawer i] a[href*='/winkelwagen']",
+    "[class*=drawer i] a[href*='/warenkorb']", "[class*=drawer i] a[href*='/carrello']",
+    "[class*=drawer i] a[href*='/panier']", "[class*=drawer i] a[href*='/carrito']",
+    "[role=dialog] a[href*='/cart-page']", "[role=dialog] a[href*='/winkelwagen']",
+    "[role=dialog] a[href*='/warenkorb']", "[role=dialog] a[href*='/carrello']",
+    "[role=dialog] a[href*='/panier']", "[role=dialog] a[href*='/carrito']",
 ]
 CART_LINK_SEL = ["a[href*='/cart']", "a[href*='/bag']", "a[href*='/basket']", "a[href*='/shopping-cart']",
+                 "a[href*='/cart-page']", "a[href*='/winkelwagen']", "a[href*='/warenkorb']",
+                 "a[href*='/carrello']", "a[href*='/panier']", "a[href*='/carrito']",
                  "a[aria-label*='cart' i]", "[aria-label*='cart' i]"]
 CART_BUTTON_SEL = ["button.cart-icon", "button[class*=cart-icon i]", "button[class*=mini-cart i]",
-                   "button[aria-label*=cart i]", "button[aria-label*=bag i]"]
+                   "button[aria-label*=cart i]", "button[aria-label*=bag i]",
+                   "[data-hook='cart-widget-button']", "button[data-testid*=cart i]", "button[class*=cart i]",
+                   "[role=button][aria-label*=cart i]", ".w-nav-cart button"]
 CART_BUTTON_TEXT = re.compile(r"(?i)^\s*(cart|bag|basket|carrito|warenkorb|panier)(\s*\(?\d+\)?)?\s*$")
-CART_PATHS = ("/cart", "/bag", "/basket", "/carrito", "/warenkorb", "/panier", "/winkelwagen")
-CHECKOUT_PATHS = ("/checkout", "/checkout/", "/checkouts", "/finalizar-compra", "/kasse", "/commande")
+CART_PATHS = ("/cart", "/bag", "/basket", "/carrito", "/warenkorb", "/panier", "/winkelwagen", "/cart-page", "/carrello")
+CART_URL_RX = re.compile(r"(?i)/(?:cart-page|shopping-cart|winkelwagen|warenkorb|carrello|panier|carrito|cart|bag|basket)(?:/|$|\?)")
+CART_PATH_RX = re.compile(r"(?i)/(?:cart-page|shopping-cart|winkelwagen|warenkorb|carrello|panier|carrito|cart|bag|basket)(?:/|$)")
+CHECKOUT_PATHS = ("/checkout", "/checkout/", "/checkouts", "/finalizar-compra", "/kasse", "/commande", "/afrekenen", "/cassa")
+CART_FALLBACK_LIMIT = 4
+_ASSET_EXT_RX = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|ico|css|js|pdf|woff2?)$", re.I)
+SQUARE_CATEGORY_RX = re.compile(r"/shop/[^/?#]+/[A-Z0-9]{16,}/?$")
+_WIX_MARKERS = ("wixstatic.com", "wix-stores", 'data-hook="add-to-cart"', "data-hook='add-to-cart'", "/product-page/")
+_LOCALE_CART = (
+    ("nl", "/winkelwagen", ("nl",), ("winkelwagen", "afrekenen", "winkelmand")),
+    ("de", "/warenkorb", ("de",), ("warenkorb", "zur kasse")),
+    ("it", "/carrello", ("it",), ("carrello",)),
+    ("fr", "/panier", ("fr",), ("panier", "passer la commande")),
+    ("es", "/carrito", ("es",), ("carrito", "finalizar compra")),
+)
 EXPRESS_METHOD_SELS = (
     ".additional-checkout-buttons", "[data-shopify='dynamic-checkout-cart']", "[data-shopify=\"dynamic-checkout-cart\"]",
     "button[aria-label*='Shop Pay' i]", "button:has-text('Shop Pay')",
@@ -124,6 +157,10 @@ class Site:
         self.loads += 1; self.last = time.time()
     def goto(self, page, url):
         self.tick(); r = page.goto(url, timeout=NAV_TIMEOUT, wait_until="domcontentloaded")
+        try:
+            if not self.allowed(page.url):
+                return r.status if r else None
+        except Exception: pass
         try: page.wait_for_load_state("networkidle", timeout=8000)
         except Exception: pass
         dismiss_overlays(page)
@@ -145,7 +182,7 @@ def dismiss_overlays(page):
     except Exception: pass
 
 ROLE_RX = {"atc": re.compile(r"(?i)^\W*(add to (cart|bag|basket|order)|add|add item|buy gift card|purchase gift card|añadir al carrito|agregar al carrito|in den warenkorb|ajouter au panier|aggiungi al carrello|in winkelwagen)\b|\badd to (cart|bag|basket)\b|\bañadir al carrito\b|\bagregar al carrito\b|\bin den warenkorb\b|\bajouter au panier\b|\baggiungi al carrello\b|\bin winkelwagen\b"),
-           "checkout": re.compile(r"(?i)^\s*(secure )?(check ?out|begin checkout|go to checkout|continue to checkout|proceed to (checkout|payment|purchase)|checkout now|finalizar compra|ir a pagar|zur kasse|commander|afrekenen|procedi al checkout)\b"),
+           "checkout": re.compile(r"(?i)^\s*(secure )?(check ?out|begin checkout|go to checkout|continue to checkout|proceed to (checkout|payment|purchase)|checkout now|finalizar compra|ir a pagar|zur kasse|commander|afrekenen|procedi al checkout|ga door naar afrekenen|procedi all'ordine|concludi ordine|weiter zur kasse|passer la commande)\b"),
            "guest": re.compile(r"(?i)(continue|check ?out|proceed|shop) as (a )?guest|guest check ?out|continue without (an )?account|checkout without (an )?account")}
 
 def role_click(site, page, kind):
@@ -166,6 +203,9 @@ def role_click(site, page, kind):
                 if kind != "guest" and _locator_disabled(el): continue
                 if not _href_allowed(site, page, el): continue
                 if not _click_resilient(site, page, el): continue
+                try:
+                    if not site.allowed(page.url): return f"role={role}:{kind}", label[:80]
+                except Exception: pass
                 try: page.wait_for_load_state("networkidle", timeout=10000)
                 except Exception: pass
                 time.sleep(1.5)
@@ -181,6 +221,9 @@ def role_click(site, page, kind):
                 label = (el.inner_text(timeout=2000) or "").strip()
                 if FORBIDDEN.search(label): continue
                 if not _click_resilient(site, page, el): continue
+                try:
+                    if not site.allowed(page.url): return "text:atc", (label or "Add to cart")[:80]
+                except Exception: pass
                 try: page.wait_for_load_state("networkidle", timeout=10000)
                 except Exception: pass
                 time.sleep(1.5); return "text:atc", (label or "Add to cart")[:80]
@@ -357,8 +400,15 @@ def landed_cost(text):
         out["ship"] = ship_best
     return out
 
-EMPTY_CART = re.compile(r"(?i)(your )?(shopping )?(cart|bag|basket) is (currently )?empty|no items in (your )?(cart|bag)")
-STRONG_PRODUCT = re.compile(r"/site/[^?#]+\.p$|/dp/|/ip/|/products/|/product/|/gift-cards/[a-z0-9]+[_-]")
+EMPTY_CART = re.compile(
+    r"(?i)(your )?(shopping )?(cart|bag|basket) is (currently )?empty|no items in (your )?(cart|bag)"
+    r"|carrello\s+(?:è\s+)?(?:attualmente\s+)?vuoto"
+    r"|winkel(?:wagen|mand)\s+is\s+(?:momenteel\s+)?leeg"
+    r"|warenkorb\s+ist\s+(?:derzeit\s+|aktuell\s+)?leer"
+    r"|panier\s+est\s+(?:actuellement\s+)?vide"
+    r"|carrito\s+est[aá]\s+(?:actualmente\s+)?vac[ií]o")
+STRONG_PRODUCT = re.compile(r"/site/[^?#]+\.p$|/dp/|/ip/|/products/|/product/|/gift-cards/[a-z0-9]+[_-]"
+                            r"|/product-page/|/shop/p/|/store/p/|/producto/|/prodotto/|/produit/|/produkte/")
 def rank_products(urls):
     seen, out = set(), []
     for u in sorted(urls, key=lambda u: (0 if STRONG_PRODUCT.search(urlparse(u).path) else 1, len(u))):
@@ -459,6 +509,9 @@ def safe_click(site, page, selectors):
                 label = (el.inner_text(timeout=2000) or el.get_attribute("value") or el.get_attribute("aria-label") or "").strip()
                 if FORBIDDEN.search(label): continue
                 if not _click_resilient(site, page, el): continue
+                try:
+                    if not site.allowed(page.url): return sel, label[:80]
+                except Exception: pass
                 try: page.wait_for_load_state("networkidle", timeout=10000)
                 except Exception: pass
                 time.sleep(1.5)
@@ -652,10 +705,58 @@ def is_shop_subdomain(url, base):
         return False
     reg = registrable_host(b)
     return h in (f"shop.{reg}", f"store.{reg}")
+def is_asset_url(url):
+    """True for static asset paths. Query string and fragment are ignored."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    path = urlparse(raw).path or ""
+    if not path:
+        path = raw.split("?", 1)[0].split("#", 1)[0]
+    return bool(_ASSET_EXT_RX.search(path))
+def is_square_category_path(path):
+    """Square Online collection URL: /shop/<slug>/<16+ uppercase id>. Not a product."""
+    return bool(SQUARE_CATEGORY_RX.search(path or ""))
+def _locale_cart_path(html="", lang="", url=""):
+    """Locale cart path from <html lang>, the lang argument, or page URL/text."""
+    lang_l = (lang or "").lower().replace("_", "-")
+    html_s = html or ""
+    if not lang_l:
+        m = re.search(r"(?i)<html[^>]*\blang=[\"']([a-z]{2})", html_s)
+        if m:
+            lang_l = m.group(1).lower()
+    url_l = (url or "").lower()
+    for _code, path, prefixes, _words in _LOCALE_CART:
+        if any(lang_l == p or lang_l.startswith(p + "-") for p in prefixes):
+            return path
+    for _code, path, prefixes, _words in _LOCALE_CART:
+        if any(f"/{p}/" in url_l or url_l.rstrip("/").endswith("/" + p) for p in prefixes):
+            return path
+        if path.strip("/") and f"/{path.strip('/')}" in url_l:
+            return path
+    blob = (html_s + " " + url_l).lower()
+    for _code, path, _prefixes, words in _LOCALE_CART:
+        if any(w in blob for w in words):
+            return path
+    return None
+def order_cart_fallback_paths(html="", lang="", url=""):
+    """Order CART_PATHS before probing. Wix, then locale, else /cart first. Deduped."""
+    blob = f"{html or ''}\n{url or ''}".lower()
+    if any(tok in blob for tok in _WIX_MARKERS):
+        first = "/cart-page"
+    else:
+        first = _locale_cart_path(html, lang, url) or "/cart"
+    out, seen = [], set()
+    for p in (first,) + tuple(CART_PATHS):
+        if p not in seen:
+            seen.add(p); out.append(p)
+    return out
 def is_non_product_path(path):
-    """Reject homepages, archive indexes, category/blog paths, and info/legal pages."""
+    """Reject homepages, archive indexes, category/blog paths, info/legal pages, and Square collections."""
     p = path or ""
     if p in ("", "/"):
+        return True
+    if is_square_category_path(p):
         return True
     if EXCLUDE_LEAF.search(p):
         return True
@@ -677,7 +778,8 @@ def collection_links(pairs, base):
         if not href or not (same_site(href, base) or is_shop_subdomain(href, base)): continue
         path = urlparse(href).path or "/"
         if EXCLUDE_LEAF.search(path): continue
-        if SHOP_HREF.search(path): score = 0
+        if is_square_category_path(path): score = 1
+        elif SHOP_HREF.search(path): score = 0
         elif CATEGORY_HREF.search(path): score = 1
         elif nav_text_is_shop(text): score = 2
         else: continue
@@ -828,7 +930,7 @@ def sitemap_products(site, base, limit=4, robots_text=None):
     out, seen = [], set()
     for u, from_prod in leaves:
         path = urlparse(u).path or "/"
-        if EXCLUDE_LEAF.search(path) or is_non_product_path(path): continue
+        if EXCLUDE_LEAF.search(path) or is_non_product_path(path) or is_square_category_path(path): continue
         if not (from_prod or PRODUCT_HREF.search(path)): continue
         if not site.allowed(u) or u in seen: continue
         seen.add(u); out.append(u)
@@ -922,9 +1024,34 @@ def _quick_add(site, page, hop_urls):
         c = safe_click(site, page, ATC_SEL) or role_click(site, page, "atc")
         if c: return c
     return None
+def _match_selectors(site, page, selectors, limit=4):
+    """First visible, allowed, non-FORBIDDEN control. Does not click."""
+    for sel in selectors:
+        try: loc = page.locator(sel)
+        except Exception: continue
+        try: n = min(loc.count(), limit)
+        except Exception: n = 0
+        for i in range(n):
+            el = loc.nth(i)
+            try:
+                if not el.is_visible() or _locator_disabled(el): continue
+                label = (el.inner_text(timeout=1500) or el.get_attribute("aria-label") or el.get_attribute("value") or "").strip()
+                if FORBIDDEN.search(label): continue
+                if not _href_allowed(site, page, el): continue
+                return sel, label[:80], el
+            except Budget: raise
+            except Exception: continue
+    return None
+def _click_drawer_checkout(site, page):
+    """Click one drawer checkout control. Does not read the page after the click."""
+    hit = _match_selectors(site, page, DRAWER_CHECKOUT_SEL)
+    if not hit: return None
+    if not _click_resilient(site, page, hit[2]): return None
+    return hit[0], hit[1]
 def drawer_action(site, page):
-    """After add-to-cart, prefer a visible drawer checkout or view-cart link over a blind /cart navigation."""
-    hit = safe_click(site, page, DRAWER_CHECKOUT_SEL)
+    """After add-to-cart, prefer a visible drawer checkout or view-cart link over a blind /cart navigation.
+    Checkout is identified here and clicked in _consume_drawer so a stuck click is not stamped checkout."""
+    hit = _match_selectors(site, page, DRAWER_CHECKOUT_SEL)
     if hit: return ("checkout", hit[0], hit[1])
     try:
         for sel in DRAWER_VIEW_SEL:
@@ -941,13 +1068,14 @@ def drawer_action(site, page):
                     href = el.get_attribute("href")
                     if not href: continue
                     absu = urljoin(page.url, href)
+                    if is_asset_url(absu): continue
                     if not same_site(absu, page.url) or not site.allowed(absu): continue
                     return ("view_cart", absu, label[:80])
                 except Exception: continue
     except Exception: return None
     return None
 def visible_cart_url(site, page):
-    """Header/drawer cart link, robots-checked, before guessing /cart /bag /basket."""
+    """Header/drawer cart link, robots-checked, before guessing cart paths. Never an image or other asset."""
     try:
         for sel in CART_LINK_SEL:
             try: loc = page.locator(sel)
@@ -963,7 +1091,8 @@ def visible_cart_url(site, page):
                     href = el.get_attribute("href")
                     if not href: continue
                     absu = urljoin(page.url, href)
-                    if not re.search(r"(?i)/(cart|bag|basket|shopping-cart)(/|$)", urlparse(absu).path or ""): continue
+                    if is_asset_url(absu): continue
+                    if not CART_PATH_RX.search(urlparse(absu).path or ""): continue
                     if not same_site(absu, page.url) or not site.allowed(absu): continue
                     return absu
                 except Exception: continue
@@ -1052,49 +1181,160 @@ def open_cart_button(site, page):
     except Budget: raise
     except Exception: return False
     return False
+def _page_locale_bits(page, site=None):
+    html, lang, url = "", "", ""
+    try: url = page.url or ""
+    except Exception: url = ""
+    if site is not None and url and not site.allowed(url):
+        return "", "", url
+    try: html = page.content() or ""
+    except Exception: html = ""
+    if not isinstance(html, str): html = ""
+    try:
+        got = page.evaluate("() => document.documentElement.lang || ''")
+        if isinstance(got, str): lang = got
+    except Exception: lang = ""
+    return html, lang, url
+def _checkout_evidence(page):
+    """'yes' if checkout fields or a payment container are visible, 'no' if queried and empty, 'unknown' if the page cannot be queried."""
+    try: fields = visible_fields(page)
+    except Exception: return "unknown"
+    try: ptext = payment_text(page)
+    except Exception: ptext = ""
+    return "yes" if (fields or ptext) else "no"
+def _save_express(page, res):
+    if res.get("cart_methods"): return
+    try: found = extract_cart_express_methods(page)
+    except Exception: found = []
+    if found: res["cart_methods"] = found
+def capture_allowed_cart_express(site, page, base, res):
+    """When checkout is robots-disallowed before /cart was loaded, read express buttons on allowed /cart only.
+    Never reads the disallowed checkout URL."""
+    if res.get("cart_methods") or res.get("cart_http") is not None: return
+    cart = (base or "").rstrip("/") + "/cart"
+    if is_asset_url(cart) or not site.allowed(cart): return
+    st = site.goto(page, cart)
+    res["path"].append(["cart_express_fallback", page.url, st])
+    res["cart_http"] = st
+    try:
+        if not site.allowed(page.url): return
+    except Exception: return
+    if isinstance(st, int) and st >= 400: return
+    _save_express(page, res)
+    try: res["landed_cart"] = landed_cost(page.inner_text("body"))
+    except Exception: pass
+def abort_disallowed_checkout(site, page, base, res):
+    try: bad = page.url or ""
+    except Exception: bad = ""
+    res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {bad}; not read")
+    capture_allowed_cart_express(site, page, base, res)
+    return "disallowed"
+def wait_nav_settle(page, timeout_ms=2500):
+    """Brief navigation / checkout DOM settle. Never exceeds timeout_ms."""
+    try: page.wait_for_load_state("networkidle", timeout=timeout_ms)
+    except Exception: pass
+def wait_atc_settle(page, timeout_ms=2500):
+    """WooCommerce AJAX add-to-cart: let the session cookie land before /cart."""
+    deadline = time.time() + timeout_ms / 1000.0
+    try:
+        remain = max(1, int((deadline - time.time()) * 1000))
+        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, remain))
+    except Exception: pass
+    remain = int((deadline - time.time()) * 1000)
+    if remain <= 0: return
+    try:
+        page.wait_for_selector(".added_to_cart, .woocommerce-message, [role=dialog]:visible, [aria-modal=true]:visible", timeout=remain)
+    except Exception: pass
+def wait_spa_checkout(page, timeout_ms=3000):
+    """SPA/React checkout fields often appear after domcontentloaded."""
+    deadline = time.time() + timeout_ms / 1000.0
+    try:
+        remain = max(1, int((deadline - time.time()) * 1000))
+        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, remain))
+    except Exception: pass
+    remain = int((deadline - time.time()) * 1000)
+    if remain <= 0: return
+    try:
+        page.wait_for_selector("input:visible, #payment, .wc_payment_methods, iframe[src*=stripe], iframe[src*=paypal]", timeout=remain)
+    except Exception: pass
 def _consume_drawer(site, page, base, res, drawer):
     if drawer and drawer[0] == "checkout":
-        if not site.allowed(page.url):
-            res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {page.url}; not read")
-            return "disallowed"
+        try: before_url = page.url or ""
+        except Exception: before_url = ""
+        if not site.allowed(before_url):
+            return abort_disallowed_checkout(site, page, base, res)
+        _save_express(page, res)
+        _click_drawer_checkout(site, page)
+        try: now = page.url or ""
+        except Exception: now = before_url
+        if not site.allowed(now):
+            return abort_disallowed_checkout(site, page, base, res)
+        wait_nav_settle(page, 2500)
+        try: now = page.url or ""
+        except Exception: now = before_url
+        if not site.allowed(now):
+            return abort_disallowed_checkout(site, page, base, res)
+        if now == before_url and _checkout_evidence(page) == "no":
+            return None
         res["path"].append(["drawer_checkout", drawer[1], drawer[2], page.url])
         return "checkout"
-    if drawer and drawer[0] == "view_cart" and site.allowed(drawer[1]):
+    if drawer and drawer[0] == "view_cart" and not is_asset_url(drawer[1]) and site.allowed(drawer[1]):
         st = site.goto(page, drawer[1])
         return _note_cart_nav(res, page, st, "drawer_cart")
     return None
+def _open_cart_fallbacks(site, page, base, res):
+    """Try up to 4 robots-allowed cart paths. 404/410 continue; <400 is a cart; 401/403/429/5xx stop."""
+    html, lang, url = _page_locale_bits(page, site)
+    ordered = order_cart_fallback_paths(html=html, lang=lang, url=url)
+    tried, last, any_allowed = 0, None, False
+    for p in ordered:
+        if tried >= CART_FALLBACK_LIMIT: break
+        target = base + p
+        if is_asset_url(target) or not site.allowed(target): continue
+        any_allowed = True
+        tried += 1
+        st = site.goto(page, target)
+        res["path"].append(["cart", page.url, st])
+        res["cart_http"] = st
+        last = st
+        if st in (404, 410): continue
+        if isinstance(st, int) and st >= 400: return "http_error"
+        return "cart"
+    if not any_allowed:
+        res.update(n="robots disallows cart paths; stopped", shot=site.shot(page, "cart")); res["robots_stop"] = "/cart"
+        return None
+    if last is None: res["cart_http"] = 404
+    return "http_error"
 def open_allowed_cart(site, page, base, res):
-    """After add-to-cart: drawer, header cart link, header cart button, then /cart paths.
+    """After add-to-cart: drawer, header cart link, header cart button, then cart paths.
     site.allowed(url) is checked for that candidate immediately before navigation. A disallowed
-    /checkout or /checkouts/ never aborts an allowed drawer, header link, /cart, /bag, or /basket.
+    /checkout or /checkouts/ never aborts an allowed drawer, header link, or cart path.
+    Asset URLs are never treated as a cart. A 404/410 on a guessed path tries the next candidate.
     Returns 'checkout', 'cart', 'http_error', 'disallowed', or None (every cart URL disallowed).
     HTTP >= 400 is 'http_error' and must not become step_reached=cart."""
+    try: cur = page.url or ""
+    except Exception: cur = ""
+    if cur and not site.allowed(cur):
+        return abort_disallowed_checkout(site, page, base, res)
     try: page.wait_for_load_state("networkidle", timeout=1500)
     except Exception: pass
     opened = _consume_drawer(site, page, base, res, drawer_action(site, page))
     if opened: return opened
-    if not re.search(r"(?i)/(cart|basket|bag|shopping-cart|carrito|warenkorb|panier|winkelwagen)(/|$|\?)", page.url or ""):
+    if not CART_URL_RX.search(page.url or ""):
         cart = visible_cart_url(site, page)
-        if cart and not site.allowed(cart):
+        if cart and (is_asset_url(cart) or not site.allowed(cart)):
             cart = None
         if not cart and open_cart_button(site, page):
             time.sleep(0.8)
             opened = _consume_drawer(site, page, base, res, drawer_action(site, page))
             if opened: return opened
             cart = visible_cart_url(site, page)
-            if cart and not site.allowed(cart):
+            if cart and (is_asset_url(cart) or not site.allowed(cart)):
                 cart = None
-        if not cart:
-            for p in CART_PATHS:
-                url = base + p
-                if site.allowed(url):
-                    cart = url
-                    break
-        if not cart or not site.allowed(cart):
-            res.update(n="robots disallows cart paths; stopped", shot=site.shot(page, "cart")); res["robots_stop"] = "/cart"
-            return None
-        st = site.goto(page, cart)
-        return _note_cart_nav(res, page, st, "cart")
+        if cart and site.allowed(cart) and not is_asset_url(cart):
+            st = site.goto(page, cart)
+            return _note_cart_nav(res, page, st, "cart")
+        return _open_cart_fallbacks(site, page, base, res)
     return "cart"
 def tick_cart_terms(page):
     """Check a visible unchecked Terms checkbox. Ignore newsletter, marketing, and account boxes."""
@@ -1149,10 +1389,11 @@ def extract_cart_express_methods(page):
     except Exception: return []
     return find_methods("\n".join(blobs))
 def checkout_transition_ok(page, text=None):
-    """True when checkout left /cart|/bag|/basket or a payment/checkout form is actually open."""
+    """True when checkout left the cart, or a real payment/checkout form is open.
+    Staying on a cart path (including localized carts) is not checkout just because body text mentions payment."""
     try: url = page.url or ""
     except Exception: url = ""
-    on_cart = bool(re.search(r"(?i)/(cart|bag|basket)(/|$)", urlparse(url).path or ""))
+    on_cart = bool(CART_PATH_RX.search(urlparse(url).path or ""))
     if not on_cart:
         return True
     try: fields = visible_fields(page)
@@ -1161,10 +1402,6 @@ def checkout_transition_ok(page, text=None):
     try: ptext = payment_text(page)
     except Exception: ptext = ""
     if ptext: return True
-    if text is None:
-        try: text = page.inner_text("body")
-        except Exception: text = ""
-    if PAY_SCREEN_RX.search(text or ""): return True
     return False
 def note_checkout_click(res, page, text=None):
     """False when Checkout left the browser on an unchanged cart with no payment form (do not promote)."""
@@ -1258,7 +1495,7 @@ def probe(browser, d, tos, out_dir):
                 for h in links or []:
                     if not h: continue
                     path = urlparse(h).path or "/"
-                    if is_non_product_path(path) or not PRODUCT_HREF.search(path): continue
+                    if is_non_product_path(path) or is_square_category_path(path) or not PRODUCT_HREF.search(path): continue
                     if not (same_site(h, origin) or is_shop_subdomain(h, origin)): continue
                     if same_site(h, origin) and not site.allowed(h): continue
                     out.append(h.split("#")[0])
@@ -1340,6 +1577,7 @@ def probe(browser, d, tos, out_dir):
                 if not c:
                     res.update(n="no add-to-cart button (or out of stock)", shot=fail_shot); return res
             res["path"].append(["add_to_cart", c[0], c[1]]); res["step_reached"] = "added_to_cart"
+            wait_atc_settle(page, 2500)
             opened = open_allowed_cart(site, page, base, res)
             if opened == "http_error" or cart_http_error(res.get("cart_http")):
                 res.update(n=f"cart HTTP {res.get('cart_http')}", shot=site.shot(page, "cart")); return res
@@ -1360,8 +1598,9 @@ def probe(browser, d, tos, out_dir):
                 if express:
                     res["cart_methods"] = express
                 c = safe_click(site, page, CHECKOUT_SEL) or role_click(site, page, "checkout")
-                if not c and re.search(r"(?i)/(cart|basket|bag)", page.url) and site.allowed(base + "/cart"):
-                    st = site.goto(page, base + "/cart"); res["path"].append(["cart_reload", page.url, st])
+                reload_url = page.url
+                if not c and CART_PATH_RX.search(urlparse(reload_url).path or "") and site.allowed(reload_url):
+                    st = site.goto(page, reload_url); res["path"].append(["cart_reload", page.url, st])
                     res["cart_http"] = st
                     if cart_http_error(st):
                         res.update(n=f"cart HTTP {st}", shot=site.shot(page, "cart")); return res
@@ -1371,7 +1610,7 @@ def probe(browser, d, tos, out_dir):
                 if not c: res.update(n="no checkout button", shot=site.shot(page, "cart")); return res
                 res["path"].append(["checkout_click", c[0], c[1], page.url])
                 if not site.allowed(page.url):
-                    res.update(step_reached="checkout_disallowed", n=f"checkout URL disallowed by robots: {page.url}; not read"); return res
+                    abort_disallowed_checkout(site, page, base, res); return res
                 try: hopped = page.inner_text("body")
                 except Exception: hopped = ""
                 if not note_checkout_click(res, page, hopped):
@@ -1381,6 +1620,12 @@ def probe(browser, d, tos, out_dir):
             frames = [f.url for f in page.frames]
             hosts = [urlparse(u).netloc for u in frames + page.eval_on_selector_all("script[src],a[href],form[action]", "els => els.map(e => e.src || e.href || e.action)")]
             fields = visible_fields(page)
+            if not fields and not payment_text(page):
+                wait_spa_checkout(page, 3000)
+                text = page.inner_text("body"); html = page.content()
+                frames = [f.url for f in page.frames]
+                hosts = [urlparse(u).netloc for u in frames + page.eval_on_selector_all("script[src],a[href],form[action]", "els => els.map(e => e.src || e.href || e.action)")]
+                fields = visible_fields(page)
             if GUEST_TEXT.search(text):
                 res["guest_seen"] = GUEST_TEXT.search(text).group(0)
                 g = role_click(site, page, "guest")
