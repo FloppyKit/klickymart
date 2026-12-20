@@ -9,8 +9,9 @@ Every outbound HTTP(S) request made by this crawler goes through `check(url)`:
      - no terms verdict yet (no terms page, or never checked) -> not a block. Public pages are allowed.
        Robots.txt still applies. A later bans-automation verdict refuses the shop from then on.
 `install()` enforces this at the lowest layers (urllib OpenerDirector.open, and Playwright document navigations via a context
-route), and ua.py calls it, so every module that imports the UA is gated. Non-store API hosts (OpenRouter, our own site, RDAP)
-are allowlisted. Refusals raise GateRefused and are appended to out/runs/gate-refusals.log.
+route), and ua.py calls it, so every module that imports the UA is gated. Non-store API hosts (our own site, RDAP) are
+allowlisted. OpenRouter is allowlisted only on /api/ paths (llm.py); other openrouter.ai pages use the stored terms verdict.
+Refusals raise GateRefused and are appended to out/runs/gate-refusals.log.
 """
 import glob, ipaddress, json, os, re, socket, threading, time, urllib.parse, urllib.request, urllib.robotparser
 
@@ -18,10 +19,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 O = lambda *p: os.path.join(HERE, "out", *p)
 DATA_RECORDS = os.path.join(os.path.dirname(HERE), "data", "records.ndjson")
 UA_TOKEN = "FloppyKitMapBot"
-# P1-1: exact non-store API hosts, https only (no prefix/suffix matching). Callers: llm.py (openrouter.ai),
-# pending_sites.py / ucp quote / submit queue (klickymart.com, www. is stripped by host_of), trust.py (rdap.org, whose IANA
-# bootstrap redirects .com/.net -> rdap.verisign.com and .org -> rdap.publicinterestregistry.org).
+# P1-1: exact non-store API hosts, https only (no prefix/suffix matching). Callers: llm.py (openrouter.ai /api/ only;
+# the site itself is blocked-tos / bans-automation), pending_sites.py / ucp quote / submit queue (klickymart.com, www. is
+# stripped by host_of), trust.py (rdap.org, whose IANA bootstrap redirects .com/.net -> rdap.verisign.com and .org ->
+# rdap.publicinterestregistry.org).
 API_HOSTS = frozenset({"openrouter.ai", "klickymart.com", "rdap.org", "rdap.verisign.com", "rdap.publicinterestregistry.org"})
+# openrouter.ai pages outside /api/ are not the chat API. They fall through to the stored terms verdict.
+API_PATH_HOSTS = frozenset({"openrouter.ai"})
 TERMS_PATH = re.compile(r"(?i)^/(policies/terms|pages/terms|terms|tos|legal|conditions|terms[-_]of[-_](service|use|sale)|terms[-_]and[-_]conditions|policies)(/|[-_.a-z]*)?")
 REFUSE_STATUS = {"blocked-tos", "error", "agents-not-welcome", "unknown", "robots-disallowed"}
 REFUSE_TOS = {"bans-automation", "unknown", "error"}
@@ -144,7 +148,7 @@ def check(url, purpose="page"):
     sp = urllib.parse.urlsplit(url)
     if sp.scheme not in ("http", "https"): return "non-http"
     h = host_of(url)
-    if h in API_HOSTS:
+    if h in API_HOSTS and (h not in API_PATH_HOSTS or sp.path.startswith("/api/")):
         if sp.scheme != "https": _refuse(url, "api host over plain http")
         return "api host"
     if sp.path == "/robots.txt": return "robots.txt"
