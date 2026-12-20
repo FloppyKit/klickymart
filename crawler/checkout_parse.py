@@ -87,6 +87,84 @@ def grade(probe):
         return 2
     return None   # bitcoin seen but custody/account unverified: leave for hand grading
 
+REACHED_PREPAY = {"cart", "checkout", "after_contact", "after_address", "payment_methods"}
+REACHED_CHECKOUT = {"checkout", "after_contact", "after_address", "payment_methods"}
+def _evidence_url(probe):
+    found = None
+    for step in (probe or {}).get("path") or []:
+        if not isinstance(step, (list, tuple)): continue
+        for item in step:
+            if isinstance(item, str) and item.startswith("http"): found = item
+    return found
+def _landed_ship(blob):
+    if not isinstance(blob, dict): return None
+    ship = blob.get("ship")
+    return ship if isinstance(ship, dict) else None
+def derive_ship_pre_pay(probe):
+    """Tri-state ship.pre_pay from a probe. (True, ev) only for a concrete amount or free shipping before payment;
+    (False, ev) only when checkout was reached and shipping was explicitly deferred; (None, None) otherwise. Never guesses."""
+    probe = probe or {}
+    step = probe.get("step_reached")
+    if step not in REACHED_PREPAY: return None, None
+    concrete = deferred = None
+    for key in ("landed_checkout", "landed_final", "landed_cart"):
+        ship = _landed_ship(probe.get(key))
+        if not ship: continue
+        if ship.get("amount") is True and concrete is None:
+            concrete = (key, ship)
+        elif ship.get("calculated_later") is True and ship.get("amount") is not True and deferred is None:
+            deferred = (key, ship)
+    if concrete:
+        _key, ship = concrete
+        return True, {"q": ship.get("q"), "url": _evidence_url(probe), "method": "checkout-probe", "checked_at": probe.get("ts")}
+    if deferred and step in REACHED_CHECKOUT:
+        _key, ship = deferred
+        return False, {"q": ship.get("q"), "url": _evidence_url(probe), "method": "checkout-probe", "checked_at": probe.get("ts")}
+    return None, None
+def _num(v):
+    if isinstance(v, dict): v = v.get("value") if v.get("value") is not None else v.get("price")
+    if isinstance(v, dict): v = v.get("value")
+    try: return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError): return None
+def apply_ship_facts(record, probe):
+    """Fill ship.pre_pay / free_min_usd / flat_usd from a probe without overwriting hand-curated values."""
+    r = record
+    sh = dict(r.get("ship") or {})
+    wrote = False
+    pre, ev = derive_ship_pre_pay(probe)
+    if pre is not None and sh.get("pre_pay") is None:
+        sh["pre_pay"] = pre
+        sh["pre_pay_ev"] = ev
+        wrote = True
+    pol = probe.get("ship_home_policy") if isinstance(probe.get("ship_home_policy"), dict) else {}
+    if sh.get("free_min_usd") is None and pol.get("free_min_usd") is not None:
+        sh["free_min_usd"] = pol["free_min_usd"]
+        if not sh.get("free_min_ev"):
+            sh["free_min_ev"] = {"q": pol.get("q"), "url": pol.get("url") or pol.get("src"), "method": pol.get("method"), "checked_at": probe.get("ts")}
+        wrote = True
+    if sh.get("flat_usd") is None or sh.get("free_min_usd") is None:
+        for ld in probe.get("ship_ld") or []:
+            if not isinstance(ld, dict): continue
+            cur = ld.get("cur") or "USD"
+            cur = cur.upper() if isinstance(cur, str) else "USD"
+            if cur not in ("USD", ""): continue
+            if sh.get("flat_usd") is None:
+                rate = _num(ld.get("rate"))
+                if rate is not None and rate > 0:
+                    sh["flat_usd"] = rate
+                    if not sh.get("flat_ev"):
+                        sh["flat_ev"] = {"q": ld.get("q") or f"shippingRate {rate}", "url": ld.get("src"), "method": ld.get("method") or "jsonld-shippingDetails", "checked_at": probe.get("ts")}
+                    wrote = True
+            if sh.get("free_min_usd") is None:
+                ft = _num(ld.get("free_threshold"))
+                if ft is not None:
+                    sh["free_min_usd"] = ft
+                    if not sh.get("free_min_ev"):
+                        sh["free_min_ev"] = {"q": str(ld.get("free_threshold")), "url": ld.get("src"), "method": ld.get("method") or "jsonld-shippingDetails", "checked_at": probe.get("ts")}
+                    wrote = True
+            if sh.get("flat_usd") is not None and sh.get("free_min_usd") is not None: break
+    if wrote: r["ship"] = sh
+    return r
 def phone_required(probe):
     """True when the guest checkout form required a phone number before payment; False when the probe got past the
     contact step without one; None when the probe never reached a checkout form (inconclusive)."""
@@ -124,6 +202,7 @@ def merge(record, probe, today=None, anomaly_sink=None):
     r["checkout_probe"] = {k: probe.get(k) for k in ("step_reached", "pm_visible", "btc_offered", "ts", "shot")}
     pr = phone_required(probe)
     if pr is not None: r["checkout_probe"]["phone_required"] = pr
+    apply_ship_facts(r, probe)
     return r
 
 CAND_CODES = {"btc", "ln", "cashu", "fedi", "liq", "crypto", "usdt", "usdc", "eth", "xmr", "ltc", "lnurl", "bolt12", "sp", "ark"}

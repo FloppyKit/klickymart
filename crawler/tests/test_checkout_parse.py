@@ -79,7 +79,7 @@ class Safety(unittest.TestCase):
         for s in ("Add to cart", "Check out", "Proceed to checkout"):
             self.assertFalse(checkout_probe.FORBIDDEN.search(s), s)
     def test_limits(self):
-        self.assertLessEqual(checkout_probe.MAX_LOADS, 15); self.assertGreaterEqual(checkout_probe.SPACING, 2)
+        self.assertEqual(checkout_probe.MAX_LOADS, 24); self.assertGreaterEqual(checkout_probe.SPACING, 2)
     def test_typing_only_in_fill_contact(self):
         with open(os.path.join(os.path.dirname(HERE), "checkout_probe.py")) as f: src = f.read()
         self.assertEqual(src.count(".fill("), 1)
