@@ -35,7 +35,7 @@ describe("llms.txt", () => {
     const block = lines.join("\n");
     const bullets = lines.filter((l) => l.startsWith("- ")).map((l) => l.slice(2).split(/[\s{]/, 1)[0]);
     const names = (mcpToolsList() as { tools: { name: string }[] }).tools.map((x) => x.name);
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(20);
     expect(names).not.toContain("watch_item");
     for (const n of names) expect(bullets, `Tools: bullet for ${n}`).toContain(n);
     // KM-002: facilitation is paused, so it must not be advertised as a tool.
@@ -52,7 +52,7 @@ describe("llms.txt", () => {
   it("/about names every live MCP tool, not just the first three", async () => {
     const about = await (await SELF.fetch("https://example.com/about", { headers: { Accept: "text/html" } })).text();
     const names = (mcpToolsList() as { tools: { name: string }[] }).tools.map((t) => t.name);
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(20);
     expect(names).not.toContain("watch_item");
     for (const n of names) expect(about).toContain(`<code>${n}</code>`);
   });

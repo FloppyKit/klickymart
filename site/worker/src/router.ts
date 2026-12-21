@@ -1841,6 +1841,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (!parsed) return Response.json({ jsonrpc: "2.0", error: { code: -32700, message: "parse error" }, id: null });
     if (parsed.isNotification) return new Response(null, { status: 202, headers: { "Access-Control-Allow-Origin": "*" } });
     const handler = createMcpHandler({
+      db: env.DB,
+      origin,
       runQuery: async (sp0) => {
         const minTrust = sp0.get("min_trust"); const sp = new URLSearchParams(sp0); sp.delete("min_trust");
         if (minTrust && !(TIERS as readonly string[]).includes(minTrust)) throw new InputError("min_trust: must be flagged | unverified | seen | verified");

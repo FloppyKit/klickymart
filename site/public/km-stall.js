@@ -3,10 +3,14 @@
   if (!f) return;
   var st = document.getElementById("km-stall-status");
   var noSigner = document.querySelector('[data-testid="stall-no-signer"]');
+  var SECRET = /nsec1[02-9ac-hj-np-z]{20,}/i;
+  var XPRV = /xprv[1-9A-HJ-NP-Za-km-z]{20,}/;
   // GO-KM-AREA: a metro is only for the US. The select is enabled only while the country is us; changing the country
   // away from us leaves the metro out of the signed content entirely. No key is generated here and there is no nsec.
   var countryEl = f.querySelector('[name="country"]');
   var metroEl = f.querySelector('[name="metro"]');
+  var dEl = f.querySelector('input[name="d"]');
+  var nameEl = f.querySelector('input[name="name"]');
   var country = function () { return countryEl ? String(countryEl.value).toLowerCase() : ""; };
   var syncMetro = function () {
     if (!metroEl) return;
@@ -16,6 +20,137 @@
   };
   if (countryEl) countryEl.addEventListener("change", syncMetro);
   syncMetro();
+  var val = function (n) { var el = f.querySelector('[name="' + n + '"]'); return el ? String(el.value).trim() : ""; };
+  var setVal = function (n, v) { var el = f.querySelector('[name="' + n + '"]'); if (el) el.value = v == null ? "" : String(v); };
+  var slugify = function (name) {
+    var s = String(name).normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+    s = s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (s.length > 64) s = s.slice(0, 64).replace(/-+$/g, "");
+    return s || "stall";
+  };
+  if (dEl) dEl.addEventListener("input", function () { dEl.dataset.manual = "1"; });
+  if (nameEl) nameEl.addEventListener("input", function () {
+    if (!dEl || dEl.dataset.manual === "1") return;
+    dEl.value = slugify(nameEl.value);
+  });
+  var b64urlEncode = function (s) {
+    var bytes = new TextEncoder().encode(s);
+    var bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  };
+  var b64urlDecode = function (s) {
+    var pad = String(s).replace(/-/g, "+").replace(/_/g, "/");
+    while (pad.length % 4) pad += "=";
+    var bin = atob(pad);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 255;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  };
+  var hasSecret = function (s) { return SECRET.test(s) || XPRV.test(s); };
+  var contentFromForm = function () {
+    var content = { name: val("name"), offer: val("offer"), place: val("place"), when: val("when"), pay: val("pay") };
+    var link = val("link");
+    if (link) content.link = link;
+    content.country = country();
+    var metro = country() === "us" ? val("metro").toLowerCase() : "";
+    if (metro) content.metro = metro;
+    return content;
+  };
+  var unsignedEvent = function () {
+    var ev = { kind: 30420, created_at: Math.floor(Date.now() / 1000), tags: [["d", val("d")]], content: JSON.stringify(contentFromForm()) };
+    var s = JSON.stringify(ev);
+    if (hasSecret(s)) throw new Error("refusing a secret");
+    return s;
+  };
+  var say = function (text) { if (st) st.textContent = text; };
+  var copyBtn = document.querySelector('[data-testid="copy-unsigned-stall"]');
+  if (copyBtn) copyBtn.addEventListener("click", function () {
+    try {
+      var text = unsignedEvent();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { say("Unsigned event JSON copied. Sign it elsewhere, then POST it to /local."); }, function () { say(text); });
+      } else say(text);
+    } catch (e) { say("Not copied: refusing a secret."); }
+  });
+  var openClient = document.querySelector('[data-testid="open-in-client-stall"]');
+  if (openClient) openClient.addEventListener("click", function (e) {
+    e.preventDefault();
+    var payload = { v: 1, type: "stall", d: val("d"), name: val("name"), offer: val("offer"), place: val("place"), when: val("when"), pay: val("pay"), country: country() };
+    var metro = country() === "us" ? val("metro").toLowerCase() : "";
+    if (metro) payload.metro = metro;
+    var link = val("link");
+    if (link) payload.link = link;
+    var raw = JSON.stringify(payload);
+    if (hasSecret(raw)) { say("Not opened: refusing a secret."); return; }
+    location.assign("/client/#draft=" + b64urlEncode(raw));
+  });
+  var loadDraft = function () {
+    var h = location.hash || "";
+    if (!h || h.length > 2048 || h.indexOf("#draft=") !== 0) return;
+    var raw = h.slice("#draft=".length);
+    if (!raw || hasSecret(raw)) { say("Draft refused."); return; }
+    var o;
+    try {
+      var json = b64urlDecode(raw);
+      if (hasSecret(json)) { say("Draft refused."); return; }
+      o = JSON.parse(json);
+    } catch (e) { return; }
+    if (!o || typeof o !== "object" || o.v !== 1 || o.type !== "stall") return;
+    if (typeof o.name === "string") setVal("name", o.name);
+    if (typeof o.offer === "string") setVal("offer", o.offer);
+    if (typeof o.place === "string") setVal("place", o.place);
+    if (typeof o.when === "string") setVal("when", o.when);
+    if (typeof o.pay === "string") setVal("pay", o.pay);
+    if (typeof o.link === "string") setVal("link", o.link);
+    if (typeof o.country === "string" && countryEl) {
+      countryEl.value = String(o.country).toLowerCase();
+      syncMetro();
+    }
+    if (typeof o.metro === "string" && metroEl && country() === "us") metroEl.value = String(o.metro).toLowerCase();
+    if (dEl) {
+      if (typeof o.d === "string" && o.d) {
+        dEl.value = o.d;
+        dEl.dataset.manual = "1";
+      } else if (dEl.dataset.manual !== "1") {
+        dEl.value = slugify(val("name"));
+      }
+    }
+    var banner = document.createElement("p");
+    banner.className = "km-lead";
+    banner.setAttribute("data-testid", "draft-loaded-banner");
+    banner.textContent = "Draft loaded — review every field below, then click Sign and post.";
+    f.parentNode.insertBefore(banner, f);
+  };
+  loadDraft();
+  var wireEdits = function (pk) {
+    var cards = document.querySelectorAll(".km-stall-card[data-pubkey]");
+    for (var i = 0; i < cards.length; i++) {
+      (function (card) {
+        if (String(card.getAttribute("data-pubkey") || "").toLowerCase() !== pk) return;
+        var btn = card.querySelector('[data-testid="edit-stall"]');
+        if (!btn) return;
+        btn.hidden = false;
+        btn.addEventListener("click", function () {
+          setVal("name", card.getAttribute("data-name") || "");
+          setVal("offer", card.getAttribute("data-offer") || "");
+          setVal("place", card.getAttribute("data-place") || "");
+          setVal("when", card.getAttribute("data-when") || "");
+          setVal("pay", card.getAttribute("data-pay") || "");
+          setVal("link", card.getAttribute("data-link") || "");
+          var ctry = card.getAttribute("data-country") || "";
+          if (countryEl) { countryEl.value = ctry; syncMetro(); }
+          var metro = card.getAttribute("data-metro") || "";
+          if (metroEl && country() === "us" && metro) metroEl.value = metro;
+          if (dEl) { dEl.value = card.getAttribute("data-d") || ""; dEl.dataset.manual = "1"; }
+          var note = document.querySelector('[data-testid="stall-editing-note"]');
+          if (note) note.hidden = false;
+          say("Editing existing stall — saving replaces the previous version.");
+          f.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      })(cards[i]);
+    }
+  };
   // Relays are strictly the page's data-allowed list (the same URLs as CSP connect-src). Nothing else is contacted.
   var allowed = String(f.getAttribute("data-allowed") || "").split(/\s+/).filter(Boolean);
   var ensurePicker = function () {
@@ -67,7 +202,7 @@
   var publicEvent = function (ev) {
     var out = { id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, kind: ev.kind, tags: ev.tags, content: ev.content, sig: ev.sig };
     var s = JSON.stringify(out);
-    if (/nsec1[02-9ac-hj-np-z]{20,}/.test(s)) throw new Error("refusing to send a secret");
+    if (hasSecret(s)) throw new Error("refusing to send a secret");
     return out;
   };
   var RELAY_TIMEOUT_MS = 8000;
@@ -133,10 +268,10 @@
         return { ok: false, why: (x.j.error && x.j.error.message) || x.j.reason || String(x.r.status) };
       }, function () { return { ok: false, why: "the network refused" }; });
   };
-  var say = function (rel, mir) {
+  var sayPair = function (rel, mir) {
     var relayPart = "Relays: " + rel.ok + "/" + rel.total + " published" + (rel.error ? " (" + rel.error + ")" : "");
     var mirrorPart = mir.skipped ? "Local mirror: skipped" : (mir.ok ? "Local mirror: posted" : "Local mirror: not posted: " + (mir.why || "refused"));
-    st.textContent = relayPart + ". " + mirrorPart + ".";
+    say(relayPart + ". " + mirrorPart + ".");
   };
   var signer = (typeof window !== "undefined" && window.nostr && typeof window.nostr.signEvent === "function") ? window.nostr : null;
   if (!signer) {
@@ -145,19 +280,20 @@
     if (b) b.disabled = true;
     return;
   }
+  if (typeof signer.getPublicKey === "function") {
+    Promise.resolve(signer.getPublicKey()).then(function (pk) {
+      if (pk) wireEdits(String(pk).toLowerCase());
+    }, function () { /* no key, no edit buttons */ });
+  }
   f.addEventListener("submit", function (e) {
     e.preventDefault();
-    var val = function (n) { var el = f.querySelector('[name="' + n + '"]'); return el ? String(el.value).trim() : ""; };
-    var content = { name: val("name"), offer: val("offer"), place: val("place"), when: val("when"), pay: val("pay") };
-    var link = val("link");
-    if (link) content.link = link;
-    content.country = country();
-    var metro = country() === "us" ? val("metro").toLowerCase() : "";
-    if (metro) content.metro = metro;
+    var content = contentFromForm();
+    var raw = JSON.stringify(content);
+    if (hasSecret(raw)) { say("Not posted: refusing a secret."); return; }
     var ev = { kind: 30420, created_at: Math.floor(Date.now() / 1000), tags: [["d", val("d")]], content: JSON.stringify(content) };
     var relays = selectedRelays();
     var mirror = wantMirror();
-    st.textContent = "Waiting for your signer…";
+    say("Waiting for your signer…");
     Promise.resolve(signer.signEvent(ev)).then(function (signed) {
       if (!signed) throw new Error("the signer returned no event");
       var pub = publicEvent(signed);
@@ -167,9 +303,9 @@
       var mirrorP = mirror ? mirrorPost(pub) : Promise.resolve({ skipped: true });
       return Promise.all([relayP, mirrorP]);
     }).then(function (pair) {
-      say(pair[0], pair[1]);
+      sayPair(pair[0], pair[1]);
     }).catch(function () {
-      st.textContent = "Not posted: the signer or the network refused.";
+      say("Not posted: the signer or the network refused.");
     });
   });
 })();

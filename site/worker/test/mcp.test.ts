@@ -14,11 +14,11 @@ describe("mcp", () => {
     });
     const r = await handler("tools/list", {}, 1);
     const tools = (r.result as { tools: unknown[] }).tools;
-    expect(tools).toHaveLength(15); // facilitate_purchase paused (KM-002); watch_item hidden until WATCH_TOOL_ENABLED=1
+    expect(tools).toHaveLength(20); // facilitate_purchase paused (KM-002); watch_item hidden until WATCH_TOOL_ENABLED=1; +5 local shelf tools
   });
 
   // GO-KM-README-MCP: the README and /about name the live tools, not the old three.
-  it("tools/list is the 15 tools the README names", async () => {
+  it("tools/list is the live tools plus the five local shelf tools", async () => {
     const handler = createMcpHandler({
       runQuery: async () => ({ body: { items: [] }, filter_ms: 0 }),
       getRecord: async () => null,
@@ -32,6 +32,7 @@ describe("mcp", () => {
       "find_alternatives", "find_agent_native",
       "get_reviews", "submit_review", "submit_store",
       "wallet_setup_guide",
+      "build_stall_event", "build_offer_event", "submit_stall", "submit_offer", "list_local_stalls",
     ]);
     expect(names).not.toContain("watch_item");
   });

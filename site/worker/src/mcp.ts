@@ -6,6 +6,7 @@ import { Q_BOOL_FILTERS, Q_CATEGORIES, STATUS_VALUES, CAT_CODES, SUBCATEGORIES, 
 import type { QueryParams } from "./query";
 import { validateQueryParams } from "./query";
 import { REVIEW_LIMITS } from "./reviews";
+import { handleLocalMcpTool } from "./stall-mcp";
 
 /** A3: the POST /reviews 200 description's limits_would_apply part is generated from the same REVIEW_LIMITS constants the
  * dry-run response (limitsPreview in router.ts) is built from, so the documented limit numbers cannot drift from the real
@@ -153,7 +154,7 @@ export function buildOpenApi(origin: string, flags?: OpenApiFlags): Record<strin
       "/report": { get: { summary: "How to post a shopping-experience note (HTML)", responses: { "200": { description: "HTML" } } } },
       "/report/template": { get: { summary: "Unsigned kind 422 shopping-experience template (never signed or published by KlickyMart)", parameters: [{ name: "domain", in: "query", required: true, schema: { type: "string" } }, { name: "depth", in: "query", required: true, schema: { type: "string" } }, { name: "estimated", in: "query", required: false, schema: { type: "string" }, description: "true | false | comma list of amount kinds (price,price_seen,price_paid,fee,shipping,tax,total)" }, { name: "fee", in: "query", required: false, schema: { type: "string" }, description: "non-negative number, or unknown / not-observed (same for price, shipping, tax, total)" }], responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
       "/pending.json": { get: { summary: "Queue of store domains from live results awaiting KlickyBot's robots -> terms -> public-pages check", responses: { "200": { description: "JSON" } } } },
-      "/mcp": { post: { summary: "MCP (JSON-RPC 2.0, streamable HTTP): tools/list, tools/call", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
+      "/mcp": { post: { summary: "MCP (JSON-RPC 2.0, streamable HTTP): tools/list, tools/call. In-person shelf (not the agent default, no score): build_stall_event, build_offer_event, submit_stall, submit_offer, list_local_stalls. Draft handoff is #draft= only; nsec and xprv are refused.", responses: { "200": { description: "JSON" }, "400": { description: "bad_param error" } } } },
       "/claim": { get: { summary: "Merchant claim page: the one-line proof (klickymart-claim=<npub>;float=sha256:<hash>) to publish as a TXT, a well-known file or a meta tag, and a ?domain= lookup of stored claims", responses: { "200": { description: "HTML or text" } } }, post: { summary: "Stored-claim lookup only (form post, same-origin): reads existing claims rows for {domain}; never fetches nostr.json and never creates a claim (claim on POST /claim/dns or POST /claim/page with a signed 1423)", responses: { "200": { description: "HTML or text" }, "400": { description: "bad_param error" }, "403": { description: "cross-site refused" } } } },
       "/local": { get: { summary: "Meet-in-person shelf (HTML): the thin stall cards and, under each card, that card's offers (newest first). Online shops are the agent default; the local shelf is findable by agents and a person has to show up to finish. No score, no rank, and an offer never moves a card or a shop.", parameters: [{ name: "country", in: "query", required: false, schema: { type: "string" }, description: "ISO 3166-1 alpha-2 code from the closed list (a-z or A-Z, stored lowercase): shows only cards in that country. An unknown code is no country pick." }, { name: "metro", in: "query", required: false, schema: { type: "string" }, description: "US metro slug from the closed list (kansas-city is one shelf); only with country=us. A metro with no country means us. An unknown slug is no metro pick." }, { name: "viewer", in: "query", required: false, schema: { type: "string" }, description: "64-hex pubkey: that viewer's follows first (the page is private then)" }], responses: { "200": { description: "HTML" } } }, post: { summary: "Post one signed kind 30420 stall card: body is {event} only. An unsigned post of the six fields is refused.", responses: { "200": { description: "JSON {ok, status, card}" }, "400": { description: "rejected (unsigned, wrong kind, unknown content key, bad field)" }, "413": { description: "too_large" } } } },
       "/local/offer": { post: { summary: "Post one signed kind 30421 offer on the signer's own stored stall card: body is {event} only. Exactly one d tag (the item slug) and exactly one a tag 30420:<own pubkey>:<stall d>; content is name, price TEXT, one category from the closed shelf list, optional tags, optional note and optional link, and nothing else. Price is text and is not a sort key; a category and a tag do not move a card or a shop, and there is no score. Unsigned posts and someone else's stall are refused.", responses: { "200": { description: "JSON {ok, status, offer}" }, "400": { description: "rejected (unsigned, wrong kind, unknown content key, bad field, not_your_stall, stall_missing, offer_cap)" }, "413": { description: "too_large" } } } },
@@ -452,6 +453,86 @@ export function mcpToolsList(opts: { facilitate?: boolean; watchEnabled?: boolea
           },
         },
       },
+      {
+        name: "build_stall_event",
+        description: "Build an UNSIGNED kind 30420 stall card (0 D1 reads or writes). KlickyMart never signs and never accepts nsec or xprv. human_sign_urls use a #draft= fragment only, never a query string. Loading that fragment never auto-signs or auto-submits. country is an ISO 3166-1 alpha-2 code; metro is a US slug and only when country is us. Omit d to slugify name. On a bad country or metro, call list_local_stalls with include_lists true.",
+        inputSchema: {
+          type: "object",
+          required: ["name", "offer", "place", "when", "pay", "country"],
+          properties: {
+            name: { type: "string", maxLength: 80 },
+            offer: { type: "string", maxLength: 140 },
+            place: { type: "string", maxLength: 120 },
+            when: { type: "string", maxLength: 80 },
+            pay: { type: "string", maxLength: 120 },
+            country: { type: "string", description: "ISO 3166-1 alpha-2 from the closed list (gb, not uk)" },
+            metro: { type: "string", description: "US metro slug; only when country is us" },
+            link: { type: "string", description: "http or https, optional" },
+            d: { type: "string", description: "slug [a-z0-9-]{1,64}; omitted = derived from name" },
+            pubkey: { type: "string", description: "optional 64-hex public key; never an nsec" },
+            created_at: { type: "integer", description: "unix seconds; omitted = now" },
+          },
+        },
+      },
+      {
+        name: "build_offer_event",
+        description: "Build an UNSIGNED kind 30421 offer on your own stall (0 D1 reads or writes). Price is text and is not a sort key. category is one closed-list slug; a miss returns up to 5 suggestions plus a pointer to list_local_stalls({ include_lists: true }). nsec and xprv are refused. human_sign_urls are #draft= fragments only and never auto-submit.",
+        inputSchema: {
+          type: "object",
+          required: ["stall_d", "name", "price", "category"],
+          properties: {
+            stall_d: { type: "string", description: "stall slug [a-z0-9-]{1,64}" },
+            name: { type: "string", maxLength: 80 },
+            price: { type: "string", maxLength: 32, description: "plain text, never parsed or sorted" },
+            category: { type: "string", description: "one slug from the closed shelf list" },
+            tags: { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] },
+            note: { type: "string", maxLength: 140 },
+            link: { type: "string" },
+            d: { type: "string", description: "item slug; omitted = derived from name" },
+            pubkey: { type: "string", description: "optional 64-hex; omitted leaves <YOUR_64_HEX_PUBKEY> in the a tag" },
+            created_at: { type: "integer" },
+          },
+        },
+      },
+      {
+        name: "submit_stall",
+        description: "Mirror one signed kind 30420 stall. dry_run=true runs parseStallEvent only (0 D1 reads or writes). nsec and xprv are refused. Also publish the signed event to wss://relay.klickymart.com.",
+        inputSchema: {
+          type: "object",
+          required: ["event"],
+          properties: {
+            event: { type: "object", description: "signed kind 30420 event; never an nsec" },
+            dry_run: { type: "boolean", description: "true = validate only, write nothing" },
+          },
+        },
+      },
+      {
+        name: "submit_offer",
+        description: "Mirror one signed kind 30421 offer on the signer's own stored stall (author ownership and the 20-offer cap). dry_run=true runs parseOfferEvent only (0 D1 writes). nsec and xprv are refused.",
+        inputSchema: {
+          type: "object",
+          required: ["event"],
+          properties: {
+            event: { type: "object", description: "signed kind 30421 event; never an nsec" },
+            dry_run: { type: "boolean", description: "true = validate only, write nothing" },
+          },
+        },
+      },
+      {
+        name: "list_local_stalls",
+        description: "Read the in-person shelf. With category or tags, the same pile as /local/items.json; otherwise the same shelf as /local.json (offers nested on each card). Order is the viewer's own follows first, then newest created_at (event id ascending on a tie). Area, category, tags, and price filter only and never reorder or score. include_lists=true adds valid country, US metro, and category slugs. Not the agent default.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            country: { type: "string" },
+            metro: { type: "string" },
+            category: { type: "string" },
+            tags: { type: "array", items: { type: "string" } },
+            viewer: { type: "string", description: "64-hex pubkey: that viewer's follows first" },
+            include_lists: { type: "boolean", description: "include valid_lists of countries, us_metros, and categories" },
+          },
+        },
+      },
     ],
   };
   // KM-002: facilitate_purchase is hidden while facilitation is paused.
@@ -500,6 +581,8 @@ export function createMcpHandler(deps: {
   arbitrationEnabled?: boolean;
   verifyArbitration?: (args: Record<string, unknown>) => Promise<{ status: number; body: Record<string, unknown> }>;
   buildArbitration?: (args: Record<string, unknown>) => { status: number; body: Record<string, unknown> } | Promise<{ status: number; body: Record<string, unknown> }>;
+  db?: D1Database;
+  origin?: string;
 }): McpHandler {
   return async (method, params, id) => {
     const base = { jsonrpc: "2.0" as const, id };
@@ -642,6 +725,11 @@ export function createMcpHandler(deps: {
         if (!deps.buildArbitration) return { ...base, error: { code: -32603, message: "arbitration builder unavailable" } };
         const r = await deps.buildArbitration(p.arguments ?? {});
         return { ...base, result: { content: [{ type: "text", text: JSON.stringify(r.body) }], structuredContent: r.body, isError: r.status >= 400 } };
+      }
+      if (p.name === "build_stall_event" || p.name === "build_offer_event" || p.name === "submit_stall" || p.name === "submit_offer" || p.name === "list_local_stalls") {
+        const local = await handleLocalMcpTool(p.name, p.arguments ?? {}, { db: deps.db, origin: deps.origin ?? "https://klickymart.com" });
+        if (!local) return { ...base, error: { code: -32601, message: "unknown tool" } };
+        return { ...base, result: { content: [{ type: "text", text: JSON.stringify(local.body) }], structuredContent: local.body, isError: local.isError } };
       }
       if (p.name === "check_domain" && (deps.checkDomainZip || deps.checkDomain)) {
         const zip = p.arguments?.zip ? String(p.arguments.zip) : null;

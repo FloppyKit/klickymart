@@ -109,7 +109,7 @@ describe("GO-KM-ARB-2 stateless verify and MCP", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     }), e);
     const names = ((await listed.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(20);
     expect(names).not.toContain("verify_arbitration_thread");
     expect(names).not.toContain("build_arbitration_event");
     expect(names).not.toContain("watch_item");
@@ -131,7 +131,7 @@ describe("GO-KM-ARB-2 stateless verify and MCP", () => {
     const direct = await handler("tools/call", { name: "verify_arbitration_thread", arguments: { events: [] } }, 3);
     expect(direct.error).toEqual({ code: -32601, message: "arbitration_disabled" });
     expect((await handler("tools/list", {}, 4)).result).toMatchObject({ tools: expect.any(Array) });
-    expect(((await handler("tools/list", {}, 5)).result as { tools: unknown[] }).tools).toHaveLength(15);
+    expect(((await handler("tools/list", {}, 5)).result as { tools: unknown[] }).tools).toHaveLength(20);
   });
 
   it("rejects oversized bodies, too many events, and secret material before signature work", async () => {
@@ -292,7 +292,7 @@ describe("GO-KM-ARB-2 stateless verify and MCP", () => {
     }), { ...e, KM_ARBITRATION_ENABLED: "1" });
     const listedBody = await listed.json() as { result: { tools: { name: string; description?: string }[] } };
     const names = listedBody.result.tools.map((t) => t.name);
-    expect(names).toHaveLength(17);
+    expect(names).toHaveLength(22);
     expect(names).toContain("verify_arbitration_thread");
     expect(names).toContain("build_arbitration_event");
     expect(names).not.toContain("watch_item");

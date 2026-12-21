@@ -113,7 +113,7 @@ describe("watch_item gating", () => {
   it("tools/list, server card, and llms.txt agree on 15 tools", async () => {
     const listed = await (await mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" })).json<{ result: { tools: { name: string }[] } }>();
     const names = listed.result.tools.map((t) => t.name);
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(20);
     expect(names).not.toContain("watch_item");
     const card = await (await SELF.fetch(`${O}/.well-known/mcp/server-card.json`)).json<{ tools: { name: string }[] }>();
     const well = await (await SELF.fetch(`${O}/.well-known/mcp.json`)).json<{ tools: string[] }>();
@@ -123,7 +123,7 @@ describe("watch_item gating", () => {
     const i = llms.indexOf("## MCP");
     const bullets = llms.slice(i).split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2).split(/[\s{]/, 1)[0]);
     expect(bullets.filter((n) => names.includes(n!))).toEqual(names);
-    expect(llms).toContain("15 tools");
+    expect(llms).toContain("20 tools");
     expect(llms).not.toContain("- watch_item");
   });
 
@@ -133,7 +133,7 @@ describe("watch_item gating", () => {
     const on = await handleRequest(new Request(`${O}/mcp`, { method: "POST", headers: { "Content-Type": "application/json" }, body }), { ...e, WATCH_TOOL_ENABLED: "1" });
     const names = ((await on.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
     expect(names).toContain("watch_item");
-    expect(names).toHaveLength(16);
+    expect(names).toHaveLength(21);
     const card = await handleRequest(new Request(`${O}/.well-known/mcp/server-card.json`), { ...e, WATCH_TOOL_ENABLED: "1" });
     const cardNames = ((await card.json()) as { tools: { name: string }[] }).tools.map((t) => t.name);
     expect(cardNames).toEqual(names);

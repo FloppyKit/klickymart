@@ -64,10 +64,10 @@ function pageLayout(
 
 /** GO-KM-DOORS: the one wall line of the in-person shelf. Shared by the /local page and /local.json so the
  *  two shelves never drift: online shops stay the agent default, the local shelf is findable and finished by a person. */
-export const STALL_JS_SRI = "sha384-FLK7DKiA4lTn1zvjhgy2RfkgE3TYKDEuw/XspizifLRu88pf/xzyJjY2aFf/qmsU";
+export const STALL_JS_SRI = "sha384-R0Ky4yDM1YZo+apJB2ZUZqOyHNN44TlPgaF+QspeTLrU32tVSRoWrg5qQ5cb8hyH";
 /** GO-KM-OFFER: the offer signer script is served with the same sha384/`crossorigin` discipline as the stall script.
  *  Recomputed from the file bytes whenever km-offer.js changes. */
-export const OFFER_JS_SRI = "sha384-f4CQ2yb9Pwn0AHRI2kNflm58KuE+KgEpWP0sjLX45Op4rmc1uecqKzPWHRMqlZbu";
+export const OFFER_JS_SRI = "sha384-6VxtexuneVSfHp1KHZ2zOEwhRmF/5Tie0AJpXDiKUC4gvjViJ0EkCnFETXyNb+7a";
 /** Relays /local and /local/offer may connect to (also their CSP connect-src and data-allowed). */
 export const LOCAL_RELAYS = ["wss://relay.klickymart.com", "wss://nos.lol", "wss://relay.primal.net"];
 export const LOCAL_WALL = "Agents can find these. A person has to show up to finish.";
@@ -441,7 +441,8 @@ export function renderAbout(origin: string, snap: Snapshot, shell: PageShell): s
 <li><code>get_reviews</code>, <code>submit_review</code>, <code>build_experience_note</code></li>
 <li><code>submit_store</code></li>
 <li><code>flag_stale_checkout</code> (unsigned crawler recheck; never public, ranking weight 0)</li>
-${(mcpToolsList() as { tools: { name: string }[] }).tools.some((t) => t.name === "watch_item") ? "<li><code>watch_item</code> (draft: unsigned kind 420 watch template; watches are not served yet)</li>\n" : ""}<li><code>wallet_setup_guide</code></li>
+${(mcpToolsList() as { tools: { name: string }[] }).tools.some((t) => t.name === "watch_item") ? "<li><code>watch_item</code> (draft: unsigned kind 420 watch template; watches are not served yet)</li>\n" : ""}<li><code>build_stall_event</code>, <code>build_offer_event</code>, <code>submit_stall</code>, <code>submit_offer</code>, <code>list_local_stalls</code> (in-person shelf; #draft= handoff, never an nsec)</li>
+<li><code>wallet_setup_guide</code></li>
 </ul>
 <div class="km-codeblock"><span class="km-code-label">Claude Desktop</span><pre><code>${esc(MCP_SNIPPETS.claude)}</code></pre></div>
 <p class="km-muted">Claude Desktop's config file launches local (stdio) servers, so this uses the <code>mcp-remote</code> bridge (needs Node.js). Custom connectors in Claude's settings can take the URL directly.</p>
@@ -1062,6 +1063,34 @@ const APP_RELAYS_HTML = APP_RELAYS.map((r) => `<code>${esc(r)}</code>`).join(", 
  *  Free to post and read; KlickyMart holds no keys and no funds, and there is no nsec field anywhere on this page.
  *  One block per card: the six fields and the author pubkey. No badge, no score, no stars, no tip, no review count,
  *  no host label, no paid label. The only order is the viewer's own follows first, then newest first. */
+function dataAttrs(pairs: ReadonlyArray<readonly [string, string | null | undefined]>): string {
+  return pairs.map(([k, v]) => ` data-${k}="${esc(v ?? "")}"`).join("");
+}
+
+/** Shown by km-stall.js / km-offer.js only when window.nostr is absent. Kind numbers stay in the section copy above. */
+function noSignerPanel(which: "stall" | "offer"): string {
+  const kind = which === "stall" ? "30420" : "30421";
+  const post = which === "stall" ? "/local" : "/local/offer";
+  return `<div class="km-muted" data-testid="${which}-no-signer" hidden>
+    <p><strong>Phone or remote signer (bunker://)?</strong> <a href="/client/" data-testid="open-in-client-${which}">Open in the client</a>. Fields you already typed travel in the link fragment, not a query string.</p>
+    <p><strong>Desktop Chrome or Firefox?</strong> KlickyMart never holds keys. A free NIP-07 extension (Alby, nos2x, or Primal) signs in this browser. Or <button type="button" data-testid="copy-unsigned-${which}">Copy unsigned event JSON</button>, sign it elsewhere, and POST <code>{"event": &lt;signed kind ${kind}&gt;}</code> to <code>${post}</code>.</p>
+  </div>`;
+}
+
+function offerFormFields(postCategoryOptions: string): string {
+  return `<p data-testid="offer-stall-picker-wrap" hidden><label>Your stalls <select id="km-offer-stall-picker" data-testid="offer-stall-picker"><option value="">Choose your stall</option></select></label></p>
+    <p><label>Stall slug (d) <input name="stall" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
+    <p><label>Item slug (d) <input name="item" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
+    <p><label>Name <input name="name" required maxlength="80" autocomplete="off" placeholder="Sunrise Sourdough"></label></p>
+    <p><label>Category <select name="category" required><option value="" selected disabled>Choose a category</option>${postCategoryOptions}</select></label></p>
+    <p><label>Tags (optional, words) <input name="tags" autocomplete="off"></label></p>
+    <p><label>Price (text) <input name="price" required maxlength="32" autocomplete="off" placeholder="$8 / loaf or 10,000 sats"></label></p>
+    <p><label>Note (optional) <input name="note" maxlength="140" autocomplete="off"></label></p>
+    <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
+    ${localRelayPicker("offer-relays")}
+    <p><button type="submit">Sign and post offer</button></p>`;
+}
+
 function localRelayPicker(testId: string): string {
   const boxes = LOCAL_RELAYS.map((r, i) =>
     `<label><input type="checkbox" name="relay" value="${esc(r)}"${i === 0 ? " checked" : ""}> ${esc(r)}</label>`).join(" ");
@@ -1083,12 +1112,13 @@ export function renderLocal(origin: string, shell: PageShell, cards: StallCard[]
     // and no score, rank, tip, paid or host label on any offer.
     const offerList = offers.length
       ? `\n  <div class="km-stall-offers" data-testid="stall-offers">
-${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
+${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer"${dataAttrs([["pubkey", o.pubkey], ["d", o.d], ["stall", o.stall_d], ["name", o.name], ["price", o.price], ["category", o.category], ["tags", o.tags.join(" ")], ["note", o.note], ["link", o.link]])}>
       <p class="km-offer-line"><span class="km-offer-name">${esc(o.name)}</span> <span class="km-offer-price">${esc(o.price)}</span></p>${o.note ? `\n      <p class="km-offer-note">${esc(o.note)}</p>` : ""}${o.link ? `\n      <p class="km-offer-link"><a href="${esc(o.link)}" rel="nofollow noopener noreferrer">${esc(o.link)}</a></p>` : ""}${o.category ? `\n      <p class="km-offer-category" data-testid="offer-category">${esc(categoryLabel(o.category) ?? o.category)}</p>` : ""}${o.tags.length ? `\n      <p class="km-offer-tags" data-testid="offer-tags">${o.tags.map((t) => `<span class="km-offer-tag">${esc(t)}</span>`).join(" ")}</p>` : ""}
+      <p><button type="button" data-testid="edit-offer" hidden>Edit</button></p>
     </div>`).join("\n")}
   </div>`
       : "";
-    return `<article class="km-stall-card" data-testid="stall-card">
+    return `<article class="km-stall-card" data-testid="stall-card"${dataAttrs([["pubkey", c.pubkey], ["d", c.d], ["name", c.name], ["offer", c.offer], ["place", c.place], ["when", c.when], ["pay", c.pay], ["link", c.link], ["country", c.country], ["metro", c.metro]])}>
   <h2 class="km-stall-name">${esc(c.name)}</h2>
   <p class="km-stall-offer">${esc(c.offer)}</p>
   <dl class="km-stall-fields">
@@ -1100,6 +1130,7 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
     <dt>Link</dt><dd>${c.link ? `<a href="${esc(c.link)}" rel="nofollow noopener noreferrer">${esc(c.link)}</a>` : "\u2014"}</dd>
     <dt>Author</dt><dd><code class="km-stall-author">${esc(c.pubkey)}</code></dd>
   </dl>${offerList}
+  <p><button type="button" data-testid="edit-stall" hidden>Edit</button></p>
 </article>`;
   }).join("\n");
   // The empty sentence names the area only when a filter is on: an unfiltered shelf keeps its own sentence.
@@ -1143,36 +1174,29 @@ ${offers.map((o) => `    <div class="km-stall-offer" data-testid="stall-offer">
   <p class="km-muted">Six fields plus a country and, for the US, an optional metro, signed by your own key in your own signer. The card hosts no files. If this browser has no Nostr signer, sign a kind 30420 event elsewhere and POST it to <code>/local</code> as <code>{"event": &lt;signed kind 30420&gt;}</code>.</p>
   <form id="km-stall-form" data-testid="stall-form" data-allowed="${esc(LOCAL_RELAYS.join(" "))}">
     <p><label>Slug (d) <input name="d" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
-    <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
-    <p><label>Offer <input name="offer" required maxlength="140" autocomplete="off"></label></p>
-    <p><label>Place <input name="place" required maxlength="120" autocomplete="off"></label></p>
+    <p><label>Name <input name="name" required maxlength="80" autocomplete="off" placeholder="Sunrise Sourdough"></label></p>
+    <p><label>Offer <input name="offer" required maxlength="140" autocomplete="off" placeholder="Country loaves &amp; bagels"></label></p>
+    <p><label>Place <input name="place" required maxlength="120" autocomplete="off" placeholder="Brooklyn Farmers Market, Stand 4"></label></p>
     <p><label>Country <select name="country" required><option value="" selected disabled>Choose a country</option>${postCountryOptions}</select></label></p>
     <p><label>Metro (US only, optional) <select name="metro" disabled><option value="">No metro</option>${postMetroOptions}</select></label></p>
-    <p><label>When <input name="when" required maxlength="80" autocomplete="off"></label></p>
-    <p><label>Pay <input name="pay" required maxlength="120" autocomplete="off"></label></p>
+    <p><label>When <input name="when" required maxlength="80" autocomplete="off" placeholder="Sat 8am-1pm"></label></p>
+    <p><label>Pay <input name="pay" required maxlength="120" autocomplete="off" placeholder="Cash, Lightning (you@wallet.com)"></label></p>
     <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
     ${localRelayPicker("stall-relays")}
     <p><button type="submit">Sign and post</button></p>
   </form>
-  <p class="km-muted" data-testid="stall-no-signer" hidden>No signer in this browser. A signed kind 30420 can be POSTed to <code>/local</code>.</p>
+  <p class="km-muted" data-testid="stall-editing-note" hidden>Editing existing stall — saving replaces the previous version.</p>
+  ${noSignerPanel("stall")}
   <p id="km-stall-status" role="status" aria-live="polite"></p>
 </section>
 <section class="km-section km-offer-post" data-testid="offer-post">
   <h2 id="offer">Offer an item on your stall</h2>
-  <p class="km-muted">Anyone may post an offer for free, but only on a stall card they already posted, signed by the same key. Every offer carries one category from the closed shelf list and may carry extra tags: both only help someone filter the item pile, and neither ranks anything. Price is text: it is stored and shown exactly as written, and it does not rank anything. The page hosts no files. If this browser has no Nostr signer, sign a kind 30421 event elsewhere and POST it to <code>/local/offer</code> as <code>{"event": &lt;signed kind 30421&gt;}</code>.</p>
+  <p class="km-muted">Anyone may post an offer for free, but only on a stall card they already posted, signed by the same key. Every offer carries one category from the closed shelf list and may carry extra tags: both only help someone filter the item pile, and neither ranks anything. Price is text: it is stored and shown exactly as written, and it does not rank anything. The page hosts no files. Kind 30421. If this browser has no Nostr signer, sign a kind 30421 event elsewhere and POST it to <code>/local/offer</code> as <code>{"event": &lt;signed kind 30421&gt;}</code>.</p>
   <form id="km-offer-form" data-testid="offer-form" data-allowed="${esc(LOCAL_RELAYS.join(" "))}">
-    <p><label>Stall slug (d) <input name="stall" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
-    <p><label>Item slug (d) <input name="item" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
-    <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
-    <p><label>Category <select name="category" required><option value="" selected disabled>Choose a category</option>${postCategoryOptions}</select></label></p>
-    <p><label>Tags (optional, words) <input name="tags" autocomplete="off"></label></p>
-    <p><label>Price (text) <input name="price" required maxlength="32" autocomplete="off"></label></p>
-    <p><label>Note (optional) <input name="note" maxlength="140" autocomplete="off"></label></p>
-    <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
-    ${localRelayPicker("offer-relays")}
-    <p><button type="submit">Sign and post offer</button></p>
+    ${offerFormFields(postCategoryOptions)}
   </form>
-  <p class="km-muted" data-testid="offer-no-signer" hidden>No signer in this browser. A signed kind 30421 can be POSTed to <code>/local/offer</code>.</p>
+  <p class="km-muted" data-testid="offer-editing-note" hidden>Editing existing offer — saving replaces the previous version.</p>
+  ${noSignerPanel("offer")}
   <p id="km-offer-status" role="status" aria-live="polite"></p>
 </section>
 ${LOCAL_SIGN_SCRIPTS}`;
@@ -1190,22 +1214,14 @@ ${LOCAL_SIGN_SCRIPTS}`;
 export function renderLocalOffer(origin: string, shell: PageShell): string {
   const postCategoryOptions = CATEGORIES.map(([slug, label]) => `<option value="${esc(slug)}">${esc(label)}</option>`).join("");
   const body = `<h1>Offer an item.</h1>
-<p class="km-muted"><a href="/local">Back to the shelf</a>. Signed in your own signer, published to the relays you leave checked, and mirrored here unless you uncheck that box.</p>
+<p class="km-muted"><a href="/local">Back to the shelf</a>. This form posts a kind 30421 offer on a kind 30420 stall, signed in your own signer, published to the relays you leave checked, and mirrored here unless you uncheck that box.</p>
 <section class="km-section km-offer-post" data-testid="offer-post">
   <h2 id="offer">Offer an item on your stall</h2>
   <form id="km-offer-form" data-testid="offer-form" data-allowed="${esc(LOCAL_RELAYS.join(" "))}">
-    <p><label>Stall slug (d) <input name="stall" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
-    <p><label>Item slug (d) <input name="item" required pattern="[a-z0-9-]{1,64}" maxlength="64" autocomplete="off"></label></p>
-    <p><label>Name <input name="name" required maxlength="80" autocomplete="off"></label></p>
-    <p><label>Category <select name="category" required><option value="" selected disabled>Choose a category</option>${postCategoryOptions}</select></label></p>
-    <p><label>Tags (optional, words) <input name="tags" autocomplete="off"></label></p>
-    <p><label>Price (text) <input name="price" required maxlength="32" autocomplete="off"></label></p>
-    <p><label>Note (optional) <input name="note" maxlength="140" autocomplete="off"></label></p>
-    <p><label>Link (optional) <input name="link" maxlength="200" inputmode="url" autocomplete="off"></label></p>
-    ${localRelayPicker("offer-relays")}
-    <p><button type="submit">Sign and post offer</button></p>
+    ${offerFormFields(postCategoryOptions)}
   </form>
-  <p class="km-muted" data-testid="offer-no-signer" hidden>No signer in this browser. A signed kind 30421 can be POSTed to <code>/local/offer</code>.</p>
+  <p class="km-muted" data-testid="offer-editing-note" hidden>Editing existing offer — saving replaces the previous version.</p>
+  ${noSignerPanel("offer")}
   <p id="km-offer-status" role="status" aria-live="polite"></p>
 </section>
 ${LOCAL_SIGN_SCRIPTS}`;
@@ -1221,11 +1237,12 @@ export function renderLocalItems(origin: string, shell: PageShell, items: LocalI
   const filterOn = isItemFilterOn(filter);
   const blocks = items.map((i) => {
     const category = i.category ? categoryLabel(i.category) ?? i.category : null;
-    return `<article class="km-stall-card" data-testid="item">
+    return `<article class="km-stall-card" data-testid="item"${dataAttrs([["pubkey", i.pubkey], ["d", i.d], ["stall", i.stall_d], ["name", i.name], ["price", i.price], ["category", i.category], ["tags", i.tags.join(" ")], ["note", i.note], ["link", i.link]])}>
   <p class="km-offer-line"><span class="km-offer-name">${esc(i.name)}</span> <span class="km-offer-price">${esc(i.price)}</span></p>${i.note ? `\n  <p class="km-offer-note">${esc(i.note)}</p>` : ""}${i.link ? `\n  <p class="km-offer-link"><a href="${esc(i.link)}" rel="nofollow noopener noreferrer">${esc(i.link)}</a></p>` : ""}
   <dl class="km-stall-fields">${category ? `\n    <dt>Category</dt><dd class="km-item-category" data-testid="item-category">${esc(category)}</dd>` : ""}${i.tags.length ? `\n    <dt>Tags</dt><dd class="km-item-tags" data-testid="item-tags">${i.tags.map((t) => `<span class="km-offer-tag">${esc(t)}</span>`).join(" ")}</dd>` : ""}
     <dt>Stall</dt><dd class="km-item-stall" data-testid="item-stall">${esc(i.stall.name)} \u2014 ${esc(i.stall.place)} \u2014 pay: ${esc(i.stall.pay)}</dd>
   </dl>
+  <p><button type="button" data-testid="edit-offer" hidden>Edit</button></p>
 </article>`;
   }).join("\n");
   // An unfiltered pile keeps its own sentence; a filter that matches nothing (including a category miss) says the other.
