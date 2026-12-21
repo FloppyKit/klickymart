@@ -17,7 +17,7 @@ import { parseStallEvent, storeStallCard } from "./stall";
 import { parseOfferEvent, storeStallOffer, OFFER_LIMITS } from "./offer";
 import { parseSuggestionEvent, submitStore } from "./submissions";
 import type { NostrEventLine } from "./nostr-record-source";
-import { verifyNostrEvent } from "./nostr-verify";
+import { nostrEventId, verifyNostrEvent } from "./nostr-verify";
 import { parseReviewEvent, storeReview } from "./reviews";
 import { KIND_NOTE, NOTE_HASHTAG, parseExperience, storeExperience } from "./experience";
 import { take } from "./ratelimit";
@@ -62,20 +62,22 @@ export function relayList(raw: string | undefined): string[] {
 /** REQ filters for one relay.
  *  GO-KM-RELAY-REQ-FIX: Kinds 420/421/422 are requested by kind+since only (O(1) frame size regardless of catalog size);
  *  validateRelayEvent() and eventDomain() enforce indexed-domain membership locally on every received event. */
-export function buildFilters(ctx: IngestCtx, since: number, fulfillmentIds: string[] = [], noteAuthors: string[] = []): Record<string, unknown>[] {
+export function buildFilters(ctx: IngestCtx, since: number, fulfillmentIds: string[] = [], noteAuthors: string[] = [], opts: { backupRelay?: boolean } = {}): Record<string, unknown>[] {
   const f: Record<string, unknown>[] = [
     { kinds: [NOSTR_KIND_CRAWL_RECORD], since },
     { kinds: [NOSTR_KIND_NEED, NOSTR_KIND_FULFILLMENT, NOSTR_KIND_ACCEPTANCE], since },
-    // Stalls and offers: kind+since only, so the REQ stays O(1) regardless of how many cards exist.
-    { kinds: [NOSTR_KIND_STALL, NOSTR_KIND_OFFER], since },
   ];
+  // Stalls and offers publish relay-first to wss://relay.klickymart.com. Backup public relays omit this unfiltered
+  // kind+since REQ so daily catch-up does not pull unrelated 30420/30421 spam. Primary (and callers that omit opts) keep it.
+  if (opts.backupRelay !== true) f.push({ kinds: [NOSTR_KIND_STALL, NOSTR_KIND_OFFER], since });
   // Zap receipts on known 421s (payment proof) and on known 422/kind-1 notes (tips; see tips.ts).
   if (fulfillmentIds.length) f.push({ kinds: [ZAP_RECEIPT_KIND], "#e": fulfillmentIds.slice(0, 400) });
   // Cashu nutzaps (NIP-61) on the same notes: display only, never ranking weight (tip-rails.ts).
   if (fulfillmentIds.length) f.push({ kinds: [NUTZAP_KIND], "#e": fulfillmentIds.slice(0, 400) });
   // NIP-09 deletions of anything we store (by id) and of notes tagged for us (k tags); applied only when the author matches.
   if (fulfillmentIds.length) f.push({ kinds: [DELETION_KIND, 1984], "#e": fulfillmentIds.slice(0, 400) });
-  f.push({ kinds: [DELETION_KIND], "#k": [String(NOSTR_KIND_ACCEPTANCE), String(NOSTR_KIND_FULFILLMENT), String(NOSTR_KIND_NEED), String(KIND_NOTE)], since });
+  // Kind-1 note deletions are fetched only by id (#e above) for notes we hold. A global #k:"1" pulls unrelated public deletions.
+  f.push({ kinds: [DELETION_KIND], "#k": [String(NOSTR_KIND_ACCEPTANCE), String(NOSTR_KIND_FULFILLMENT), String(NOSTR_KIND_NEED)], since });
   // Profiles (kind 0) only for keys that posted notes: used for NIP-05 same-operator hints (flags.ts / nip05.ts).
   if (noteAuthors.length) f.push({ kinds: [0], authors: noteAuthors.slice(0, 200) });
   // Nutzap info (NIP-61 kind 10019: mints, relays, P2PK key) for the same authors: tip-ready Cashu rail.
@@ -238,16 +240,68 @@ export async function applyDeletion(db: D1Database, del: Ev, nowS: number): Prom
   return out;
 }
 
+/** Events eligible for the already-stored duplicate fast path (exact canonical replay, no Schnorr). */
+function fastDuplicateCandidate(raw: unknown): Ev | null {
+  if (!raw || typeof raw !== "object") return null;
+  const ev = raw as Ev;
+  if (typeof ev.id !== "string" || !/^[0-9a-f]{64}$/.test(ev.id)) return null;
+  if (typeof ev.pubkey !== "string" || !ev.pubkey || typeof ev.sig !== "string" || !ev.sig) return null;
+  if (typeof ev.kind !== "number" || typeof ev.created_at !== "number") return null;
+  if (!Array.isArray(ev.tags) || typeof ev.content !== "string") return null;
+  if (ev.kind === DELETION_KIND || ev.kind === NOSTR_KIND_ENDPOINT_BINDING) return null;
+  return ev;
+}
+
+function sigFromRaw(raw: string): string | undefined {
+  try {
+    const sig = (JSON.parse(raw) as { sig?: unknown }).sig;
+    return typeof sig === "string" ? sig : undefined;
+  } catch { return undefined; }
+}
+
 /** Store a batch of events seen on a relay. Dedupe by id (adds the relay to the event's relay list).
- * Query-light: one lookup for existing ids, one for pubkey counts, then a single D1 batch (D1 per-invocation query limits). */
+ * Query-light: one lookup for existing ids, one for pubkey counts, then a single D1 batch (D1 per-invocation query limits).
+ * Exact already-stored replays skip BIP-340; anything that does not match the stored row is fully re-validated. */
 export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: string }[], ctx: IngestCtx): Promise<IngestResult> {
   const res: IngestResult = { accepted: 0, duplicate: 0, rejected: 0, reasons: {}, maxCreated: 0 };
   const now = ctx.now ?? Date.now();
   const nowS = Math.floor(now / 1000);
   const reject = (why: string) => { res.rejected++; const k = why.split(":")[0]!; res.reasons[k] = (res.reasons[k] ?? 0) + 1; };
+  const dupIds = [...new Set(batch.map((x) => fastDuplicateCandidate(x.ev)?.id).filter((id): id is string => !!id))];
+  const storedDup = new Map<string, { pubkey: string; kind: number; created_at: number; relays: string; sig?: string }>();
+  for (let k = 0; k < dupIds.length; k += 90) {
+    const chunk = dupIds.slice(k, k + 90);
+    const { results } = await db.prepare(`SELECT id, pubkey, kind, created_at, relays, raw_json FROM nostr_events WHERE id IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).all<{ id: string; pubkey: string; kind: number; created_at: number; relays: string; raw_json: string }>();
+    for (const r of results ?? []) storedDup.set(r.id, { pubkey: r.pubkey, kind: r.kind, created_at: r.created_at, relays: r.relays ?? "", sig: sigFromRaw(r.raw_json) });
+  }
+  const relayFix = new Map<string, string>();
+  const incoming: { ev: unknown; relay: string }[] = [];
+  for (const item of batch) {
+    const ev = fastDuplicateCandidate(item.ev);
+    const row = ev ? storedDup.get(ev.id) : undefined;
+    // pubkey/kind/created_at/sig plus a pure SHA-256 id check: exact canonical equality with the previously verified row.
+    if (ev && row && row.pubkey === ev.pubkey && row.kind === ev.kind && row.created_at === ev.created_at && row.sig === ev.sig && nostrEventId(ev) === ev.id) {
+      res.duplicate++;
+      if (ev.kind !== NOSTR_KIND_FOLLOW_SET) res.maxCreated = Math.max(res.maxCreated, ev.created_at);
+      const prev = relayFix.get(ev.id) ?? row.relays ?? "";
+      const parts = prev ? prev.split(",") : [];
+      if (!parts.includes(item.relay)) { parts.push(item.relay); relayFix.set(ev.id, parts.join(",")); }
+      continue;
+    }
+    incoming.push(item); // field or id mismatch: full validateRelayEvent, never append a relay on a tampered reuse
+  }
+  if (relayFix.size) {
+    const fix: D1PreparedStatement[] = [];
+    for (const [id, rel] of relayFix) {
+      fix.push(db.prepare("UPDATE nostr_events SET relays = ? WHERE id = ?").bind(rel, id),
+        db.prepare("UPDATE site_records SET relays = ? WHERE id = ?").bind(rel, id),
+        db.prepare("UPDATE reviews SET relays = ? WHERE id = ?").bind(rel, id));
+    }
+    for (let k = 0; k < fix.length; k += 200) await db.batch(fix.slice(k, k + 200));
+  }
   const valid: { ev: Ev; relay: string; d: string | null }[] = [];
   const exps: Ev[] = [];
-  for (const { ev: raw, relay } of batch) {
+  for (const { ev: raw, relay } of incoming) {
     const v = validateRelayEvent(raw, ctx);
     if (!v.ok) { reject(v.reason); continue; }
     valid.push({ ev: raw as Ev, relay, d: v.d });
@@ -265,17 +319,76 @@ export async function ingestEvents(db: D1Database, batch: { ev: unknown; relay: 
   const dels = valid.filter((x) => x.ev.kind === DELETION_KIND);
   if (dels.length) {
     // K-DEL / KM-009: kind 5 counts against the same per-key daily cap as other events (by distinct deletions applied
-    // in the last day, from the tombstones they wrote). Fails closed on a storage error.
+    // in the last day, from the tombstones they wrote). Fails closed on a storage error. One batched lookup per 90 keys
+    // (i_tombstones_pk_at: pubkey IN + deleted_at), then author lookups and writes are batched too. applyDeletion stays
+    // the single-event path.
     const used = new Map<string, number>();
-    for (const { ev } of dels) {
-      if (!used.has(ev.pubkey)) {
-        try { used.set(ev.pubkey, (await db.prepare("SELECT COUNT(DISTINCT deletion_id) AS n FROM tombstones WHERE pubkey = ? AND deleted_at > ?").bind(ev.pubkey, nowS - 86400).first<{ n: number }>())?.n ?? 0); }
-        catch { used.set(ev.pubkey, Infinity); }
-      }
-      if (used.get(ev.pubkey)! >= INGEST_LIMITS.perPubkeyPerDay) { reject("rate-limited pubkey"); continue; }
-      used.set(ev.pubkey, used.get(ev.pubkey)! + 1);
-      await applyDeletion(db, ev, nowS); res.accepted++;
+    const delPks = [...new Set(dels.map((x) => x.ev.pubkey))];
+    const delSince = nowS - 86400;
+    for (let i = 0; i < delPks.length; i += 90) {
+      const chunk = delPks.slice(i, i + 90);
+      try {
+        const { results } = await db.prepare(`SELECT pubkey, COUNT(DISTINCT deletion_id) AS n FROM tombstones WHERE deleted_at > ? AND pubkey IN (${chunk.map(() => "?").join(",")}) GROUP BY pubkey`).bind(delSince, ...chunk).all<{ pubkey: string; n: number }>();
+        for (const pk of chunk) used.set(pk, 0);
+        for (const r of results ?? []) used.set(r.pubkey, r.n ?? 0);
+      } catch { for (const pk of chunk) used.set(pk, Infinity); }
     }
+    const applying: Ev[] = [];
+    for (const { ev } of dels) {
+      if ((used.get(ev.pubkey) ?? Infinity) >= INGEST_LIMITS.perPubkeyPerDay) { reject("rate-limited pubkey"); continue; }
+      used.set(ev.pubkey, used.get(ev.pubkey)! + 1);
+      applying.push(ev); res.accepted++;
+    }
+    const targetIds = [...new Set(applying.flatMap((ev) => ev.tags.filter((t) => t[0] === "e" && /^[0-9a-f]{64}$/.test(t[1] ?? "")).map((t) => t[1]!)))];
+    const authors = new Map<string, string>();
+    for (let i = 0; i < targetIds.length; i += 90) {
+      const chunk = targetIds.slice(i, i + 90);
+      const ph = chunk.map(() => "?").join(",");
+      try {
+        const { results } = await db.prepare(`SELECT id, pubkey FROM nostr_events WHERE id IN (${ph})`).bind(...chunk).all<{ id: string; pubkey: string }>();
+        for (const r of results ?? []) if (!authors.has(r.id)) authors.set(r.id, r.pubkey);
+      } catch { /* */ }
+      try {
+        const { results } = await db.prepare(`SELECT id, pubkey FROM experiences WHERE id IN (${ph})`).bind(...chunk).all<{ id: string; pubkey: string }>();
+        for (const r of results ?? []) if (!authors.has(r.id)) authors.set(r.id, r.pubkey);
+      } catch { /* experiences table missing */ }
+      try {
+        const { results } = await db.prepare(`SELECT id, pubkey FROM reviews WHERE id IN (${ph})`).bind(...chunk).all<{ id: string; pubkey: string }>();
+        for (const r of results ?? []) if (!authors.has(r.id)) authors.set(r.id, r.pubkey);
+      } catch { /* reviews table missing */ }
+    }
+    const groups: D1PreparedStatement[][] = [];
+    for (const ev of applying) {
+      let unseen = 0;
+      for (const id of [...new Set(ev.tags.filter((t) => t[0] === "e" && /^[0-9a-f]{64}$/.test(t[1] ?? "")).map((t) => t[1]!))].slice(0, 100)) {
+        const author = authors.get(id);
+        if (author && author !== ev.pubkey) continue; // KM-010: ignore if the held author is not the deleter
+        if (!author && ++unseen > MAX_UNSEEN_TOMBSTONES) continue; // K-DEL: at most 10 tombstones for ids we never held
+        authors.delete(id); // later deletions in this batch see the row as already removed, matching applyDeletion
+        groups.push([
+          db.prepare("DELETE FROM nostr_events WHERE id = ?").bind(id),
+          db.prepare("DELETE FROM reviews WHERE id = ?").bind(id),
+          db.prepare("DELETE FROM site_records WHERE id = ?").bind(id),
+          db.prepare("DELETE FROM experiences WHERE id = ?").bind(id),
+          db.prepare("INSERT OR IGNORE INTO tombstones (id, pubkey, deletion_id, deleted_at) VALUES (?,?,?,?)").bind(id, ev.pubkey, ev.id, nowS),
+        ]);
+      }
+    }
+    let buf: D1PreparedStatement[][] = []; let nSt = 0;
+    const flushDel = async () => {
+      if (!buf.length) return;
+      const flat = buf.flat();
+      try { await db.batch(flat); }
+      catch {
+        for (const g of buf) { try { await db.batch(g); } catch { await db.batch(g.slice(0, 3)); } } // experiences table missing, same fallback as applyDeletion
+      }
+      buf = []; nSt = 0;
+    };
+    for (const g of groups) {
+      if (nSt + g.length > 200) await flushDel();
+      buf.push(g); nSt += g.length;
+    }
+    await flushDel();
     for (let k = valid.length - 1; k >= 0; k--) if (valid[k]!.ev.kind === DELETION_KIND) valid.splice(k, 1);
   }
   if (valid.length) {
@@ -514,8 +627,8 @@ export async function saveState(db: D1Database, relay: string, u: { maxCreated?:
       last_seen = MAX(ingest_state.last_seen, excluded.last_seen),
       last_event_at = COALESCE(excluded.last_event_at, ingest_state.last_event_at),
       last_ok_at = COALESCE(excluded.last_ok_at, ingest_state.last_ok_at),
-      last_error = CASE WHEN excluded.last_error_at IS NOT NULL THEN excluded.last_error ELSE ingest_state.last_error END,
-      last_error_at = COALESCE(excluded.last_error_at, ingest_state.last_error_at),
+      last_error = CASE WHEN excluded.last_error_at IS NOT NULL THEN excluded.last_error WHEN excluded.last_ok_at IS NOT NULL THEN NULL ELSE ingest_state.last_error END,
+      last_error_at = CASE WHEN excluded.last_error_at IS NOT NULL THEN excluded.last_error_at WHEN excluded.last_ok_at IS NOT NULL THEN NULL ELSE ingest_state.last_error_at END,
       events_total = ingest_state.events_total + excluded.events_total,
       rejected = ingest_state.rejected + excluded.rejected`)
     .bind(relay, Math.min(u.maxCreated ?? 0, now), u.events ? now : null, u.ok ? now : null, u.error ?? null, u.error ? now : null, u.events ?? 0, u.rejected ?? 0).run();
@@ -536,11 +649,11 @@ export async function catchUp(db: D1Database, relays: string[], ctx: IngestCtx, 
   let authors: string[] = [];
   try { authors = ((await db.prepare("SELECT DISTINCT pubkey FROM experiences LIMIT 200").all<{ pubkey: string }>()).results ?? []).map((r) => r.pubkey); } catch { /* */ }
   const out: Record<string, IngestResult & { error?: string }> = {};
-  // Reads run in parallel; D1 writes are serialized so cross-relay dedupe (and relay lists) stay exact.
-  let writeChain: Promise<unknown> = Promise.resolve();
-  await Promise.all(relays.map(async (relay) => {
+  // Reads run in parallel. Writes then run in relays[] order (primary first) so a noisy backup cannot starve relays[0].
+  const fetched: { relay: string; events: { ev: unknown; relay: string }[]; error?: string }[] = new Array(relays.length);
+  await Promise.all(relays.map(async (relay, idx) => {
     const since = Math.max(0, Math.min(state[relay]?.last_seen ?? 0, Math.floor((ctx.now ?? Date.now()) / 1000)) - INGEST_LIMITS.catchupOverlapS); // KIMI-009: a future-dated watermark cannot skip events
-    const filters = buildFilters(ctx, since, fulIds, authors);
+    const filters = buildFilters(ctx, since, fulIds, authors, { backupRelay: idx > 0 });
     const events: { ev: unknown; relay: string }[] = [];
     let error: string | undefined; let bytes = 0;
     try {
@@ -572,14 +685,20 @@ export async function catchUp(db: D1Database, relays: string[], ctx: IngestCtx, 
     } catch (e) {
       error = `connect failed: ${(e as Error).message}`.slice(0, 200);
     }
-    const job = writeChain.then(async () => {
-      const r = await ingestEvents(db, events, ctx);
-      await saveState(db, relay, { maxCreated: r.maxCreated, events: r.accepted + r.duplicate, rejected: r.rejected, ok: !error, error: error ?? null, now: ctx.now });
-      out[relay] = { ...r, ...(error ? { error } : {}) };
-    });
-    writeChain = job.catch(() => undefined);
-    await job;
+    fetched[idx] = { relay, events, error };
   }));
+  for (const item of fetched) {
+    if (!item) continue;
+    try {
+      const r = await ingestEvents(db, item.events, ctx);
+      await saveState(db, item.relay, { maxCreated: r.maxCreated, events: r.accepted + r.duplicate, rejected: r.rejected, ok: !item.error, error: item.error ?? null, now: ctx.now });
+      out[item.relay] = { ...r, ...(item.error ? { error: item.error } : {}) };
+    } catch (e) {
+      const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      try { await saveState(db, item.relay, { error: msg, now: ctx.now }); } catch { /* keep going; a backup failure must not block relays[0] */ }
+      out[item.relay] = { accepted: 0, duplicate: 0, rejected: 0, reasons: {}, maxCreated: 0, error: msg };
+    }
+  }
   if (ctx.indexStatus && (await nip05Pass(db, (u, i) => fetch(u, i), ctx.indexStatus)) > 0) await refreshFlagCache(db, ctx.flagStatic);
   return out;
 }
