@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { SELF } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
+import { handleRequest } from "../src/router";
 
 const O = "https://example.com";
 
@@ -38,6 +39,22 @@ describe("GO-KM-BEACON-1-LLMS-DIET: compact /llms.txt and full /llms-full.txt", 
     expect(full).toContain('"L", "klickymart"');
     expect(full).toContain('"l", "review", "klickymart"');
     expect(full).not.toContain('"L", "nip-xx"');
+  });
+
+  it("production-shaped /llms.txt stays <= 7992 bytes; the sell skill link stays on /llms-full.txt", async () => {
+    const shaped = {
+      ...env,
+      SITE_ORIGIN: "https://klickymart.com",
+      SITE_TIP_LUD16: "zap@klickymart.com",
+      RELAY_URLS: "wss://relay.klickymart.com,wss://nos.lol,wss://relay.primal.net",
+    };
+    const compact = await handleRequest(new Request("https://klickymart.com/llms.txt"), shaped);
+    expect(compact.status).toBe(200);
+    const txt = await compact.text();
+    expect(new TextEncoder().encode(txt).length).toBeLessThanOrEqual(7992);
+    expect(txt).not.toContain("examples/skills/sell-on-klickymart");
+    const full = await (await handleRequest(new Request("https://klickymart.com/llms-full.txt"), shaped)).text();
+    expect(full).toContain("examples/skills/sell-on-klickymart/SKILL.md");
   });
 
   it("/index.md serves the compact guide (<= 8192 bytes) as text/markdown", async () => {

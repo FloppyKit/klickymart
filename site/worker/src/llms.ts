@@ -148,10 +148,10 @@ export function buildLlmsCompact(origin: string, contact: string, relays: string
 
 > A public, signed map of which online stores software agents can reach, how far a guest checkout gets, which payment methods each store offers, and how privately it accepts Bitcoin. Every fact links to the public page it came from. No key, no login.
 
-This map has two shelves. **Online shops** are the default for agents: ${origin}/q, ${origin}/check, and the MCP tools search_merchants and check_domain answer everything about them. **${origin}/local** is the in-person shelf: agents may read it (${origin}/local.json is the same shelf as JSON), but a person has to show up to finish there, so it is never the default and there is no score. Listing on either shelf is free; a claim proves ownership only and does not move rank.
+This map has two shelves. **Online shops** are the default for agents: ${origin}/q, ${origin}/check, and MCP tools search_merchants and check_domain. **${origin}/local** is the in-person shelf (${origin}/local.json): a person has to show up to finish, never the default, no score. Listing on either shelf is free; a claim proves ownership only and does not move rank.
 ${tipLine}
 Crawler rules: robots.txt first, site terms honored, honest user agent (FloppyKitMapBot), never logs in and never places orders. Unknown fields stay null; do not read null as "no". Tips are shown but add no ranking weight.
-Calling KlickyMart: send a descriptive User-Agent naming your agent (e.g. "MyAgent/1.0 (+https://example.com)"). Cloudflare edge may refuse bare library defaults such as Python-urllib with 403.
+Calling KlickyMart: send a descriptive User-Agent naming your agent (e.g. "MyAgent/1.0"). Bare library defaults such as Python-urllib may get 403.
 
 ## HTTP endpoints (GET, JSON unless noted; full params & vocab in ${origin}/llms-full.txt)
 - ${origin}/check?domain=example.com[&zip=10001] : "Can my agent shop here?" verdict, checkout depth, first blocker, pay methods, BTC grade (0-4), evidence URLs, agent_readiness (no score). Batch: domains=. Optional trust= (30000:owner:d or <=10 pubkeys) and fallback=0|1 (default 1, uncached, no rank).
@@ -316,7 +316,6 @@ export function llmsLinkSections(origin: string, toolCount: number): string {
 ## Optional
 - [Full guide](${origin}/llms-full.txt): this file plus MCP tool schemas, the OpenAPI path list and the crawl rubric
 - [Shop skill](https://github.com/FloppyKit/klickymart/tree/main/examples/skills/shop-with-klickymart): MIT check-shop-report loop
-- [Sell skill](https://github.com/FloppyKit/klickymart/tree/main/examples/skills/sell-on-klickymart): MIT local stall handoff, never nsec
 `;
 }
 /** Insert the link sections after the first blockquote paragraph of the guide. */
