@@ -42,6 +42,7 @@ import {
   type StoreFilters,
 } from "./stores.js";
 import { newestByKey, type Ingested } from "./verify-ingest.js";
+import { DRAFT_BANNER, parseDraftFragment, slugifyName, type OfferHandoff, type StallHandoff } from "./draft.js";
 import { onArbitrationAction, renderArbitrationPanel, resetArbiterUi, signerCanEncrypt, type PrivateEvidenceSigner } from "./arbitration.js";
 import { nip99ToOfferView, type ParsedCrawlRecord, type ParsedNip99Listing, type ParsedStall, type ParsedStallOffer, type ParsedTaskAcceptance, type ParsedTaskNeed } from "@klickymart/protocol";
 
@@ -70,6 +71,46 @@ interface AppState {
   includeFollows: boolean;
   stores: ParsedCrawlRecord[];
   reviews: Ingested["reviews"];
+  stallForm: StallFormState;
+  offerForm: OfferFormState;
+  draftBanner: boolean;
+  draftType: "stall" | "offer" | null;
+}
+
+interface StallFormState {
+  d: string;
+  name: string;
+  offer: string;
+  place: string;
+  when: string;
+  pay: string;
+  link: string;
+  country: string;
+  metro: string;
+  workers: string;
+  dManual: boolean;
+  editing: boolean;
+}
+
+interface OfferFormState {
+  stall: string;
+  d: string;
+  name: string;
+  price: string;
+  note: string;
+  link: string;
+  tags: string;
+  category: string;
+  dManual: boolean;
+  editing: boolean;
+}
+
+function emptyStallForm(): StallFormState {
+  return { d: "", name: "", offer: "", place: "", when: "", pay: "", link: "", country: "", metro: "", workers: "", dManual: false, editing: false };
+}
+
+function emptyOfferForm(): OfferFormState {
+  return { stall: "", d: "", name: "", price: "", note: "", link: "", tags: "", category: "", dManual: false, editing: false };
 }
 
 const state: AppState = {
@@ -95,6 +136,10 @@ const state: AppState = {
   includeFollows: false,
   stores: [],
   reviews: [],
+  stallForm: emptyStallForm(),
+  offerForm: emptyOfferForm(),
+  draftBanner: false,
+  draftType: null,
 };
 
 function $(id: string): HTMLElement {
@@ -148,7 +193,15 @@ function boardAllowedWorkers(): ReadonlySet<string> | null {
   return new Set(stall.workers.map((w) => w.toLowerCase()));
 }
 
-function renderShell(): void {
+function snapshotForms(): void {
+  const stall = document.getElementById("stall-form");
+  const offer = document.getElementById("offer-form");
+  if (stall instanceof HTMLFormElement) captureStall(stall);
+  if (offer instanceof HTMLFormElement) captureOffer(offer);
+}
+
+function renderShell(opts: { snapshot?: boolean } = {}): void {
+  if (opts.snapshot) snapshotForms();
   const root = $("app");
   root.replaceChildren();
   const header = el("header", { className: "km-top" });
@@ -289,7 +342,14 @@ function privateSigner(): PrivateEvidenceSigner | null {
 
 function stallView(): HTMLElement {
   const wrap = el("section", { testid: "view-stalls-panel" });
-  wrap.append(el("h2", { text: "Local Stalls & Offers" }), filters(), stallForm(), offerForm(), el("div", { attrs: { id: "stall-list" } }));
+  wrap.append(el("h2", { text: "Local Stalls & Offers" }));
+  if (state.draftBanner) {
+    wrap.append(
+      el("p", { className: "km-banner", testid: "draft-loaded-banner", text: DRAFT_BANNER }),
+      button("Clear Draft", "clear-draft"),
+    );
+  }
+  wrap.append(filters(), stallForm(), offerForm(), el("div", { attrs: { id: "stall-list" } }));
   return wrap;
 }
 
@@ -315,33 +375,181 @@ function filters(): HTMLElement {
   return form;
 }
 
+const STALL_PLACEHOLDERS: Record<string, string> = {
+  name: "Sunrise Sourdough",
+  offer: "Country loaves & bagels",
+  place: "Brooklyn Farmers Market, Stand 4",
+  when: "Sat 8am-1pm",
+  pay: "Cash, Lightning (you@wallet.com)",
+};
+
+function setNamed(form: HTMLFormElement, name: string, value: string): void {
+  const node = form.elements.namedItem(name);
+  if (node && "value" in node) (node as HTMLInputElement).value = value;
+}
+
+function syncStallMetro(form: HTMLFormElement): void {
+  const metro = form.elements.namedItem("metro") as HTMLSelectElement | null;
+  if (!metro) return;
+  const us = field(form, "country") === "us";
+  metro.disabled = !us;
+  if (!us) metro.value = "";
+}
+
+function writeStallForm(form: HTMLFormElement): void {
+  const f = state.stallForm;
+  for (const name of ["d", "name", "offer", "place", "when", "pay", "link", "country", "workers"] as const) setNamed(form, name, f[name]);
+  syncStallMetro(form);
+  if (f.country === "us") setNamed(form, "metro", f.metro);
+  const d = form.elements.namedItem("d") as HTMLInputElement | null;
+  if (d) {
+    if (f.dManual) d.dataset.manual = "1";
+    else delete d.dataset.manual;
+  }
+  const note = form.querySelector("[data-testid='stall-editing-note']");
+  if (note instanceof HTMLElement) note.hidden = !f.editing;
+}
+
+function captureStall(form: HTMLFormElement): void {
+  const d = form.elements.namedItem("d") as HTMLInputElement | null;
+  state.stallForm = {
+    d: field(form, "d"),
+    name: field(form, "name"),
+    offer: field(form, "offer"),
+    place: field(form, "place"),
+    when: field(form, "when"),
+    pay: field(form, "pay"),
+    link: field(form, "link"),
+    country: field(form, "country"),
+    metro: field(form, "country") === "us" ? field(form, "metro") : "",
+    workers: field(form, "workers"),
+    dManual: state.stallForm.dManual || d?.dataset.manual === "1",
+    editing: state.stallForm.editing,
+  };
+}
+
 function stallForm(): HTMLFormElement {
   const form = el("form", { className: "km-form", attrs: { id: "stall-form" } });
   form.dataset.testid = "stall-form";
-  form.append(el("h3", { text: "Create Task Board (30420)" }));
+  form.append(el("h3", { text: "Post a Local Stall (30420)" }));
   for (const [name, label] of [["d", "Slug"], ["name", "Name"], ["offer", "Offer"], ["place", "Place"], ["when", "When"], ["pay", "Pay"], ["link", "Link (https)"]] as const) {
-    form.append(el("label", { text: label }), el("input", { attrs: { name, autocomplete: "off" } }));
+    const input = el("input", { attrs: { name, autocomplete: "off" } });
+    if (STALL_PLACEHOLDERS[name]) input.placeholder = STALL_PLACEHOLDERS[name];
+    form.append(el("label", { text: label }), input);
   }
   const country = el("select", { attrs: { name: "country" } });
   fillSelect(country, COUNTRIES, "Country");
   const metro = el("select", { attrs: { name: "metro" } });
   fillSelect(metro, METROS, "US metro (optional)");
   const workers = el("textarea", { attrs: { name: "workers", placeholder: "Optional worker allowlist (npub or 64-hex, one per line)" } });
-  form.append(el("label", { text: "Country" }), country, el("label", { text: "Metro" }), metro, el("label", { text: "Approved Workers (optional, v1.1)" }), workers, el("button", { text: "Publish Task Board", attrs: { type: "submit" } }));
+  const note = el("p", { className: "km-note", testid: "stall-editing-note", text: "Publishing replaces the previous version." });
+  note.hidden = true;
+  form.append(el("label", { text: "Country" }), country, el("label", { text: "Metro" }), metro, el("label", { text: "Approved Workers (optional, v1.1)" }), workers, note, el("button", { text: "Publish", attrs: { type: "submit" } }));
+  writeStallForm(form);
+  const onStallEdit = (ev: Event) => {
+    const target = ev.target as HTMLInputElement | null;
+    if (target?.name === "d") {
+      state.stallForm.dManual = true;
+      target.dataset.manual = "1";
+    }
+    if (target?.name === "country") syncStallMetro(form);
+    if (target?.name === "name" && !state.stallForm.dManual) {
+      const d = form.elements.namedItem("d") as HTMLInputElement;
+      d.value = slugifyName(target.value);
+    }
+    captureStall(form);
+  };
+  form.addEventListener("input", onStallEdit);
+  form.addEventListener("change", onStallEdit);
   return form;
+}
+
+function writeOfferForm(form: HTMLFormElement): void {
+  const f = state.offerForm;
+  for (const name of ["stall", "d", "name", "price", "note", "link", "tags", "category"] as const) setNamed(form, name, f[name]);
+  const d = form.elements.namedItem("d") as HTMLInputElement | null;
+  if (d) {
+    if (f.dManual) d.dataset.manual = "1";
+    else delete d.dataset.manual;
+  }
+  const note = form.querySelector("[data-testid='offer-editing-note']");
+  if (note instanceof HTMLElement) note.hidden = !f.editing;
+}
+
+function captureOffer(form: HTMLFormElement): void {
+  const d = form.elements.namedItem("d") as HTMLInputElement | null;
+  state.offerForm = {
+    stall: field(form, "stall"),
+    d: field(form, "d"),
+    name: field(form, "name"),
+    price: field(form, "price"),
+    note: field(form, "note"),
+    link: field(form, "link"),
+    tags: field(form, "tags"),
+    category: field(form, "category"),
+    dManual: state.offerForm.dManual || d?.dataset.manual === "1",
+    editing: state.offerForm.editing,
+  };
 }
 
 function offerForm(): HTMLFormElement {
   const form = el("form", { className: "km-form", attrs: { id: "offer-form" } });
   form.dataset.testid = "offer-form";
   form.append(el("h3", { text: "Publish offer (30421)" }));
-  for (const [name, label] of [["d", "Offer slug"], ["name", "Name"], ["price", "Price"], ["note", "Note"], ["link", "Link (https)"], ["tags", "Tags (comma)"]] as const) {
-    form.append(el("label", { text: label }), el("input", { attrs: { name, autocomplete: "off" } }));
+  const picker = el("select", { attrs: { name: "stall-picker" } });
+  picker.dataset.testid = "offer-stall-picker";
+  picker.append(el("option", { text: "Choose your stall (optional)", attrs: { value: "" } }));
+  const stall = el("input", { attrs: { name: "stall", autocomplete: "off", placeholder: "your stall slug" } });
+  form.append(el("label", { text: "Your stall" }), picker, el("label", { text: "Stall slug" }), stall);
+  for (const [name, label, placeholder] of [["d", "Offer slug", ""], ["name", "Name", "Sunrise Sourdough"], ["price", "Price", "$8 / loaf or 10,000 sats"], ["note", "Note", ""], ["link", "Link (https)", ""], ["tags", "Tags (comma)", ""]] as const) {
+    const input = el("input", { attrs: { name, autocomplete: "off" } });
+    if (placeholder) input.placeholder = placeholder;
+    form.append(el("label", { text: label }), input);
   }
   const category = el("select", { attrs: { name: "category" } });
   fillSelect(category, CATEGORIES, "Category");
-  form.append(el("label", { text: "Category" }), category, el("button", { text: "Publish offer", attrs: { type: "submit" } }));
+  const note = el("p", { className: "km-note", testid: "offer-editing-note", text: "Publishing replaces the previous version." });
+  note.hidden = true;
+  form.append(el("label", { text: "Category" }), category, note, el("button", { text: "Publish offer", attrs: { type: "submit" } }));
+  writeOfferForm(form);
+  picker.addEventListener("change", () => {
+    if (picker.value) {
+      stall.value = picker.value;
+      state.offerForm.stall = picker.value;
+    }
+    captureOffer(form);
+  });
+  const onOfferEdit = (ev: Event) => {
+    const target = ev.target as HTMLInputElement | null;
+    if (target?.name === "d") {
+      state.offerForm.dManual = true;
+      target.dataset.manual = "1";
+    }
+    if (target?.name === "name" && !state.offerForm.dManual) {
+      const d = form.elements.namedItem("d") as HTMLInputElement;
+      d.value = slugifyName(target.value);
+    }
+    captureOffer(form);
+  };
+  form.addEventListener("input", onOfferEdit);
+  form.addEventListener("change", onOfferEdit);
   return form;
+}
+
+function paintOfferStallPicker(): void {
+  const select = document.querySelector("[data-testid='offer-stall-picker']") as HTMLSelectElement | null;
+  if (!select) return;
+  const me = sessionPubkey(state.session);
+  const chosen = state.offerForm.stall;
+  select.replaceChildren();
+  select.append(el("option", { text: "Choose your stall (optional)", attrs: { value: "" } }));
+  if (me) {
+    const mine = newestByKey(state.stalls.filter((s) => s.pubkey === me), (s) => boardKey(s.pubkey, s.d));
+    for (const stall of mine) {
+      select.append(el("option", { text: `${stall.name} (${stall.d})`, attrs: { value: stall.d } }));
+    }
+  }
+  if ([...select.options].some((o) => o.value === chosen)) select.value = chosen;
 }
 
 function paintStalls(): void {
@@ -359,6 +567,12 @@ function paintStalls(): void {
       card.append(el("p", { className: "km-muted", testid: "stall-workers-badge", text: `Worker allowlist: ${stall.workers.length} approved key${stall.workers.length === 1 ? "" : "s"}` }));
     }
     if (stall.link) card.append(renderExternalLink(stall.link, stall.link));
+    const me = sessionPubkey(state.session);
+    if (me && me === stall.pubkey) {
+      const editStall = button("Edit", "edit-stall");
+      editStall.dataset.board = boardKey(stall.pubkey, stall.d);
+      card.append(editStall);
+    }
     const offers = orderFollowsFirst(newestByKey(state.offers.filter((o) => o.pubkey === stall.pubkey && o.stall_d === stall.d), (o) => `${o.pubkey}:${o.d}`), state.follows);
     const filtered = filterOnly(offers, (o) => (!state.category || o.category === state.category) && (!state.tag || o.tags.includes(state.tag)));
     for (const offer of filtered) {
@@ -366,16 +580,19 @@ function paintStalls(): void {
       row.append(el("p", { text: `${offer.name} ${offer.price}` }), el("p", { text: offer.category }));
       if (offer.note) row.append(el("p", { text: offer.note }));
       if (offer.link) row.append(renderExternalLink(offer.link, offer.link));
-      const me = sessionPubkey(state.session);
       if (me && me === offer.pubkey) {
         const exp = button("Export as NIP-99 (30402)", "export-nip99");
         exp.dataset.offerKey = `${offer.pubkey}:${offer.d}`;
         exp.dataset.location = stall.place;
         row.append(exp);
+        const editOffer = button("Edit", "edit-offer");
+        editOffer.dataset.offerKey = `${offer.pubkey}:${offer.d}`;
+        editOffer.dataset.board = boardKey(stall.pubkey, stall.d);
+        row.append(editOffer);
       }
       card.append(row);
     }
-    const pick = button("Use this Task Board", "pick-board");
+    const pick = button("Open family board", "pick-board");
     pick.dataset.board = boardKey(stall.pubkey, stall.d);
     card.append(pick);
     host.append(card);
@@ -406,6 +623,7 @@ function paintStalls(): void {
     }
     host.append(sec);
   }
+  paintOfferStallPicker();
 }
 
 function taskView(): HTMLElement {
@@ -631,7 +849,7 @@ export async function renderAfterSignIn(next: Session, refresh: () => Promise<Se
   } catch {
     state.follows = new Set();
   }
-  renderShell();
+  renderShell({ snapshot: true });
   setStatus(status);
 }
 
@@ -729,7 +947,7 @@ async function handleClick(ev: Event): Promise<void> {
   try {
     if (id === "view-stalls" || id === "view-tasks" || id === "view-stores" || id === "view-arbitration") {
       state.view = id.slice(5) as ViewName;
-      renderShell();
+      renderShell({ snapshot: true });
       if (state.view === "stalls") await refreshShelf();
       if (state.view === "tasks") await refreshBoard();
       if (state.view === "stores") await refreshStores();
@@ -745,13 +963,13 @@ async function handleClick(ev: Event): Promise<void> {
         publish: async (event) => { await onPublish(event); },
         signer: privateSigner(),
       });
-      renderShell();
+      renderShell({ snapshot: true });
       if (status) setStatus(status);
       return;
     }
     if (id === "apply-relays") {
       applyProfile(readProfileFromDom());
-      renderShell();
+      renderShell({ snapshot: true });
       setStatus(state.profile.mode === "private" ? "Private / Family Mode. Public relays are not in the pool." : "Public Mode.");
       return;
     }
@@ -773,7 +991,7 @@ async function handleClick(ev: Event): Promise<void> {
     }
     if (id === "sign-out") {
       state.session = await signOut(state.session);
-      renderShell();
+      renderShell({ snapshot: true });
       setStatus("Signed out. Signer material cleared.");
       return;
     }
@@ -803,6 +1021,62 @@ async function handleClick(ev: Event): Promise<void> {
         state.nip99Listings = [];
       }
       paintStalls();
+      return;
+    }
+    if (id === "clear-draft") {
+      state.draftBanner = false;
+      state.draftType = null;
+      state.stallForm = emptyStallForm();
+      state.offerForm = emptyOfferForm();
+      renderShell();
+      setStatus("Draft cleared. Nothing was signed or submitted.");
+      return;
+    }
+    if (id === "edit-stall") {
+      const stall = state.stalls.find((s) => boardKey(s.pubkey, s.d) === t.dataset.board);
+      const me = sessionPubkey(state.session);
+      if (!stall || !me || me !== stall.pubkey) throw new Error("Only the stall author can edit this stall");
+      state.view = "stalls";
+      state.stallForm = {
+        d: stall.d,
+        name: stall.name,
+        offer: stall.offer,
+        place: stall.place,
+        when: stall.when,
+        pay: stall.pay,
+        link: stall.link ?? "",
+        country: stall.country,
+        metro: stall.metro ?? "",
+        workers: stall.workers.join("\n"),
+        dManual: true,
+        editing: true,
+      };
+      renderShell();
+      document.getElementById("stall-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setStatus("Publishing replaces the previous version.");
+      return;
+    }
+    if (id === "edit-offer") {
+      const offer = state.offers.find((o) => `${o.pubkey}:${o.d}` === t.dataset.offerKey);
+      const me = sessionPubkey(state.session);
+      if (!offer || !me || me !== offer.pubkey) throw new Error("Only the offer author can edit this offer");
+      state.view = "stalls";
+      state.selected = t.dataset.board || boardKey(offer.pubkey, offer.stall_d);
+      state.offerForm = {
+        stall: offer.stall_d,
+        d: offer.d,
+        name: offer.name,
+        price: offer.price,
+        note: offer.note ?? "",
+        link: offer.link ?? "",
+        tags: offer.tags.join(", "),
+        category: offer.category,
+        dManual: true,
+        editing: true,
+      };
+      renderShell();
+      document.getElementById("offer-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setStatus("Publishing replaces the previous version.");
       return;
     }
     if (id === "export-nip99") {
@@ -864,7 +1138,7 @@ async function handleClick(ev: Event): Promise<void> {
       const board = t.dataset.board || (document.getElementById("board-picker") as HTMLSelectElement).value;
       state.selected = board;
       state.view = "tasks";
-      renderShell();
+      renderShell({ snapshot: true });
       await refreshBoard();
       return;
     }
@@ -952,18 +1226,20 @@ async function handleSubmit(ev: Event): Promise<void> {
       const signed = await signTemplate(state.session, draft);
       await onPublish(signed);
       state.selected = boardKey(signed.pubkey, field(form, "d").trim().toLowerCase());
+      clearPublishedDraft("stall");
       await refreshShelf();
       return;
     }
     if (form.id === "offer-form") {
       const me = sessionPubkey(state.session);
       const board = selectedBoard();
-      if (!me || !board || board.pubkey !== me) throw new Error("Select your own Task Board before posting an offer");
+      const stallD = field(form, "stall").trim().toLowerCase() || (board && board.pubkey === me ? board.d : "");
+      if (!me || !stallD) throw new Error("Enter your own stall slug before posting an offer");
       const link = field(form, "link");
       if (link && !safeHttpsHref(link)) throw new Error("Link must be https");
       const signed = await signTemplate(state.session, buildOfferEvent({
         d: field(form, "d"),
-        stallD: board.d,
+        stallD,
         ownerPubkey: me,
         name: field(form, "name"),
         price: field(form, "price"),
@@ -973,6 +1249,8 @@ async function handleSubmit(ev: Event): Promise<void> {
         tags: field(form, "tags").split(",").map((s) => s.trim()).filter(Boolean),
       }));
       await onPublish(signed);
+      state.selected = boardKey(me, stallD);
+      clearPublishedDraft("offer");
       await refreshShelf();
       return;
     }
@@ -1010,6 +1288,91 @@ async function handleSubmit(ev: Event): Promise<void> {
   }
 }
 
+function clearPublishedDraft(kind: "stall" | "offer"): void {
+  if (kind === "stall") state.stallForm = emptyStallForm();
+  else state.offerForm = emptyOfferForm();
+  if (state.draftType === kind) {
+    state.draftBanner = false;
+    state.draftType = null;
+  }
+  const form = document.getElementById(kind === "stall" ? "stall-form" : "offer-form") as HTMLFormElement | null;
+  if (form && kind === "stall") writeStallForm(form);
+  if (form && kind === "offer") writeOfferForm(form);
+  if (!state.draftBanner) {
+    document.querySelector("[data-testid='draft-loaded-banner']")?.remove();
+    document.querySelector("[data-testid='clear-draft']")?.remove();
+  }
+}
+
+function applyStallHandoff(draft: StallHandoff): void {
+  const manual = draft.d !== null;
+  state.stallForm = {
+    ...emptyStallForm(),
+    d: manual ? draft.d! : slugifyName(draft.name),
+    name: draft.name,
+    offer: draft.offer,
+    place: draft.place,
+    when: draft.when,
+    pay: draft.pay,
+    link: draft.link,
+    country: draft.country,
+    metro: draft.country === "us" ? draft.metro : "",
+    dManual: manual,
+  };
+}
+
+function applyOfferHandoff(draft: OfferHandoff): void {
+  const manual = draft.item !== null;
+  state.offerForm = {
+    ...emptyOfferForm(),
+    stall: draft.stall,
+    d: manual ? draft.item! : slugifyName(draft.name),
+    name: draft.name,
+    price: draft.price,
+    note: draft.note,
+    link: draft.link,
+    tags: draft.tags,
+    category: draft.category,
+    dManual: manual,
+  };
+}
+
+let wiredRoot: HTMLElement | null = null;
+
+function ensureMounted(): void {
+  const root = document.getElementById("app");
+  if (!root) return;
+  if (wiredRoot !== root) {
+    wiredRoot = root;
+    root.addEventListener("click", (ev) => { void handleClick(ev); });
+    root.addEventListener("submit", (ev) => { void handleSubmit(ev); });
+  }
+  renderShell();
+}
+
+/** Load `#draft=` into memory and the stalls view. Never signs or submits. Values survive later paint/sign-in. */
+export function applyClientDraft(rawHash: string): void {
+  const parsed = parseDraftFragment(rawHash);
+  if (!parsed.ok) {
+    if (parsed.reason !== "absent") {
+      state.draftBanner = false;
+      state.draftType = null;
+      state.status = "Draft refused.";
+    }
+    ensureMounted();
+    if (!parsed.ok && parsed.reason !== "absent") setStatus("Draft refused.");
+    return;
+  }
+  state.view = "stalls";
+  state.draftBanner = true;
+  state.draftType = parsed.draft.type;
+  if (parsed.draft.type === "stall") applyStallHandoff(parsed.draft);
+  else applyOfferHandoff(parsed.draft);
+  state.status = DRAFT_BANNER;
+  ensureMounted();
+  setStatus(DRAFT_BANNER);
+}
+
 function boot(): void {
   state.profile = loadRelayProfile(localStorage);
   try {
@@ -1023,11 +1386,7 @@ function boot(): void {
   } catch { /* keep default crawler pubkey */ }
   resetArbiterUi(localStorage);
   installBunkerWipe(() => state.session, (s) => { state.session = s; });
-  const root = document.getElementById("app");
-  if (!root) return;
-  root.addEventListener("click", (ev) => { void handleClick(ev); });
-  root.addEventListener("submit", (ev) => { void handleSubmit(ev); });
-  renderShell();
+  applyClientDraft(location.hash);
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => { /* static host may not allow a worker */ });
   }
