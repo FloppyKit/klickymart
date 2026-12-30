@@ -169,6 +169,8 @@ export interface Env {
   /** GO-KM-D1-SCANS: edge cache for heavy public GETs; on by default, "0"/"off"/"false" turns it off. */
   KM_EDGE_CACHE?: string;
   INGEST_TOKEN?: string;
+  /** HMAC key for swarm spot-checks. Not an edge-cache CONFIG_KEY. Empty fails closed (no public SHA-256). */
+  SWARM_SPOTCHECK_SALT?: string;
   /** GO-KM-SWARM-3: 30000:<owner>:<d> looked up in follow_sets. Not an edge-cache key. */
   KM_SWARM_TRUST_LIST?: string;
   /** CSV of 64-hex swarm pubkeys used only when KM_SWARM_TRUST_LIST is unset. Not an edge-cache key. */
@@ -876,6 +878,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         "Content-Type": "application/x-ndjson; charset=utf-8",
         ...noStore,
         "X-Count": String(nd.workLines),
+        "X-KM-Skipped-Swarm": String(built.result.meta.skipped_covered_by_swarm),
+        "X-KM-Truncated": built.result.meta.truncated ? "1" : "0",
         ...(nd.workLines ? {} : { "X-KM-Empty-OK": "1" }),
       },
     });
@@ -1373,46 +1377,25 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const privateHeaders = { "Cache-Control": "private, no-store", "Access-Control-Allow-Origin": "*" };
     const many = url.searchParams.get("domains");
     if (many !== null) {
+      if (trustParam !== null || fallbackParam !== null) {
+        return Response.json({ error: { code: "bad_param", message: "trust and fallback are only supported on single-domain /check?domain=...", param: "domains" } }, { status: 400, headers: privateHeaders });
+      }
       // Batch: up to 10 stores in one call (e.g. a user's saved stores). Same facts as single /check, without alternatives.
       const ds = [...new Set(many.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean))];
-      if (!ds.length || ds.length > 10) return personalized ? Response.json({ error: { code: "bad_param", message: "domains= takes 1 to 10 comma-separated store domains", param: "domains" } }, { status: 400, headers: privateHeaders }) : err400("domains", "domains= takes 1 to 10 comma-separated store domains");
+      if (!ds.length || ds.length > 10) return err400("domains", "domains= takes 1 to 10 comma-separated store domains");
       const zipB = url.searchParams.get("zip");
-      if (zipB !== null && !validZip(zipB)) return personalized ? Response.json({ error: { code: "bad_param", message: ZIP_ERROR, param: "zip" } }, { status: 400, headers: privateHeaders }) : err400("zip", ZIP_ERROR);
-      if (!personalized) {
-        const items = ds.map((d) => {
-          const c = checkDomain(snap, d, origin);
-          if (!c.ok) return { domain: d, error: c.message };
-          const row = snap.rows.find((r) => r.d === c.body.domain);
-          if (zipB && row) c.body.landed = landedFor(parseRaw(row.raw_json), zipB);
-          return c.body;
-        });
-        const tb = await tiersFor(items.map((x) => String((x as { domain?: unknown }).domain ?? "")));
-        for (const x of items as Record<string, unknown>[]) if (!x.error && x.verdict !== "not-in-index") Object.assign(x, checkTrustFields(x, tierFields(tb.get(String(x.domain)))));
-        await queueCheckDemand(items as Record<string, unknown>[]);
-        return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: apiHeaders(snap.version, 0) });
-      }
-      const parsedTrust = parseTrustQuery(trustParam);
-      if (!parsedTrust.ok) return Response.json({ error: { code: "bad_param", message: parsedTrust.message, param: "trust" } }, { status: 400, headers: privateHeaders });
-      const parsedFb = parseFallback(fallbackParam);
-      if (!parsedFb.ok) return Response.json({ error: { code: "bad_param", message: parsedFb.message, param: "fallback" } }, { status: 400, headers: privateHeaders });
-      const limited = await takeTrustCheck(env.DB, { salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), coord: trustParam ?? `fallback=${fallbackParam}`, productionSaltMissing: saltRequiredButMissing(env) });
-      if (!limited.ok) return Response.json({ ok: false, error: { code: limited.status === 429 ? "rate_limited" : "not_configured", message: limited.message } }, { status: limited.status, headers: { ...privateHeaders, ...(limited.status === 429 ? { "Retry-After": "3600" } : {}) } });
-      const items: Record<string, unknown>[] = [];
-      for (const d of ds) {
-        const resolved = await resolveSwarm(env.DB, snap, d, parsedTrust.trust, parsedFb.fallback, crawlerHex);
-        if (!resolved.ok) { items.push({ domain: d, error: resolved.message }); continue; }
-        if (resolved.mode === "not-in-swarm") { items.push({ ...resolved.body, swarm: resolved.swarm }); continue; }
-        const factSnap = resolved.mode === "swarm" ? snapWithSwarmRow(snap, resolved.row) : snap;
-        const c = checkDomain(factSnap, d, origin);
-        if (!c.ok) { items.push({ domain: d, error: c.message }); continue; }
-        c.body.swarm = resolved.swarm;
-        if (zipB && c.body.verdict !== "not-in-index") {
-          const row = factSnap.rows.find((r) => r.d === c.body.domain);
-          if (row) c.body.landed = landedFor(parseRaw(row.raw_json), zipB);
-        }
-        items.push(c.body);
-      }
-      return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: { ...apiHeaders(snap.version, 0), ...privateHeaders } });
+      if (zipB !== null && !validZip(zipB)) return err400("zip", ZIP_ERROR);
+      const items = ds.map((d) => {
+        const c = checkDomain(snap, d, origin);
+        if (!c.ok) return { domain: d, error: c.message };
+        const row = snap.rows.find((r) => r.d === c.body.domain);
+        if (zipB && row) c.body.landed = landedFor(parseRaw(row.raw_json), zipB);
+        return c.body;
+      });
+      const tb = await tiersFor(items.map((x) => String((x as { domain?: unknown }).domain ?? "")));
+      for (const x of items as Record<string, unknown>[]) if (!x.error && x.verdict !== "not-in-index") Object.assign(x, checkTrustFields(x, tierFields(tb.get(String(x.domain)))));
+      await queueCheckDemand(items as Record<string, unknown>[]);
+      return Response.json({ ...licenseMetaBlock(), count: items.length, items }, { headers: apiHeaders(snap.version, 0) });
     }
     if (personalized) {
       const domainRawP = url.searchParams.get("domain");

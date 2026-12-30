@@ -78,6 +78,8 @@ interface Env {
   SNAPSHOT_TTL_S: string;
   CONTACT: string;
   INGEST_TOKEN?: string;
+  /** HMAC key for swarm spot-checks. Not an edge-cache CONFIG_KEY. Empty fails closed (no public SHA-256). */
+  SWARM_SPOTCHECK_SALT?: string;
   /** GO-KM-SWARM-3: 30000:<owner>:<d> in follow_sets. Not an edge-cache key. */
   KM_SWARM_TRUST_LIST?: string;
   /** CSV of 64-hex swarm pubkeys used only when KM_SWARM_TRUST_LIST is unset. Not an edge-cache key. */

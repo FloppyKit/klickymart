@@ -23,6 +23,7 @@ import { readDemandQueue, type DemandRow } from "./demand";
 import { FOLLOW_SET_MEMBER_CAP, type FollowEvent } from "./follow-sets";
 import { verifyNostrEvent } from "./nostr-verify";
 import { visibleSql } from "./takedown";
+import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
@@ -42,6 +43,10 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface SwarmWorkEnv {
   DB?: D1Database;
+  /** Bearer for this route. Also the HMAC fallback when SWARM_SPOTCHECK_SALT is unset. Not an edge-cache key. */
+  INGEST_TOKEN?: string;
+  /** Server-only HMAC key for the daily spot-check sample. Not an edge-cache CONFIG_KEY. */
+  SWARM_SPOTCHECK_SALT?: string;
   KM_SWARM_TRUST_LIST?: string;
   KM_SWARM_TRUSTED_PUBKEYS?: string;
   CRAWLER_PUBKEY_HEX?: string;
@@ -158,14 +163,21 @@ export function parseSwarmWorkQuery(sp: URLSearchParams, nowS: number): { ok: tr
   return { ok: true, q: { freshnessDays: fresh.n, spotcheckPct: pct.n, limit: limit.n, date, format: fmt === "json" ? "json" : "ndjson" } };
 }
 
-export function spotcheckDigest(date: string, pubkey: string, domain: string): string {
-  return bytesToHex(sha256(utf8ToBytes(`${date}:${pubkey}:${domain}`)));
+/** HMAC key is SWARM_SPOTCHECK_SALT, else INGEST_TOKEN. Empty fails closed (no public SHA-256 fallback). */
+export function spotcheckSecret(env: SwarmWorkEnv): string {
+  return (env.SWARM_SPOTCHECK_SALT ?? "").trim() || (env.INGEST_TOKEN ?? "").trim();
+}
+
+export function spotcheckDigest(date: string, pubkey: string, domain: string, secret: string): string {
+  const key = secret.trim();
+  if (!key) return "";
+  return bytesToHex(hmac(sha256, utf8ToBytes(key), utf8ToBytes(`km-spotcheck-v1:${date}:${pubkey}:${domain}`)));
 }
 
 /** Deterministic daily sample: first 8 hex chars as uint32, modulo 100, compared to spotcheck_pct. */
-export function spotcheckSelected(date: string, pubkey: string, domain: string, pct: number): boolean {
-  if (pct <= 0) return false;
-  const n = Number.parseInt(spotcheckDigest(date, pubkey, domain).slice(0, 8), 16);
+export function spotcheckSelected(date: string, pubkey: string, domain: string, pct: number, secret: string): boolean {
+  if (pct <= 0 || !secret.trim()) return false;
+  const n = Number.parseInt(spotcheckDigest(date, pubkey, domain, secret).slice(0, 8), 16);
   return (n % 100) < pct;
 }
 
@@ -293,20 +305,57 @@ function parseRow(row: StoredRow, since: number, nowS: number, floppykit: string
   };
 }
 
-async function loadByPubkey(db: D1Database, pubkeys: string[], since: number): Promise<StoredRow[]> {
+async function loadByPubkey(db: D1Database, pubkeys: string[], since: number, until: number): Promise<StoredRow[]> {
   const out: StoredRow[] = [];
   let left = SWARM_RECORD_CAP;
   for (let i = 0; i < pubkeys.length && left > 0; i += SWARM_PUBKEY_CHUNK) {
     const chunk = pubkeys.slice(i, i + SWARM_PUBKEY_CHUNK);
     const ph = chunk.map(() => "?").join(",");
     const q = await db.prepare(
-      `SELECT pubkey, d, id, created_at, raw_json FROM site_records WHERE pubkey IN (${ph}) AND created_at >= ? AND ${visibleSql("site_records")} ORDER BY created_at DESC LIMIT ?`,
-    ).bind(...chunk, since, left).all<StoredRow>();
+      `SELECT pubkey, d, id, created_at, raw_json FROM site_records WHERE pubkey IN (${ph}) AND created_at >= ? AND created_at <= ? AND ${visibleSql("site_records")} ORDER BY created_at DESC LIMIT ?`,
+    ).bind(...chunk, since, until, left).all<StoredRow>();
     const rows = q.results ?? [];
     out.push(...rows);
     left -= rows.length;
   }
   return out;
+}
+
+function demandCoveredSql(pubkeys: string[], exists: "EXISTS" | "NOT EXISTS"): string {
+  const ph = pubkeys.map(() => "?").join(",");
+  return `${exists} (
+        SELECT 1 FROM site_records sr
+        WHERE sr.d = dd.domain
+          AND sr.pubkey IN (${ph})
+          AND sr.created_at >= ?
+          AND sr.created_at <= ?
+          AND ${visibleSql("sr")}
+      )`;
+}
+
+/** Pending demand the trusted swarm has not covered inside the freshness window. SQL filters before LIMIT. */
+async function loadUncoveredDemand(db: D1Database, pubkeys: string[], since: number, until: number, limit: number): Promise<DemandRow[]> {
+  const q = await db.prepare(
+    `SELECT dd.domain, dd.reason, dd.hits, dd.first_seen_at, dd.last_seen_at, dd.state
+     FROM demand_domains dd
+     WHERE dd.state = 'pending'
+       AND ${demandCoveredSql(pubkeys, "NOT EXISTS")}
+     ORDER BY dd.hits DESC, dd.last_seen_at DESC
+     LIMIT ?`,
+  ).bind(...pubkeys, since, until, limit).all<DemandRow>();
+  return q.results ?? [];
+}
+
+/** Covered pending domains, capped at 500 so telemetry cannot scan the table. Conflicts are excluded by the caller. */
+async function loadCoveredDemandDomains(db: D1Database, pubkeys: string[], since: number, until: number): Promise<string[]> {
+  const q = await db.prepare(
+    `SELECT dd.domain
+     FROM demand_domains dd
+     WHERE dd.state = 'pending'
+       AND ${demandCoveredSql(pubkeys, "EXISTS")}
+     LIMIT 500`,
+  ).bind(...pubkeys, since, until).all<{ domain: string }>();
+  return (q.results ?? []).map((row) => row.domain);
 }
 
 async function loadBaseline(db: D1Database, pubkey: string, domains: string[], since: number): Promise<StoredRow[]> {
@@ -329,8 +378,7 @@ function authorOf(rec: ParsedRec): SwarmAuthor {
 
 export function swarmNdjsonBody(result: SwarmWorkOk): { body: string; workLines: number } {
   const lines = result.items.map((item) => JSON.stringify(item));
-  const meta = `# meta ${JSON.stringify(result.meta)}`;
-  return { body: `${[...lines, meta].join("\n")}\n`, workLines: lines.length };
+  return { body: lines.length ? `${lines.join("\n")}\n` : "", workLines: lines.length };
 }
 
 export function swarmJsonBody(result: SwarmWorkOk): Record<string, unknown> {
@@ -367,16 +415,27 @@ export async function buildSwarmWork(env: SwarmWorkEnv, q: SwarmQuery, nowS: num
     return { ok: false, status: 503, message: "trust list storage unavailable" };
   }
 
+  const until = nowS + SWARM_FUTURE_SKEW_S;
+  const secret = spotcheckSecret(env);
+  if (!secret) warning = [warning, "spot-checks disabled: SWARM_SPOTCHECK_SALT and INGEST_TOKEN are empty"].filter(Boolean).join("; ");
+
   let demand: DemandRow[] = [];
+  let coveredDemand: string[] = [];
   try {
-    demand = env.DB ? await readDemandQueue(env.DB, SWARM_DEMAND_CAP) : [];
+    if (!env.DB) demand = [];
+    else if (trusted.length) {
+      demand = await loadUncoveredDemand(env.DB, trusted, since, until, SWARM_DEMAND_CAP);
+      coveredDemand = await loadCoveredDemandDomains(env.DB, trusted, since, until);
+    } else {
+      demand = await readDemandQueue(env.DB, SWARM_DEMAND_CAP);
+    }
   } catch {
     return { ok: false, status: 503, message: "demand storage unavailable" };
   }
 
   let stored: StoredRow[] = [];
   if (env.DB && trusted.length) {
-    try { stored = await loadByPubkey(env.DB, trusted, since); }
+    try { stored = await loadByPubkey(env.DB, trusted, since, until); }
     catch { return { ok: false, status: 503, message: "record storage unavailable" }; }
   }
   const parsed: ParsedRec[] = [];
@@ -426,28 +485,24 @@ export async function buildSwarmWork(env: SwarmWorkEnv, q: SwarmQuery, nowS: num
     conflicts.push({ domain, bucket: "conflict", conflicting_fields: fields, authors });
   }
 
-  const covered = new Set<string>();
-  for (const [domain, recs] of byDomain) {
-    if (conflictDomains.has(domain)) continue;
-    if (recs.some((r) => !r.floppykit)) covered.add(domain);
-  }
-
-  let skipped = 0;
   const slack: SwarmWorkItem[] = [];
   for (const row of demand) {
     const domain = row.domain.trim().toLowerCase();
     if (conflictDomains.has(domain)) continue;
-    if (covered.has(domain)) { skipped++; continue; }
     slack.push({ domain, bucket: "slack", reason: row.reason, hits: row.hits });
+  }
+  let skipped = 0;
+  for (const domain of coveredDemand) {
+    if (!conflictDomains.has(domain.trim().toLowerCase())) skipped++;
   }
 
   const spotPool: { rec: ParsedRec; digest: string }[] = [];
-  if (q.spotcheckPct > 0) {
+  if (q.spotcheckPct > 0 && secret) {
     const bestByDomain = new Map<string, { rec: ParsedRec; digest: string }>();
     for (const rec of parsed) {
       if (rec.floppykit || conflictDomains.has(rec.domain)) continue;
-      if (!spotcheckSelected(q.date, rec.pubkey, rec.domain, q.spotcheckPct)) continue;
-      const digest = spotcheckDigest(q.date, rec.pubkey, rec.domain);
+      if (!spotcheckSelected(q.date, rec.pubkey, rec.domain, q.spotcheckPct, secret)) continue;
+      const digest = spotcheckDigest(q.date, rec.pubkey, rec.domain, secret);
       const prev = bestByDomain.get(rec.domain);
       if (!prev || digest < prev.digest) bestByDomain.set(rec.domain, { rec, digest });
     }

@@ -70,6 +70,7 @@ RELAY_URLS = "wss://relay.klickymart.com,wss://nos.lol,wss://relay.primal.net"
 # GO-KM-SWARM-3: operator swarm trust list. Set as a var or secret at deploy, not committed here.
 # KM_SWARM_TRUST_LIST = "30000:<64-hex-owner>:<d>"  # follow_sets lookup; not an edge-cache CONFIG_KEY
 # KM_SWARM_TRUSTED_PUBKEYS = ""  # CSV fallback of 64-hex keys, used only when the coordinate above is unset
+# SWARM_SPOTCHECK_SALT = ""  # wrangler secret put SWARM_SPOTCHECK_SALT; HMAC key for daily spot-checks. Not an edge-cache CONFIG_KEY. Empty fails closed (no public SHA-256). Falls back to INGEST_TOKEN when unset.
 
 # Production: deploy with `wrangler deploy --env production` (custom domains; do not deploy from CI).
 [env.production]

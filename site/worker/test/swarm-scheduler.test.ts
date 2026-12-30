@@ -65,10 +65,22 @@ function memDb(mem: Mem): D1Database {
 
 function run(sql: string, args: unknown[], mem: Mem): Record<string, unknown>[] {
   if (sql.includes("FROM demand_domains")) {
+    const pending = mem.demand.filter((r) => r.state === "pending")
+      .sort((a, b) => b.hits - a.hits || b.last_seen_at - a.last_seen_at);
+    if (sql.includes("site_records")) {
+      const tail = sql.includes("LIMIT ?") ? 3 : 2;
+      const since = Number(args[args.length - tail]);
+      const until = Number(args[args.length - tail + 1]);
+      const pubs = new Set(args.slice(0, args.length - tail).map((x) => String(x)));
+      const covered = (domain: string) => mem.records.some((r) => r.d === domain && pubs.has(r.pubkey) && r.created_at >= since && r.created_at <= until);
+      if (sql.includes("NOT EXISTS")) {
+        const limit = Number(args[args.length - 1]);
+        return pending.filter((r) => !covered(r.domain)).slice(0, limit);
+      }
+      return pending.filter((r) => covered(r.domain)).slice(0, 500).map((r) => ({ domain: r.domain }));
+    }
     const limit = Number(args[0] ?? 200);
-    return mem.demand.filter((r) => r.state === "pending")
-      .sort((a, b) => b.hits - a.hits || b.last_seen_at - a.last_seen_at)
-      .slice(0, limit);
+    return pending.slice(0, limit);
   }
   if (sql.includes("FROM follow_sets")) {
     const [pubkey, d] = args;
@@ -76,9 +88,11 @@ function run(sql: string, args: unknown[], mem: Mem): Record<string, unknown>[] 
   }
   if (sql.includes("FROM site_records") && sql.includes("pubkey IN")) {
     const limit = Number(args[args.length - 1]);
-    const since = Number(args[args.length - 2]);
-    const pubs = new Set(args.slice(0, -2).map((x) => String(x)));
-    return mem.records.filter((r) => pubs.has(r.pubkey) && r.created_at >= since)
+    const bounded = sql.includes("created_at <=");
+    const until = bounded ? Number(args[args.length - 2]) : Number.POSITIVE_INFINITY;
+    const since = bounded ? Number(args[args.length - 3]) : Number(args[args.length - 2]);
+    const pubs = new Set(args.slice(0, bounded ? -3 : -2).map((x) => String(x)));
+    return mem.records.filter((r) => pubs.has(r.pubkey) && r.created_at >= since && r.created_at <= until)
       .sort((a, b) => b.created_at - a.created_at)
       .slice(0, limit);
   }
@@ -141,6 +155,20 @@ describe("GET /submit/swarm-work.ndjson auth and cache", () => {
     expect(sql).not.toContain("kind = 420");
     expect(sql).toContain("pubkey IN");
     expect(sql).toContain("created_at >= ?");
+    expect(sql).toContain("created_at <= ?");
+  });
+
+  it("emits valid NDJSON and the skipped/truncated headers with no # meta line", async () => {
+    const res = await handleRequest(auth("/submit/swarm-work.ndjson"), { ...e, INGEST_TOKEN: TOKEN, SWARM_SPOTCHECK_SALT: "header-secret" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-KM-Skipped-Swarm")).toMatch(/^\d+$/);
+    expect(res.headers.get("X-KM-Truncated")).toMatch(/^[01]$/);
+    const text = await res.text();
+    expect(text).not.toContain("# meta");
+    for (const line of text.split("\n")) {
+      if (!line) continue;
+      expect(() => JSON.parse(line)).not.toThrow();
+    }
   });
 });
 
@@ -228,7 +256,7 @@ describe("swarm work buckets", () => {
       mem.records.push(record(pubkey, `zz-spot-${i}.example`, NOW - 1000 - i, { status: "crawled", guest: true, co: 2 }));
     });
     mem.records.push(record(floppy, "zz-spot-floppy.example", NOW - 10, { status: "crawled", guest: false, co: 0 }));
-    const envSwarm = { DB: memDb(mem), KM_SWARM_TRUSTED_PUBKEYS: [floppy, ...scouts].join(","), CRAWLER_PUBKEY_HEX: floppy };
+    const envSwarm = { DB: memDb(mem), KM_SWARM_TRUSTED_PUBKEYS: [floppy, ...scouts].join(","), CRAWLER_PUBKEY_HEX: floppy, SWARM_SPOTCHECK_SALT: "spot-test-secret" };
     const once = await buildSwarmWork(envSwarm, q({ spotcheckPct: 100, limit: 300 }), NOW);
     const twice = await buildSwarmWork(envSwarm, q({ spotcheckPct: 100, limit: 300 }), NOW);
     expect(once.ok && twice.ok).toBe(true);
@@ -236,7 +264,7 @@ describe("swarm work buckets", () => {
     const spots = once.result.items.filter((i) => i.bucket === "spotcheck");
     expect(spots).toEqual(twice.result.items.filter((i) => i.bucket === "spotcheck"));
     expect(spots).toHaveLength(25);
-    expect(spots.every((i) => i.target_pubkey && spotcheckSelected(DATE, i.target_pubkey, i.domain, 100))).toBe(true);
+    expect(spots.every((i) => i.target_pubkey && spotcheckSelected(DATE, i.target_pubkey, i.domain, 100, "spot-test-secret"))).toBe(true);
     expect(spots.some((i) => i.target_pubkey === floppy || i.domain === "zz-spot-floppy.example")).toBe(false);
     expect(new Set(spots.map((i) => i.domain)).size).toBe(25);
     expect(once.result.meta.trusted_count).toBe(scouts.length);
@@ -311,6 +339,8 @@ describe("swarm work buckets", () => {
       },
     });
     expect(empty.workLines).toBe(0);
+    expect(empty.body).toBe("");
+    expect(empty.body).not.toContain("# meta");
     const res = new Response(empty.body, { status: 200, headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "X-KM-Empty-OK": "1" } });
     const guarded = await nonEmpty(res, new Request(`${ORIGIN}/submit/swarm-work.ndjson`));
     expect(guarded.status).toBe(200);
@@ -327,5 +357,69 @@ describe("swarm work buckets", () => {
     });
     expect(json.skipped_covered_by_swarm).toBe(4);
     expect((json.buckets as { slack: { count: number } }).slack.count).toBe(1);
+    const line = swarmNdjsonBody({
+      items: [{ domain: "a.example", bucket: "slack", reason: "not-in-index", hits: 1 }],
+      meta: {
+        skipped_covered_by_swarm: 4,
+        buckets: { conflict: 0, slack: 1, spotcheck: 0 },
+        emitted: { conflict: 0, slack: 1, spotcheck: 0, total: 1 },
+        freshness_days: 30, spotcheck_pct: 5, date: DATE, limit: 100, trusted_count: 0,
+        spotcheck_cap: 25, record_read_cap: 200, demand_read_cap: 200, truncated: false,
+        km009: "KM-009", numeric_reputation_score: null,
+      },
+    });
+    expect(line.body.split("\n").filter(Boolean).every((row) => JSON.parse(row))).toBe(true);
+    expect(line.body).not.toContain("# meta");
+  });
+
+  it("fails closed with an empty spot-check secret and changes selection when the secret changes", async () => {
+    const scouts = Array.from({ length: 30 }, () => pk());
+    const mem: Mem = { sqls: [], follow: [], demand: [], records: [] };
+    scouts.forEach((pubkey, i) => {
+      mem.records.push(record(pubkey, `zz-hmac-${i}.example`, NOW - 1000 - i, { status: "crawled", guest: true, co: 2 }));
+    });
+    const closed = await buildSwarmWork({ DB: memDb(mem), KM_SWARM_TRUSTED_PUBKEYS: scouts.join(","), SWARM_SPOTCHECK_SALT: "   ", INGEST_TOKEN: "" }, q({ spotcheckPct: 100, limit: 300 }), NOW);
+    expect(closed.ok).toBe(true);
+    if (!closed.ok) return;
+    expect(closed.result.items.filter((i) => i.bucket === "spotcheck")).toEqual([]);
+    expect(closed.result.meta.warning).toContain("spot-checks disabled");
+    const a = await buildSwarmWork({ DB: memDb(mem), KM_SWARM_TRUSTED_PUBKEYS: scouts.join(","), SWARM_SPOTCHECK_SALT: "salt-a" }, q({ spotcheckPct: 100, limit: 300 }), NOW);
+    const b = await buildSwarmWork({ DB: memDb(mem), KM_SWARM_TRUSTED_PUBKEYS: scouts.join(","), INGEST_TOKEN: "salt-b" }, q({ spotcheckPct: 100, limit: 300 }), NOW);
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    const domains = (res: typeof a) => res.result.items.filter((i) => i.bucket === "spotcheck").map((i) => i.domain).join(",");
+    expect(domains(a)).not.toBe(domains(b));
+    expect(spotcheckSelected(DATE, scouts[0]!, "zz-hmac-0.example", 100, "salt-a")).not.toBe(spotcheckSelected(DATE, scouts[0]!, "zz-hmac-0.example", 100, ""));
+  });
+
+  it("keeps rank 201+ in slack when more than 200 demand rows are swarm-covered on real D1", async () => {
+    const scout = pk();
+    const prefix = `zz-rank-${scout.slice(0, 8)}`;
+    const domains = Array.from({ length: 210 }, (_, i) => `${prefix}-${String(i).padStart(3, "0")}.example`);
+    try {
+      for (let i = 0; i < domains.length; i++) {
+        await env.DB.prepare(
+          "INSERT OR REPLACE INTO demand_domains (domain, reason, hits, first_seen_at, last_seen_at, state) VALUES (?, 'not-in-index', ?, 1, 2, 'pending')",
+        ).bind(domains[i], 9_000_000 - i).run();
+      }
+      for (let i = 0; i < 200; i++) {
+        const row = record(scout, domains[i]!, NOW - 100, { status: "crawled", guest: true, co: 2 });
+        await env.DB.prepare("INSERT OR REPLACE INTO site_records (pubkey, d, id, created_at, raw_json, relays) VALUES (?, ?, ?, ?, ?, 'test')")
+          .bind(row.pubkey, row.d, row.id, row.created_at, row.raw_json).run();
+      }
+      const built = await buildSwarmWork({ DB: env.DB, KM_SWARM_TRUSTED_PUBKEYS: scout, SWARM_SPOTCHECK_SALT: "rank-secret" }, q({ spotcheckPct: 0, limit: 300 }), NOW);
+      expect(built.ok).toBe(true);
+      if (!built.ok) return;
+      const slack = built.result.items.filter((i) => i.bucket === "slack").map((i) => i.domain);
+      expect(slack).toContain(domains[200]);
+      expect(slack).not.toContain(domains[0]);
+      expect(built.result.meta.skipped_covered_by_swarm).toBe(200);
+      expect(built.result.meta.km009).toContain("not-in-index");
+    } finally {
+      for (const domain of domains) {
+        await env.DB.prepare("DELETE FROM demand_domains WHERE domain = ?").bind(domain).run();
+        await env.DB.prepare("DELETE FROM site_records WHERE pubkey = ? AND d = ?").bind(scout, domain).run();
+      }
+    }
   });
 });

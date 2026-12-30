@@ -10,7 +10,7 @@ import type { NostrEventLine } from "./nostr-record-source";
 export const FOLLOW_SET_MAX_BYTES = 65536;
 const MAX_FUTURE_S = 600;
 
-export const FOLLOW_SET_MEMBER_CAP = 200;
+export const FOLLOW_SET_MEMBER_CAP = 90;
 export const FOLLOW_SET_LIMITS = { perIpPerHour: 10, perPubkeyPerDay: 200, globalPerDay: 200 } as const;
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -28,7 +28,7 @@ export function followSetLimitKeys(ipBucket: string, pubkey: string, nowS: numbe
   ];
 }
 
-/** Unique valid p-tag pubkeys, uncapped, so a 201st tag is a reject rather than a silent truncate. */
+/** Unique valid p-tag pubkeys, uncapped, so a 91st tag is a reject rather than a silent truncate. */
 export function allFollowPubkeys(tags: readonly (readonly string[])[]): string[] {
   const out: string[] = [];
   for (const t of tags) {

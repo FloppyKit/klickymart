@@ -42,6 +42,9 @@ export interface SwarmObject {
   conflicting_fields: string[];
   compared_authors: { pubkey: string; created_at: number; ts: number | null }[];
   floppykit_baseline_ts: number | null;
+  selected_author_ts: number | null;
+  selected_author_created_at: number | null;
+  baseline_age_skew_s: number | null;
   freshness_window_s: number;
   tls_proof_verified: false;
   tls_proof?: ReturnType<typeof inspectTlsProof> & { note: "unverified_by_worker" };
@@ -277,6 +280,24 @@ export async function resolveSwarm(
   if (!domain) return { ok: false, status: 400, message: "domain must be a hostname like example.com" };
   const baseline = snap.rows.find((r) => r.d === domain || r.d === `www.${domain}` || (domain.startsWith("www.") && r.d === domain.slice(4))) ?? null;
   const queryD = baseline?.d ?? domain;
+  const ageFields = (source: SwarmObject["source"], selectedTs: number | null, selectedCreated: number | null): Pick<SwarmObject, "selected_author_ts" | "selected_author_created_at" | "baseline_age_skew_s"> => {
+    const baselineTs = baseline?.ts ?? null;
+    if (source === "swarm") {
+      return {
+        selected_author_ts: selectedTs,
+        selected_author_created_at: selectedCreated,
+        baseline_age_skew_s: selectedTs !== null && baselineTs !== null ? selectedTs - baselineTs : null,
+      };
+    }
+    if (source === "floppykit-fallback") {
+      return {
+        selected_author_ts: baselineTs,
+        selected_author_created_at: null,
+        baseline_age_skew_s: baselineTs !== null ? 0 : null,
+      };
+    }
+    return { selected_author_ts: null, selected_author_created_at: null, baseline_age_skew_s: null };
+  };
   const baseSwarm = (partial: Partial<SwarmObject>): SwarmObject => ({
     trust_source: trust?.trust_source ?? null,
     selected_author: null,
@@ -286,6 +307,9 @@ export async function resolveSwarm(
     conflicting_fields: [],
     compared_authors: [],
     floppykit_baseline_ts: baseline?.ts ?? null,
+    selected_author_ts: null,
+    selected_author_created_at: null,
+    baseline_age_skew_s: null,
     freshness_window_s: SWARM_FRESH_S,
     tls_proof_verified: false,
     ...partial,
@@ -295,7 +319,7 @@ export async function resolveSwarm(
       const swarm = baseSwarm({ source: null });
       return { ok: true, mode: "not-in-swarm", swarm, body: notInSwarmBody(domain, swarm) };
     }
-    return { ok: true, mode: "fallback", swarm: baseSwarm({ source: "floppykit-fallback", selected_author: floppykit || DEFAULT_CRAWLER_PUBKEY_HEX }) };
+    return { ok: true, mode: "fallback", swarm: baseSwarm({ source: "floppykit-fallback", selected_author: floppykit || DEFAULT_CRAWLER_PUBKEY_HEX, ...ageFields("floppykit-fallback", null, null) }) };
   }
   if (!db) return { ok: false, status: 503, message: "storage unavailable" };
   let pubkeys: string[];
@@ -334,13 +358,15 @@ export async function resolveSwarm(
       const swarm = { ...swarmBase, source: null, selected_author: null };
       return { ok: true, mode: "not-in-swarm", swarm, body: notInSwarmBody(domain, swarm) };
     }
-    return { ok: true, mode: "fallback", swarm: { ...swarmBase, source: "floppykit-fallback", selected_author: floppykit || DEFAULT_CRAWLER_PUBKEY_HEX } };
+    return { ok: true, mode: "fallback", swarm: { ...swarmBase, source: "floppykit-fallback", selected_author: floppykit || DEFAULT_CRAWLER_PUBKEY_HEX, ...ageFields("floppykit-fallback", null, null) } };
   }
   const proof = inspectTlsProof(winner.tags, 31420);
+  const selectedTs = winner.content && typeof winner.content.ts === "number" && Number.isFinite(winner.content.ts) ? winner.content.ts : null;
   const swarm: SwarmObject = {
     ...swarmBase,
     selected_author: winner.pubkey.toLowerCase(),
     source: "swarm",
+    ...ageFields("swarm", selectedTs, winner.created_at),
     tls_proof_verified: false,
     ...(proof.present ? { tls_proof: { ...proof, tls_proof_verified: false as const, note: "unverified_by_worker" as const } } : {}),
   };

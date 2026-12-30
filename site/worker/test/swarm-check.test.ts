@@ -49,7 +49,7 @@ async function putRecord(ev: ReturnType<typeof crawl>) {
 }
 
 describe("POST /submit/follow-set", () => {
-  it("verifies BIP-340, stores under the signer, and rejects a bad sig, a future created_at, and >200 pubkeys", async () => {
+  it("verifies BIP-340, stores under the signer, and rejects a bad sig, a future created_at, and >90 pubkeys", async () => {
     const sk = key();
     const now = Math.floor(Date.now() / 1000);
     const member = pkOf(key());
@@ -70,7 +70,7 @@ describe("POST /submit/follow-set", () => {
     const future = sign(sk, 30000, [["d", "klickymart-scouts"], ["p", member]], "", now + 700);
     expect((await post("/submit/follow-set", future, "203.0.113.43")).status).toBe(400);
 
-    const tooMany = sign(sk, 30000, [["d", "too-many"], ...Array.from({ length: 201 }, (_, i) => ["p", (i + 1).toString(16).padStart(64, "0")])], "", now);
+    const tooMany = sign(sk, 30000, [["d", "too-many"], ...Array.from({ length: 91 }, (_, i) => ["p", (i + 1).toString(16).padStart(64, "0")])], "", now);
     const over = await post("/submit/follow-set", tooMany, "203.0.113.44");
     expect(over.status).toBe(400);
     expect(await over.json()).toMatchObject({ error: { code: "too_many_pubkeys" } });
@@ -159,10 +159,13 @@ describe("GET /check?trust=", () => {
     const res = await get(`/check?domain=${D}&trust=${encodeURIComponent(trust)}`, ip);
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toContain("no-store");
-    const body = await res.json() as { guest: boolean; co: number; status: string; swarm: { source: string; selected_author: string; conflict_detected: boolean; conflicting_fields: string[]; trust_source: string; trusted_authors_seen: number } };
+    const body = await res.json() as { guest: boolean; co: number; status: string; swarm: { source: string; selected_author: string; selected_author_ts: number | null; selected_author_created_at: number | null; baseline_age_skew_s: number | null; conflict_detected: boolean; conflicting_fields: string[]; trust_source: string; trusted_authors_seen: number } };
     expect(body.swarm.source).toBe("swarm");
     expect(body.swarm.trust_source).toBe("explicit-pubkeys");
     expect(body.swarm.selected_author).toBe(scout);
+    expect(body.swarm.selected_author_ts).toBe(now - 100);
+    expect(typeof body.swarm.selected_author_created_at).toBe("number");
+    expect(typeof body.swarm.baseline_age_skew_s).toBe("number");
     expect(body.guest).toBe(true);
     expect(body.co).toBe(4);
     expect(body.status).toBe("crawled");
@@ -203,18 +206,30 @@ describe("GET /check?trust=", () => {
 
     const missing = "ee".repeat(32);
     const fb = await get(`/check?domain=${D}&trust=${missing}`, "203.0.113.63");
-    const fbBody = await fb.json() as { swarm: { source: string; selected_author: string | null }; verdict: string };
+    const fbBody = await fb.json() as { swarm: { source: string; selected_author: string | null; selected_author_ts: number | null; selected_author_created_at: number | null; baseline_age_skew_s: number | null }; verdict: string };
     expect(fbBody.swarm.source).toBe("floppykit-fallback");
     expect(fbBody.verdict).not.toBe("not-in-swarm");
     expect(fbBody.swarm.selected_author).toBeTruthy();
+    expect(fbBody.swarm.selected_author_created_at).toBeNull();
+    expect(fbBody.swarm.baseline_age_skew_s).toBe(0);
 
     const strict = await get(`/check?domain=${D}&trust=${missing}&fallback=0`, "203.0.113.64");
-    const strictBody = await strict.json() as { verdict: string; agent_readiness: { ready: boolean; guest_confirmed: null }; swarm: { source: null } };
+    const strictBody = await strict.json() as { verdict: string; agent_readiness: { ready: boolean; guest_confirmed: null }; swarm: { source: null; selected_author_ts: null; selected_author_created_at: null; baseline_age_skew_s: null } };
     expect(strict.status).toBe(200);
     expect(strictBody.verdict).toBe("not-in-swarm");
+    expect(strictBody.swarm.selected_author_ts).toBeNull();
+    expect(strictBody.swarm.selected_author_created_at).toBeNull();
+    expect(strictBody.swarm.baseline_age_skew_s).toBeNull();
     expect(strictBody.agent_readiness.ready).toBe(false);
     expect(strictBody.agent_readiness.guest_confirmed).toBeNull();
     expect(strict.headers.get("cache-control")).toContain("no-store");
+
+    const batch = await get(`/check?domains=${D},example.com&trust=${missing}`, "203.0.113.65");
+    expect(batch.status).toBe(400);
+    expect(batch.headers.get("cache-control")).toContain("no-store");
+    expect(await batch.json()).toMatchObject({ error: { code: "bad_param", param: "domains" } });
+    const batchFb = await get(`/check?domains=${D}&fallback=0`, "203.0.113.66");
+    expect(batchFb.status).toBe(400);
   });
 
   it("skips a malformed or stale trusted record and does not let tls_proof change the winner", async () => {

@@ -358,6 +358,7 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
     expect(validateSchema(byKind.get(30425)!, K["30425"].invalid_domain).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30425)!, K["30425"].invalid_missing_label).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(1426)!, K["1426"].invalid_missing_e).length).toBeGreaterThan(0);
+    expect(validateSchema(byKind.get(1426)!, K["1426"].invalid_missing_need_a).length).toBeGreaterThan(0);
     expect(validateSchema(byKind.get(30420)!, S.stall)).toEqual([]);
     expect(validateSchema(byKind.get(420)!, S.need)).toEqual([]);
     expect(validateSchema(byKind.get(421)!, S.worker_fulfillment)).toEqual([]);
@@ -604,8 +605,10 @@ describe("GO-KM-PHASE1-PROTOCOL-KIT standalone package", () => {
       expect(ful.value.requester_pubkey).toBe(need.value.pubkey);
       expect(ful.value.domain).toBe("roastco.com");
       expect(ful.value.record_coord).toBe(`31420:${ful.value.pubkey}:roastco.com`);
+      expect(ful.value.need_coord).toBe(`30425:${need.value.pubkey}:roastco.com`);
     }
     expect(parseScoutFulfillmentEvent(K["1426"].invalid_missing_e).ok).toBe(false);
+    expect(parseScoutFulfillmentEvent(K["1426"].invalid_missing_need_a).ok).toBe(false);
     expect(parseScoutFulfillmentEvent(K["1426"].invalid_bad_sig).ok).toBe(false);
     expect(parseTaskNeedEvent(K["420"].valid).ok).toBe(true);
     expect(parseTaskNeedEvent(K["30425"].valid).ok).toBe(false);
