@@ -37,7 +37,25 @@
           "contains": {
             "type": "array",
             "minItems": 2,
+            "prefixItems": [{ "const": "a" }]
+          },
+          "minContains": 2,
+          "maxContains": 2
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
             "prefixItems": [{ "const": "a" }, { "type": "string", "pattern": "^31420:[0-9a-f]{64}:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$" }]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "array",
+            "minItems": 2,
+            "prefixItems": [{ "const": "a" }, { "type": "string", "pattern": "^30425:[0-9a-f]{64}:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$" }]
           },
           "minContains": 1,
           "maxContains": 1

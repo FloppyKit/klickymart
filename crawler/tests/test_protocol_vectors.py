@@ -224,10 +224,19 @@ def _validate_1426(ev: dict, need: dict) -> bool:
     if not verify_nostr_event(ev, kinds.KIND_SCOUT_FULFILLMENT):
         return False
     es, ps, az = _tag_vals(ev, "e"), _tag_vals(ev, "p"), _tag_vals(ev, "a")
-    if es != [need["id"]] or ps != [need["pubkey"]] or len(az) != 1:
+    if es != [need["id"]] or ps != [need["pubkey"]] or len(az) != 2:
         return False
-    kind_s, pk, domain = az[0].split(":", 2)
-    return kind_s == "31420" and pk == ev["pubkey"] and _tag_vals(ev, "d") == [domain] and _tag_vals(ev, "r") == [domain]
+    record = next((a for a in az if a.startswith("31420:")), None)
+    need_a = next((a for a in az if a.startswith("30425:")), None)
+    if not record or not need_a:
+        return False
+    kind_s, pk, domain = record.split(":", 2)
+    nkind, npk, ndomain = need_a.split(":", 2)
+    return (
+        kind_s == "31420" and pk == ev["pubkey"]
+        and nkind == "30425" and npk == need["pubkey"] and npk == ps[0] and ndomain == domain
+        and _tag_vals(ev, "d") == [domain] and _tag_vals(ev, "r") == [domain]
+    )
 
 
 def _validate_1423(ev: dict) -> bool:
@@ -337,6 +346,7 @@ class ProtocolGoldenVectorsTests(unittest.TestCase):
         self.assertFalse(verify_nostr_event(K["30425"]["invalid_bad_sig"], kinds.KIND_SCOUT_NEED))
         self.assertTrue(_validate_1426(K["1426"]["valid"], K["30425"]["valid"]))
         self.assertFalse(_validate_1426(K["1426"]["invalid_missing_e"], K["30425"]["valid"]))
+        self.assertFalse(_validate_1426(K["1426"]["invalid_missing_need_a"], K["30425"]["valid"]))
 
     def test_10_key_sybil_stall_task_defense_in_python(self):
         S = self.vectors["stall_task_sybil"]

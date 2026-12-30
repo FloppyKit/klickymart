@@ -158,6 +158,7 @@ export interface ParsedScoutFulfillment {
     need_id: string;
     requester_pubkey: string;
     record_coord: string;
+    need_coord: string;
     domain: string;
 }
 /** Links a scout's own 31420 to the 30425 need it answers. Signer must be the coordinate pubkey. */

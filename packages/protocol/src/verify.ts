@@ -741,6 +741,7 @@ export interface ParsedScoutFulfillment {
   need_id: string;
   requester_pubkey: string;
   record_coord: string;
+  need_coord: string;
   domain: string;
 }
 
@@ -757,13 +758,22 @@ export function parseScoutFulfillmentEvent(ev: unknown): ParseResult<ParsedScout
   if (needIds.length !== 1) return { ok: false, code: "bad_e", message: "1426 must reference exactly one scout-need id via e" };
   if (requesters.length !== 1) return { ok: false, code: "bad_p", message: "1426 must reference exactly one requester pubkey via p" };
   const aTags = tagValues(e.tags, "a");
-  if (aTags.length !== 1) return { ok: false, code: "bad_a", message: "1426 must carry exactly one a tag" };
-  const parts = aTags[0]!.split(":");
+  if (aTags.length !== 2) return { ok: false, code: "bad_a", message: "1426 must carry exactly two a tags" };
+  const recordCoord = aTags.find((a) => a.startsWith(`${NOSTR_KIND_CRAWL_RECORD}:`));
+  const needCoord = aTags.find((a) => a.startsWith(`${NOSTR_KIND_SCOUT_NEED}:`));
+  if (!recordCoord || !needCoord || aTags.filter((a) => a.startsWith(`${NOSTR_KIND_CRAWL_RECORD}:`)).length !== 1 || aTags.filter((a) => a.startsWith(`${NOSTR_KIND_SCOUT_NEED}:`)).length !== 1) {
+    return { ok: false, code: "bad_a", message: "1426 a tags must be 31420:<signer>:<domain> and 30425:<requester>:<domain>" };
+  }
+  const parts = recordCoord.split(":");
   if (parts.length !== 3 || parts[0] !== String(NOSTR_KIND_CRAWL_RECORD) || !HEX64.test(parts[1]!) || parts[1] !== e.pubkey) {
     return { ok: false, code: "bad_a", message: "1426 a tag must be 31420:<signer>:<domain>" };
   }
   const domain = exactScoutDomain(parts[2]!);
   if (!domain) return { ok: false, code: "bad_domain", message: "1426 coordinate domain is not a registrable domain" };
+  const needParts = needCoord.split(":");
+  if (needParts.length !== 3 || needParts[0] !== String(NOSTR_KIND_SCOUT_NEED) || !HEX64.test(needParts[1]!) || needParts[1] !== requesters[0] || exactScoutDomain(needParts[2]!) !== domain) {
+    return { ok: false, code: "bad_a", message: "1426 need a tag must be 30425:<requester>:<domain> matching p, d, and r" };
+  }
   const rs = tagValues(e.tags, "r");
   const ds = tagValues(e.tags, "d");
   if (rs.length !== 1 || rs[0] !== domain || ds.length !== 1 || ds[0] !== domain) {
@@ -777,7 +787,8 @@ export function parseScoutFulfillmentEvent(ev: unknown): ParseResult<ParsedScout
       created_at: e.created_at,
       need_id: needIds[0]!,
       requester_pubkey: requesters[0]!,
-      record_coord: aTags[0]!,
+      record_coord: recordCoord,
+      need_coord: needCoord,
       domain,
     },
   };
