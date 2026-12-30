@@ -6,6 +6,7 @@ Kind 30425 is the freshness need (not 420). Kind 1426 is the fulfillment (not 42
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -28,8 +29,13 @@ SCOPES = {"basic", "checkout", "402", "offers"}
 _DOMAIN_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _CTRL = re.compile(r"[\r\n\x00-\x1f]")
-_HANDLED_CAP = 2000
+_HANDLED_CAP = 5000
 _DEFERRED_CAP = 200
+_SINCE_OVERLAP_S = 600
+
+
+class LockBusy(Exception):
+    """Another scout already holds --lock-file."""
 
 
 def _atomic_write_text(path: str, text: str) -> None:
@@ -239,6 +245,7 @@ def fulfillment_event(seckey: bytes, scout_pk: str, need: dict, record_id: str, 
         ["e", need["id"]],
         ["p", need["pubkey"]],
         ["a", f"{KIND_SITE}:{scout_pk}:{domain}"],
+        ["a", f"{KIND_SCOUT_NEED}:{need['pubkey']}:{domain}"],
         ["d", domain],
         ["r", domain],
         ["L", NS],
@@ -268,11 +275,55 @@ def load_state(path: str) -> dict:
     return data
 
 
+def trim_handled(ids: list[str]) -> list[str]:
+    """Insertion order, oldest first. Drop oldest when the cap is exceeded. Never sort by hex."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in ids:
+        item = str(raw)
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        out.append(item)
+    if len(out) > _HANDLED_CAP:
+        out = out[-_HANDLED_CAP:]
+    return out
+
+
+def remember_handled(ids: list[str], need_id: str) -> list[str]:
+    if need_id in ids:
+        return ids
+    ids.append(need_id)
+    if len(ids) > _HANDLED_CAP:
+        del ids[: len(ids) - _HANDLED_CAP]
+    return ids
+
+
 def save_state(path: str, state: dict) -> None:
-    state["handled_need_ids"] = list(state.get("handled_need_ids") or [])[-_HANDLED_CAP:]
+    state["handled_need_ids"] = trim_handled(list(state.get("handled_need_ids") or []))
     deferred = list(state.get("deferred_needs") or [])[-_DEFERRED_CAP:]
     state["deferred_needs"] = deferred
     _atomic_write_text(path, json.dumps(state, sort_keys=True, indent=2) + "\n")
+
+
+def query_since(needs_since: int) -> int:
+    since = int(needs_since or 0)
+    if since > 0:
+        return max(0, since - _SINCE_OVERLAP_S)
+    return 0
+
+
+def acquire_lock(path: str) -> int:
+    """Non-blocking exclusive flock. The lock file is never unlinked."""
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise LockBusy("lock busy") from None
+    return fd
 
 
 def load_allow(spec: str) -> list[str]:
@@ -328,7 +379,8 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
     now = int(time.time())
     state_path = args.state or os.path.join(args.out_dir, "scout-state.json")
     state = load_state(state_path)
-    handled = set(state.get("handled_need_ids") or [])
+    handled = trim_handled(list(state.get("handled_need_ids") or []))
+    needs_since = int(state.get("needs_since") or 0)
     allow = load_allow(args.allow_requesters) if args.allow_requesters else None
     authors = allow[:200] if allow else None
     fetched: list[dict] = []
@@ -337,7 +389,7 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
             try:
                 batch = publish_relay.fetch_events(
                     relay,
-                    scout_need_filter(int(state.get("needs_since") or 0), authors),
+                    scout_need_filter(query_since(needs_since), authors),
                     timeout_s=args.timeout,
                     max_events=100,
                 )
@@ -349,10 +401,10 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
                 if not parsed or parsed["id"] in handled:
                     continue
                 if allow is not None and parsed["pubkey"] not in set(allow):
-                    handled.add(parsed["id"])
+                    remember_handled(handled, parsed["id"])
                     continue
                 fetched.append(parsed)
-                state["needs_since"] = max(int(state.get("needs_since") or 0), parsed["created_at"])
+                needs_since = max(needs_since, parsed["created_at"])
     jobs: dict[str, dict] = {}
     for item in list(state.get("deferred_needs") or []) + fetched:
         cur = jobs.get(item["domain"])
@@ -377,7 +429,7 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
         if reason:
             skipped.append({"domain": domain, "reason": reason})
             if job.get("id"):
-                handled.add(job["id"])
+                remember_handled(handled, job["id"])
             continue
         cooled = int((state.get("cooldown") or {}).get(domain) or 0)
         if cooled and now - cooled < int(args.domain_cooldown_s):
@@ -409,7 +461,7 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
         events.append(record_ev)
         if job.get("id"):
             events.append(fulfillment_event(seckey, scout_pk, job, record_ev["id"], args.created_at))
-            handled.add(job["id"])
+            remember_handled(handled, job["id"])
         state.setdefault("cooldown", {})[domain] = now
         state.setdefault("last_observation", {})[domain] = now
         observed.append(domain)
@@ -418,6 +470,8 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
     out_events = os.path.join(args.out_dir, "events.ndjson")
     if events:
         _atomic_write_text(out_events, "".join(json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n" for ev in events))
+    # Cooldowns hit disk before any relay write so a crash mid-publish cannot re-crawl the same shop.
+    save_state(state_path, state)
     published = 0
     failed = 0
     if args.publish and events:
@@ -433,8 +487,9 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
                 published += 1
             else:
                 failed += 1
-    state["handled_need_ids"] = sorted(handled)
+    state["handled_need_ids"] = handled
     state["deferred_needs"] = deferred
+    state["needs_since"] = needs_since
     save_state(state_path, state)
     summary = {
         "mode": "publish" if args.publish else "dry-run",
@@ -510,16 +565,29 @@ def cmd_scout(args) -> int:
     ua, ua_token = build_operator_ua(args.agent_name, args.contact)
     key_path = resolve_key_path(args.key_file)
     blocklist = load_blocklist()
-    seckey = read_secret_from_path(key_path)
+    state_path = args.state or os.path.join(args.out_dir, "scout-state.json")
+    lock_path = args.lock_file or (state_path + ".lock")
     try:
-        scout_pk = bip340.xonly_pubkey(seckey).hex()
-        if args.once or args.interval_s is None:
-            rc, _summary = run_cycle(args, seckey, scout_pk, ua, ua_token, blocklist)
-            return rc
-        while True:
-            rc, _summary = run_cycle(args, seckey, scout_pk, ua, ua_token, blocklist)
-            if rc != 0:
+        lock_fd = acquire_lock(lock_path)
+    except LockBusy:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "error": "lock busy", "exit": 3}))
+        else:
+            print("error: lock busy", file=sys.stderr)
+        return 3
+    try:
+        seckey = read_secret_from_path(key_path)
+        try:
+            scout_pk = bip340.xonly_pubkey(seckey).hex()
+            if args.once or args.interval_s is None:
+                rc, _summary = run_cycle(args, seckey, scout_pk, ua, ua_token, blocklist)
                 return rc
-            time.sleep(int(args.interval_s))
+            while True:
+                rc, _summary = run_cycle(args, seckey, scout_pk, ua, ua_token, blocklist)
+                if rc != 0:
+                    return rc
+                time.sleep(int(args.interval_s))
+        finally:
+            seckey = b""
     finally:
-        seckey = b""
+        os.close(lock_fd)

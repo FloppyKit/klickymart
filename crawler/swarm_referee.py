@@ -15,6 +15,7 @@ No CAPTCHA bypass, no login, no order submit.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import sys
@@ -239,6 +240,78 @@ def draft_trust_update(d: str, current: list[str], flagged: dict[str, list[dict]
     }
 
 
+def _record_of(observed: dict) -> dict:
+    rec = observed.get("record")
+    return rec if isinstance(rec, dict) else observed
+
+
+def _http_status(observed: dict) -> int | None:
+    rec = _record_of(observed)
+    fetch = rec.get("fetch") if isinstance(rec.get("fetch"), dict) else None
+    if fetch is None and isinstance(observed.get("fetch"), dict):
+        fetch = observed["fetch"]
+    if not isinstance(fetch, dict) or "home" not in fetch:
+        return None
+    home = fetch.get("home")
+    if isinstance(home, bool) or home is None:
+        return None
+    if isinstance(home, int):
+        return home
+    if isinstance(home, str) and home.strip().isdigit():
+        return int(home.strip())
+    return None
+
+
+def _robots_rule_matched(observed: dict) -> str | None:
+    rec = _record_of(observed)
+    ar = rec.get("ar") if isinstance(rec.get("ar"), list) else observed.get("ar") if isinstance(observed.get("ar"), list) else []
+    for item in ar:
+        if not isinstance(item, dict) or item.get("at") != "robots":
+            continue
+        for key in ("n", "q", "rule"):
+            val = item.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    for text in (observed.get("gate_refused"), observed.get("reason"), rec.get("gate_refused")):
+        if isinstance(text, str) and "robots" in text.lower() and text.strip():
+            return text.strip()
+    return None
+
+
+def _evidence_snippet(observed: dict, redactor: _Redactor) -> str | None:
+    rec = _record_of(observed)
+    parts: list[str] = []
+    ar = rec.get("ar") if isinstance(rec.get("ar"), list) else observed.get("ar") if isinstance(observed.get("ar"), list) else []
+    for item in ar:
+        if not isinstance(item, dict):
+            continue
+        for key in ("n", "q"):
+            if isinstance(item.get(key), str) and item[key].strip():
+                parts.append(item[key].strip())
+    for src in (observed, rec):
+        for key in ("checkout_note", "note", "gate_refused", "reason"):
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+    if not parts:
+        return None
+    text = " ".join(parts)
+    text = "".join(ch for ch in text if ch == "\t" or ord(ch) >= 32)
+    text = redactor(text).strip()
+    if not text:
+        return None
+    return text[:240]
+
+
+def probe_evidence(observed: dict, redactor: _Redactor | None = None) -> dict:
+    scrub = redactor or _Redactor()
+    return {
+        "http_status": _http_status(observed),
+        "robots_rule_matched": _robots_rule_matched(observed),
+        "evidence_snippet": _evidence_snippet(observed, scrub),
+    }
+
+
 def run_referee(
     items: list[dict],
     probe: Probe | None,
@@ -247,6 +320,8 @@ def run_referee(
     limit: int = 30,
     trust_list: tuple[str, list[str]] | None = None,
     probing: bool = True,
+    announce: bool = True,
+    redactor: _Redactor | None = None,
 ) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     chosen = prioritize(items, max(1, limit))
@@ -269,15 +344,19 @@ def run_referee(
             observed = probe(domain, out_dir) or observed
             records.append(_record_line(domain, observed))
         targets = _claimed_for(item)
+        evidence = probe_evidence(observed, redactor) if probing else None
         if item.get("bucket") == "slack" or not targets:
-            report_items.append({
+            row = {
                 "domain": domain,
                 "bucket": item.get("bucket"),
                 "verdict": "observed_only" if probing else "not_probed",
                 "diffs": [],
                 "severe": False,
                 "observed_urls": list(observed.get("urls") or []),
-            })
+            }
+            if evidence is not None:
+                row["observed"] = evidence
+            report_items.append(row)
             continue
         author_verdicts = []
         worst = "agree"
@@ -313,7 +392,7 @@ def run_referee(
                     })
             if rank.get(verdict, 0) >= rank.get(worst, 0):
                 worst = verdict
-        report_items.append({
+        row = {
             "domain": domain,
             "bucket": item.get("bucket"),
             "verdict": worst if probing else "not_probed",
@@ -321,7 +400,10 @@ def run_referee(
             "diffs": [d for row in author_verdicts for d in row["diffs"]],
             "severe": any(row["severe"] for row in author_verdicts),
             "observed_urls": list(observed.get("urls") or []),
-        })
+        }
+        if evidence is not None:
+            row["observed"] = evidence
+        report_items.append(row)
 
     # A pubkey is proposed for removal only at >= 2 factual mismatches or >= 1 severe contradiction.
     remove_now = {}
@@ -355,7 +437,8 @@ def run_referee(
         with open(draft_path, "w", encoding="utf-8") as f:
             json.dump(draft, f, indent=2, sort_keys=True)
             f.write("\n")
-        print(HUMAN_REVIEW)
+        if announce:
+            print(HUMAN_REVIEW)
     elif os.path.exists(draft_path):
         os.remove(draft_path)
     return report
@@ -376,9 +459,11 @@ def live_probe(domain: str, out_dir: str) -> dict:
     try:
         gate.check(url, purpose="page")
     except gate.GateRefused as exc:
-        text = str(exc).lower()
-        robots = "robots" in text
-        login = "login" in text
+        text = str(exc)
+        lowered = text.lower()
+        robots = "robots" in lowered
+        login = "login" in lowered
+        rule = text.split(":", 1)[-1].strip() if robots else None
         return {
             "domain": domain,
             "unreachable": not robots and not login,
@@ -386,7 +471,13 @@ def live_probe(domain: str, out_dir: str) -> dict:
             "login_wall": login,
             "status": "agents-not-welcome" if robots else "error",
             "urls": [url],
-            "record": {"d": domain, "status": "agents-not-welcome" if robots else "error"},
+            "gate_refused": text,
+            "record": {
+                "d": domain,
+                "status": "agents-not-welcome" if robots else "error",
+                "ar": [{"at": "robots", "n": rule}] if robots and rule else [],
+                "fetch": {"home": None},
+            },
         }
     try:
         import klicky_scout
@@ -435,6 +526,8 @@ def _merge_checkout(observed: dict, domain: str, out_dir: str) -> dict:
     if not isinstance(probed, dict):
         return observed
     note = probed.get("n") or ""
+    if isinstance(note, str) and note.strip():
+        observed["checkout_note"] = note
     if isinstance(note, str) and "robots" in note.lower():
         observed["robots_disallow"] = True
     if isinstance(note, str) and "login" in note.lower():
@@ -516,6 +609,27 @@ def _read_feed(feed: str, token: str | None, redactor: _Redactor) -> str:
     return text
 
 
+class LockBusy(Exception):
+    """Another referee already holds --lock-file."""
+
+
+def acquire_lock(path: str) -> int:
+    """Non-blocking exclusive flock. The lock file is never unlinked."""
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise LockBusy("lock busy") from None
+    return fd
+
+
+def _json_line(payload: dict, redactor: _Redactor) -> None:
+    print(redactor(json.dumps(payload, sort_keys=True, ensure_ascii=False)))
+
+
 def main(argv: list[str] | None = None, *, probe: Probe | None = None) -> int:
     args_in = list(sys.argv[1:] if argv is None else argv)
     if _reject_raw_token(args_in):
@@ -528,35 +642,76 @@ def main(argv: list[str] | None = None, *, probe: Probe | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--trust-list-json")
+    parser.add_argument("--lock-file", default=None, help="Exclusive flock path (default: <out-dir>/swarm-referee.lock). Never unlinked.")
+    parser.add_argument("--json", action="store_true", help="One JSON object on stdout; HUMAN_REVIEW prose goes to stderr")
     try:
         args = parser.parse_args(args_in)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
     redactor = _Redactor()
+    lock_path = args.lock_file or os.path.join(args.out_dir, "swarm-referee.lock")
     try:
-        token = _read_token(args.token_file, redactor)
-        text = _read_feed(args.feed, token, redactor)
-        trust = _load_trust_list(args.trust_list_json) if args.trust_list_json else ("swarm-trusted", [])
-    except SystemExit as exc:
-        print(redactor(str(exc)), file=sys.stderr)
-        return 1
-    except Exception as exc:
-        print(redactor(f"{type(exc).__name__}: feed or trust list could not be read"), file=sys.stderr)
-        return 1
-    probing = bool(args.probe)
-    observer = probe if probe is not None else live_probe
-    limit = args.limit if args.limit and args.limit > 0 else 30
-    if limit > 200:
-        limit = 200
-    run_referee(
-        parse_feed(text),
-        observer if probing else None,
-        args.out_dir,
-        limit=limit,
-        trust_list=trust,
-        probing=probing,
-    )
-    return 0
+        lock_fd = acquire_lock(lock_path)
+    except LockBusy:
+        if args.json:
+            _json_line({"ok": False, "error": "lock busy", "exit": 3, "mode": None, "items_processed": 0, "verdicts": {}, "human_review_required": False, "report_path": None, "records_path": None, "proposed_update_path": None}, redactor)
+        else:
+            print("error: lock busy", file=sys.stderr)
+        return 3
+    try:
+        try:
+            token = _read_token(args.token_file, redactor)
+            text = _read_feed(args.feed, token, redactor)
+            trust = _load_trust_list(args.trust_list_json) if args.trust_list_json else ("swarm-trusted", [])
+        except SystemExit as exc:
+            message = redactor(str(exc))
+            print(message, file=sys.stderr)
+            if args.json:
+                _json_line({"ok": False, "error": message, "exit": 1}, redactor)
+            return 1
+        except Exception as exc:
+            message = redactor(f"{type(exc).__name__}: feed or trust list could not be read")
+            print(message, file=sys.stderr)
+            if args.json:
+                _json_line({"ok": False, "error": message, "exit": 1}, redactor)
+            return 1
+        probing = bool(args.probe)
+        observer = probe if probe is not None else live_probe
+        limit = args.limit if args.limit and args.limit > 0 else 30
+        if limit > 200:
+            limit = 200
+        report = run_referee(
+            parse_feed(text),
+            observer if probing else None,
+            args.out_dir,
+            limit=limit,
+            trust_list=trust,
+            probing=probing,
+            announce=not args.json,
+            redactor=redactor,
+        )
+        drafted = bool(report.get("trust_list_drafted"))
+        if args.json:
+            verdicts: dict[str, int] = {}
+            for row in report.get("items") or []:
+                verdict = str(row.get("verdict") or "")
+                verdicts[verdict] = verdicts.get(verdict, 0) + 1
+            summary = {
+                "ok": True,
+                "mode": report.get("mode"),
+                "items_processed": len(report.get("order") or []),
+                "verdicts": verdicts,
+                "human_review_required": drafted,
+                "report_path": os.path.join(args.out_dir, "referee-report.json"),
+                "records_path": os.path.join(args.out_dir, "records.jsonl") if probing else None,
+                "proposed_update_path": os.path.join(args.out_dir, "proposed-trust-list-update.json") if drafted else None,
+            }
+            _json_line(summary, redactor)
+            if drafted:
+                print(HUMAN_REVIEW, file=sys.stderr)
+        return 4 if drafted else 0
+    finally:
+        os.close(lock_fd)
 
 
 if __name__ == "__main__":

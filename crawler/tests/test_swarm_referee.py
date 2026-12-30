@@ -163,6 +163,98 @@ def test_dry_run_does_not_call_probe(tmp_path):
     assert report["items"][0]["verdict"] == "not_probed"
 
 
+def test_unreachable_and_minor_drift_never_draft_removal(tmp_path, capsys):
+    pk = PK_A
+
+    def probe(domain, _out):
+        if domain.startswith("down"):
+            return {"unreachable": True, "status": "error", "urls": [], "fetch": {"home": None}}
+        return {
+            "status": "crawled",
+            "guest": True,
+            "co": 2,
+            "first_blocker": "none",
+            "minor_drift": True,
+            "urls": [f"https://{domain}/"],
+            "fetch": {"home": 200},
+            "ar": [{"at": "home", "n": "title drifted"}],
+        }
+
+    items = []
+    for i in range(5):
+        items.append({"domain": f"down{i}.example", "bucket": "spotcheck", "target_pubkey": pk, "claimed": {"status": "crawled", "guest": True, "co": 2, "first_blocker": "none"}})
+        items.append({"domain": f"drift{i}.example", "bucket": "spotcheck", "target_pubkey": pk, "claimed": {"status": "crawled", "guest": True, "co": 2, "first_blocker": "none", "name": "A"}})
+    out = tmp_path / "drift-out"
+    report = swarm_referee.run_referee(items, probe, str(out), limit=30, trust_list=("swarm", [pk]), probing=True)
+    assert report["by_pubkey"][pk]["factual_mismatches"] == 0
+    assert report["by_pubkey"][pk]["severe"] == 0
+    assert report["trust_list_drafted"] is False
+    assert not (out / "proposed-trust-list-update.json").exists()
+    assert HUMAN not in capsys.readouterr().out
+    observed = report["items"][0]["observed"]
+    assert "http_status" in observed and "robots_rule_matched" in observed and "evidence_snippet" in observed
+
+
+def test_evidence_fields_from_fetch_ar_and_gate_text():
+    redactor = swarm_referee._Redactor()
+    redactor.add(TOKEN)
+    observed = swarm_referee.probe_evidence({
+        "record": {
+            "fetch": {"home": 403},
+            "ar": [{"at": "robots", "n": f"Disallow: / {TOKEN}"}],
+        },
+        "gate_refused": "https://shop.example/: robots.txt disallows",
+        "checkout_note": "login wall\x00 seen",
+    }, redactor)
+    assert observed["http_status"] == 403
+    assert observed["robots_rule_matched"].startswith("Disallow:")
+    assert TOKEN not in observed["evidence_snippet"]
+    assert "\x00" not in observed["evidence_snippet"]
+    assert len(observed["evidence_snippet"]) <= 240
+    missing = swarm_referee.probe_evidence({"unreachable": True, "status": "error"})
+    assert missing == {"http_status": None, "robots_rule_matched": None, "evidence_snippet": None}
+
+
+def test_lock_busy_exits_3_and_does_not_unlink(tmp_path):
+    import fcntl
+    feed = tmp_path / "feed.ndjson"
+    _write_feed(feed, _feed({"domain": "a.example", "bucket": "slack"}))
+    lock = tmp_path / "held.lock"
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        rc = swarm_referee.main(["--feed", str(feed), "--out-dir", str(tmp_path / "out"), "--lock-file", str(lock), "--dry-run"])
+        assert rc == 3
+        assert lock.exists()
+        assert not (tmp_path / "out" / "referee-report.json").exists()
+    finally:
+        os.close(fd)
+
+
+def test_json_stdout_is_valid_on_human_review_exit_4(tmp_path, capsys):
+    pk = PK_A
+
+    def probe(domain, _out):
+        return {"status": "agents-not-welcome", "robots_disallow": True, "urls": [f"https://{domain}/robots.txt"], "fetch": {"home": 200}, "ar": [{"at": "robots", "n": "Disallow: /"}]}
+
+    feed = tmp_path / "feed.ndjson"
+    _write_feed(feed, _feed({"domain": "wall.example", "bucket": "spotcheck", "target_pubkey": pk, "claimed": {"status": "crawled", "guest": True, "co": 3}}))
+    out = tmp_path / "json-out"
+    rc = swarm_referee.main(["--feed", str(feed), "--out-dir", str(out), "--probe", "--json"], probe=probe)
+    captured = capsys.readouterr()
+    assert rc == 4
+    summary = json.loads(captured.out)
+    assert summary["human_review_required"] is True
+    assert summary["mode"] == "probe"
+    assert summary["items_processed"] == 1
+    assert HUMAN in captured.err
+    assert captured.out.strip().startswith("{")
+    assert TOKEN not in captured.out
+    report = json.loads((out / "referee-report.json").read_text(encoding="utf-8"))
+    assert report["items"][0]["observed"]["robots_rule_matched"] == "Disallow: /"
+    assert report["items"][0]["observed"]["http_status"] == 200
+
+
 def test_module_does_not_sign_or_publish():
     src = Path(swarm_referee.__file__).read_text(encoding="utf-8")
     assert "sign_events" not in src

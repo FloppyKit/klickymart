@@ -1,6 +1,6 @@
 # Run a KlickyMart scout
 
-A scout is a small honest crawler that publishes what it actually saw. It does not log in, place orders, solve CAPTCHAs, or pretend to be a browser. Freshness requests are kind **30425** (not kind 420). Answers are a kind **31420** observation plus, when you are answering a request, a kind **1426** fulfillment (not kind 421). Kind 420/421 stay stall tasks and handshake notes so a scout flood cannot starve relay catch-up.
+A scout is a small honest crawler that publishes what it actually saw. It does not log in, place orders, solve CAPTCHAs, or pretend to be a browser. Freshness requests are kind **30425** (not kind 420). Answers are a kind **31420** observation plus, when you are answering a request, a kind **1426** fulfillment (not kind 421). A 1426 carries exactly two `a` tags: `31420:<scout-pubkey>:<domain>` and `30425:<requester-pubkey>:<domain>`, plus `e`, `p`, `d`, and `r`. Kind 420/421 stay stall tasks and handshake notes so a scout flood cannot starve relay catch-up. Kind 422 is not part of the scout flow.
 
 Reward text on a 30425 is informational only. It has zero ranking weight.
 
@@ -97,12 +97,60 @@ That event includes `["L", "klickymart"]`. Publish it with `klicky-crawl publish
 | `--max-domains-per-cycle N` | Default 20, maximum 100. |
 | `--out-dir PATH` | Required. Signed events land in `events.ndjson`. |
 | `--state PATH` | Cooldown and need cursor. Default `<out-dir>/scout-state.json`. Written even on dry-run. |
+| `--lock-file PATH` | Exclusive `flock` held for the whole `scout` command. Default `<state>.lock`. Never unlinked. Exit `3` if another runner holds it. State is not touched and nothing is crawled. |
+| `--json` | One JSON object on stdout (one per cycle if `--interval-s` is looping). Diagnostics, including lock-busy, go to stderr. |
 | `--timeout SECONDS` | Relay read/write budget. Default 15. |
 | `--created-at UNIX` | Optional fixed timestamp on signed events. |
 
+`--watch-needs` asks relays with `since = max(0, needs_since - 600)` when `needs_since > 0`, so a skewed clock cannot drop a need. `handled_need_ids` is the exact dedupe (insertion order, cap 5000, oldest dropped). Cooldowns are written to `--state` before any relay publish.
+
 ## Flags (request-freshness)
 
-`--domain` (required), `--scope`, `--reward`, `--max-age-s`, `--out`, `--relay` (repeatable), `--publish`, `--key-file`, `--created-at`, `--timeout`. Dry-run unless `--publish`. Blocklisted and non-public domains are refused.
+| Flag | Meaning |
+| --- | --- |
+| `--domain` | Required. Canonical registrable domain. |
+| `--scope` | `basic`, `checkout` (default), `402`, or `offers`. |
+| `--reward` | Optional text, at most 80 characters. Zero ranking weight. |
+| `--max-age-s` | Optional positive integer. |
+| `--out` | Write the signed event JSON here. |
+| `--relay URL` | Repeatable. `wss://` only, except `ws://` on localhost, `127.0.0.1`, or `[::1]`. |
+| `--publish` | Send the event. Dry-run unless this is set. |
+| `--key-file PATH` | Secret file. A raw `nsec` on the command line is refused. |
+| `--created-at UNIX` | Optional fixed timestamp. |
+| `--timeout SECONDS` | Relay timeout. Default 15. |
+| `--json` | One JSON object on stdout. Diagnostics go to stderr. |
+
+Blocklisted and non-public domains are refused.
+
+## Flags (`crawler/swarm_referee.py`)
+
+Offline referee. It never signs and never publishes a trust-list edit. A raw token on the command line is refused. `$KM_INGEST_TOKEN` is never printed.
+
+| Flag | Meaning |
+| --- | --- |
+| `--feed PATH-or-URL` | Required. Local NDJSON, or `http(s)://` pull. Query-string tokens are stripped. |
+| `--token-file PATH` | Bearer token file. Else `$KM_INGEST_TOKEN`. |
+| `--out-dir PATH` | Required. Writes `referee-report.json`, and `records.jsonl` when probing. |
+| `--limit N` | Items to probe. Default 30, maximum 200. |
+| `--dry-run` | Do not probe (also the default when `--probe` is omitted). |
+| `--probe` | Fetch public pages. Honors `gate.py` and `robots.txt`. |
+| `--trust-list-json PATH` | Current kind 30000 (or `{d, pubkeys}`) used only to draft a removal. |
+| `--lock-file PATH` | Exclusive `flock`. Default `<out-dir>/swarm-referee.lock`. Never unlinked. Exit `3` if held. |
+| `--json` | One JSON object on stdout (`mode`, `items_processed`, `verdicts`, `human_review_required`, `report_path`, `records_path`, `proposed_update_path`). `HUMAN_REVIEW` prose goes to stderr. |
+
+`unreachable_now` and `minor_drift` never count as a factual mismatch and never draft `proposed-trust-list-update.json`.
+
+## Exit codes
+
+`request-freshness`, `scout`, and `swarm_referee.py` share this contract:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `1` | Runtime, network, IO, or relay error. |
+| `2` | CLI argument, input validation, or forbidden raw secret. |
+| `3` | Lock busy (`--lock-file` already held). |
+| `4` | `swarm_referee.py` only. Finished cleanly and drafted `proposed-trust-list-update.json` (`HUMAN_REVIEW_REQUIRED`). Not signed. Not published. |
 
 ## systemd timer
 

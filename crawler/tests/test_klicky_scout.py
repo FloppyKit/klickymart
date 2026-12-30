@@ -212,11 +212,12 @@ def test_dry_run_writes_linked_events_without_write_sockets(tmp_path, capsys, mo
     assert bip340.verify_nostr_event(record, KIND_SITE)[0]
     assert bip340.verify_nostr_event(ful, KIND_SCOUT_FULFILLMENT)[0]
     assert ["L", NS] in record["tags"]
-    tags = {t[0]: t[1] for t in ful["tags"] if len(t) >= 2}
+    tags = {t[0]: t[1] for t in ful["tags"] if len(t) >= 2 and t[0] != "a"}
+    a_tags = [t[1] for t in ful["tags"] if len(t) >= 2 and t[0] == "a"]
     scout_pk = record["pubkey"]
     assert tags["e"] == need["id"]
     assert tags["p"] == need["pubkey"]
-    assert tags["a"] == f"{KIND_SITE}:{scout_pk}:example.com"
+    assert a_tags == [f"{KIND_SITE}:{scout_pk}:example.com", f"{KIND_SCOUT_NEED}:{need['pubkey']}:example.com"]
     assert tags["d"] == "example.com" and tags["r"] == "example.com"
     assert "reward" not in tags
 
@@ -400,6 +401,95 @@ def test_fetch_events_verifies_and_rejects_bad_urls(tmp_path):
         publish_relay.fetch_events("ws://relay.example", {"kinds": [KIND_SCOUT_NEED]})
     with pytest.raises(publish_relay.RelayURLError):
         publish_relay.fetch_events("http://127.0.0.1/ws", {"kinds": [KIND_SCOUT_NEED]})
+
+
+def test_since_overlap_and_cooldown_saved_before_publish(tmp_path, capsys, monkeypatch):
+    key = _key(tmp_path)
+    capsys.readouterr()
+    state = tmp_path / "overlap-state.json"
+    state.write_text(json.dumps({"v": 1, "cooldown": {}, "last_observation": {}, "needs_since": 10000, "handled_need_ids": [], "deferred_needs": []}))
+    seen = {}
+
+    def fetch(_relay, filt, timeout_s=15, max_events=100):
+        seen["since"] = filt["since"]
+        return []
+
+    monkeypatch.setattr(publish_relay, "fetch_events", fetch)
+    monkeypatch.setattr(klicky_scout, "observe_domain", lambda domain, ua, token, out: _record(domain))
+
+    def boom(*_a, **_k):
+        saved = json.loads(state.read_text())
+        assert saved["cooldown"]["example.com"] > 0
+        raise RuntimeError("publish failed")
+
+    monkeypatch.setattr(publish_relay, "_ws_publish", boom)
+    rc = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--watch-needs",
+        "--domains", "example.com",
+        "--relay", "ws://127.0.0.1:9",
+        "--publish",
+        "--state", str(state),
+        "--out-dir", str(tmp_path / "overlap-out"),
+        "--freshness-days", "1",
+    ))
+    assert rc == 1
+    assert seen["since"] == 9400
+    saved = json.loads(state.read_text())
+    assert saved["cooldown"]["example.com"] > 0
+    assert saved["needs_since"] == 10000
+
+
+def test_handled_ids_drop_oldest_not_low_hex(tmp_path):
+    ids = [f"{i:04x}" + "ab" * 30 for i in range(5001)]
+    state = {"v": 1, "cooldown": {}, "last_observation": {}, "needs_since": 0, "handled_need_ids": ids, "deferred_needs": []}
+    path = tmp_path / "handled.json"
+    klicky_scout.save_state(str(path), state)
+    saved = json.loads(path.read_text())
+    assert len(saved["handled_need_ids"]) == 5000
+    assert saved["handled_need_ids"][0] == ids[1]
+    assert saved["handled_need_ids"][-1] == ids[-1]
+    assert ids[0] not in saved["handled_need_ids"]
+
+
+def test_lock_file_busy_exits_3_without_crawling(tmp_path, capsys, monkeypatch):
+    import fcntl
+    key = _key(tmp_path)
+    capsys.readouterr()
+    called = []
+    monkeypatch.setattr(klicky_scout, "observe_domain", lambda *a, **k: called.append(a) or _record(a[0]))
+    state = tmp_path / "lock-state.json"
+    state.write_text(json.dumps({"v": 1, "cooldown": {}, "last_observation": {}, "needs_since": 0, "handled_need_ids": ["keep"], "deferred_needs": []}))
+    lock = tmp_path / "scout.lock"
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        rc = klicky_crawl.main(_base(
+            tmp_path, key,
+            "--domains", "example.com",
+            "--state", str(state),
+            "--lock-file", str(lock),
+            "--out-dir", str(tmp_path / "locked"),
+        ))
+        assert rc == 3
+        assert called == []
+        assert json.loads(state.read_text())["handled_need_ids"] == ["keep"]
+        assert lock.exists()
+        captured = capsys.readouterr()
+        assert "lock busy" in captured.err
+        rc_json = klicky_crawl.main(_base(
+            tmp_path, key,
+            "--domains", "example.com",
+            "--state", str(state),
+            "--lock-file", str(lock),
+            "--out-dir", str(tmp_path / "locked-json"),
+            "--json",
+        ))
+        assert rc_json == 3
+        err = capsys.readouterr()
+        assert json.loads(err.out)["exit"] == 3
+    finally:
+        os.close(fd)
 
 
 def test_request_freshness_is_dry_run_by_default(tmp_path, capsys, monkeypatch):

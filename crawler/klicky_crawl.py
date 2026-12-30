@@ -543,6 +543,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rf.add_argument("--key-file", default=None, help="Path to nsec file (never a raw key)")
     p_rf.add_argument("--created-at", type=int, default=None, help="Optional fixed Unix timestamp")
     p_rf.add_argument("--timeout", type=float, default=15.0, help="Relay timeout seconds")
+    p_rf.add_argument("--json", action="store_true", help="Emit one JSON object on stdout; diagnostics go to stderr")
     p_rf.set_defaults(func=klicky_scout.cmd_request_freshness)
 
     p_sc = sub.add_parser("scout", help="Honest scout: answer 30425 needs and/or refresh a domain list")
@@ -564,19 +565,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--state", default=None, help="Cooldown/cursor JSON (default: <out-dir>/scout-state.json)")
     p_sc.add_argument("--timeout", type=float, default=15.0, help="Relay timeout seconds")
     p_sc.add_argument("--created-at", type=int, default=None, help="Optional fixed Unix timestamp for signed events")
+    p_sc.add_argument("--lock-file", default=None, help="Exclusive flock path (default: <state>.lock). Never unlinked. Exit 3 if held.")
+    p_sc.add_argument("--json", action="store_true", help="Emit one JSON object on stdout; diagnostics go to stderr")
     p_sc.set_defaults(func=klicky_scout.cmd_scout)
 
     return ap
 
 
+def _cli_error(args: argparse.Namespace | None, code: int, message: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    if args is not None and getattr(args, "json", False):
+        print(json.dumps({"ok": False, "error": message, "exit": code}, ensure_ascii=False))
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
-    args = ap.parse_args(argv)
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as exc:
+        code = exc.code
+        if code in (0, None):
+            return 0
+        return code if isinstance(code, int) else 2
     try:
         return int(args.func(args))
+    except klicky_scout.LockBusy as e:
+        return _cli_error(args, 3, str(e) or "lock busy")
     except ValueError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
+        return _cli_error(args, 2, str(e))
+    except Exception as e:
+        return _cli_error(args, 1, f"{type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":
