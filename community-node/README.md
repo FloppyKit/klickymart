@@ -16,6 +16,8 @@ Pull the public catalog down into your local `strfry` relay via NIP-77 Negentrop
 docker compose --profile sync run --rm strfry-sync
 ```
 
+`strfry-sync` runs two `--dir down` pulls: the KlickyMart catalog kinds, then scoped kind `30000` follow-sets with `#L: ["klickymart"]` (never an unfiltered `kinds: [30000]` download, and never `--dir up` or `--dir both`). The indexer re-verifies that trust list (signature, curator, `d`-tag, size, and skew) and stores it in SQLite `sync_meta`, so trusted crawler pubkeys and their kind `31420` records survive a restart before the next relay sync.
+
 Then restart or wait for the indexer sync, and query your own node on localhost:
 
 - Health: `http://127.0.0.1:8787/health`

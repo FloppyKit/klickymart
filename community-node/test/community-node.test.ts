@@ -17,6 +17,7 @@ import {
 } from "@klickymart/protocol";
 import {
   CommunityStore,
+  FOLLOW_SET_MEMBER_CAP,
   createCommunityServer,
   parseAllowInsecureHosts,
   syncFromRelay,
@@ -489,5 +490,156 @@ describe("NIP-51 trusted crawler lists & klicky-crawl Python<->Node interop", ()
       await new Promise<void>((r) => wss.close(() => r()));
       store.close();
     }
+  });
+
+  it("reloads a persisted trust list and scout 31420 after restart with no relay sync", () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, "persist.sqlite");
+    const now = Math.floor(Date.now() / 1000) - 30;
+    const coord = `30000:${PUB_A}:klickymart-crawlers`;
+    const list = signEvent(PRIV_A, 30000, [["d", "klickymart-crawlers"], ["p", PUB_B]], "", now);
+    const store = new CommunityStore({ dbPath, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+    expect(store.applyTrustedCrawlerList([list], now + 10)).toMatchObject({ applied: true, eventId: list.id });
+    expect(store.ingestEvent(makeCrawlEvent(PRIV_B, "scout-shop.example", now), "test")).toEqual({ accepted: true });
+    expect(store.getSnapshot().rows.map((r) => r.d)).toContain("scout-shop.example");
+    store.close();
+
+    const reopened = new CommunityStore({ dbPath, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+    expect(reopened.trustedCrawlers).toEqual([PUB_A, PUB_B]);
+    expect(reopened.getSnapshot().rows.map((r) => r.d)).toContain("scout-shop.example");
+    expect(reopened.getMeta("trusted_crawlers_list_id")).toBe(list.id);
+    reopened.close();
+  });
+
+  it("refuses to roll back a newer persisted trust list and leaves sync_meta untouched", () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, "rollback.sqlite");
+    const now = Math.floor(Date.now() / 1000) - 100;
+    const coord = `30000:${PUB_A}:klickymart-crawlers`;
+    const newer = signEvent(PRIV_A, 30000, [["d", "klickymart-crawlers"], ["p", PUB_B]], "", now);
+    const older = signEvent(PRIV_A, 30000, [["d", "klickymart-crawlers"], ["p", PUB_A]], "", now - 80);
+    const store = new CommunityStore({ dbPath, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+    expect(store.applyTrustedCrawlerList([newer], now + 10).applied).toBe(true);
+    expect(store.ingestEvent(makeCrawlEvent(PRIV_B, "newer-shop.example", now), "test").accepted).toBe(true);
+    const before = {
+      event: store.getMeta("trusted_crawlers_list_event"),
+      coord: store.getMeta("trusted_crawlers_list_coord"),
+      id: store.getMeta("trusted_crawlers_list_id"),
+    };
+    const rolled = store.applyTrustedCrawlerList([older], now + 10);
+    expect(rolled).toEqual({ applied: false, count: store.trustedCrawlers.length, eventId: newer.id });
+    expect(store.trustedCrawlers).toEqual([PUB_A, PUB_B]);
+    expect(store.getMeta("trusted_crawlers_list_event")).toBe(before.event);
+    expect(store.getMeta("trusted_crawlers_list_coord")).toBe(before.coord);
+    expect(store.getMeta("trusted_crawlers_list_id")).toBe(before.id);
+    expect(store.getSnapshot().rows.map((r) => r.d)).toContain("newer-shop.example");
+    store.close();
+  });
+
+  it("enforces FOLLOW_SET_MEMBER_CAP of 90 across base and list merge", () => {
+    expect(FOLLOW_SET_MEMBER_CAP).toBe(90);
+    const fakePk = (i: number) => i.toString(16).padStart(64, "a");
+    const dir = makeTmpDir();
+    const many = Array.from({ length: 100 }, (_, i) => fakePk(i + 1));
+    const cappedBase = new CommunityStore({ dbPath: join(dir, "base.sqlite"), trustedCrawlers: many });
+    expect(cappedBase.baseTrustedCrawlers).toEqual(many.slice(0, FOLLOW_SET_MEMBER_CAP));
+    expect(cappedBase.trustedCrawlers).toHaveLength(FOLLOW_SET_MEMBER_CAP);
+    cappedBase.close();
+
+    const base = [fakePk(1), fakePk(2)];
+    const listPks = Array.from({ length: 100 }, (_, i) => fakePk(i + 1));
+    const now = Math.floor(Date.now() / 1000) - 20;
+    const coord = `30000:${PUB_A}:klickymart-crawlers`;
+    const list = signEvent(PRIV_A, 30000, [["d", "klickymart-crawlers"], ...listPks.map((pk) => ["p", pk])], "", now);
+    const store = new CommunityStore({ dbPath: join(dir, "merge.sqlite"), trustedCrawlers: base, trustedCrawlersList: coord });
+    const applied = store.applyTrustedCrawlerList([list], now + 5);
+    expect(applied.applied).toBe(true);
+    expect(applied.count).toBe(FOLLOW_SET_MEMBER_CAP);
+    expect(store.trustedCrawlers).toHaveLength(90);
+    expect(store.trustedCrawlers.slice(0, 2)).toEqual(base);
+    expect(store.trustedCrawlers).not.toContain(fakePk(91));
+    expect(store.trustedCrawlers.at(-1)).toBe(fakePk(90));
+    store.close();
+  });
+
+  it("fails closed on tampered, oversized, future-skewed, badly signed, empty, or wrong-coordinate sync_meta", () => {
+    const now = Math.floor(Date.now() / 1000) - 40;
+    const coord = `30000:${PUB_A}:klickymart-crawlers`;
+    const list = signEvent(PRIV_A, 30000, [["d", "klickymart-crawlers"], ["p", PUB_B]], "", now);
+
+    const seed = () => {
+      const dir = makeTmpDir();
+      const dbPath = join(dir, "fail.sqlite");
+      const store = new CommunityStore({ dbPath, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+      expect(store.applyTrustedCrawlerList([list], now + 10).applied).toBe(true);
+      expect(store.ingestEvent(makeCrawlEvent(PRIV_B, "hidden-scout.example", now), "test").accepted).toBe(true);
+      store.close();
+      return dbPath;
+    };
+
+    const expectBaseOnly = (dbPath: string, listCoord = coord) => {
+      const reopened = new CommunityStore({ dbPath, trustedCrawlers: [PUB_A], trustedCrawlersList: listCoord });
+      expect(reopened.trustedCrawlers).toEqual([PUB_A]);
+      expect(reopened.getSnapshot().rows.map((r) => r.d)).not.toContain("hidden-scout.example");
+      reopened.close();
+    };
+
+    const corrupt = seed();
+    {
+      const store = new CommunityStore({ dbPath: corrupt, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+      store.setMeta("trusted_crawlers_list_event", "{not-json");
+      store.close();
+      expectBaseOnly(corrupt);
+    }
+
+    const oversized = seed();
+    {
+      const store = new CommunityStore({ dbPath: oversized, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+      store.setMeta("trusted_crawlers_list_event", "x".repeat(65537));
+      store.close();
+      expectBaseOnly(oversized);
+    }
+
+    const future = seed();
+    {
+      const skewed = signEvent(PRIV_A, 30000, [["d", "klickymart-crawlers"], ["p", PUB_B]], "", Math.floor(Date.now() / 1000) + 900);
+      const store = new CommunityStore({ dbPath: future, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+      store.setMeta("trusted_crawlers_list_event", JSON.stringify(skewed));
+      store.close();
+      expectBaseOnly(future);
+    }
+
+    const badSig = seed();
+    {
+      const store = new CommunityStore({ dbPath: badSig, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+      const parsed = JSON.parse(store.getMeta("trusted_crawlers_list_event") ?? "{}") as NostrEvent;
+      parsed.sig = "0".repeat(128);
+      store.setMeta("trusted_crawlers_list_event", JSON.stringify(parsed));
+      store.close();
+      expectBaseOnly(badSig);
+    }
+
+    const empty = seed();
+    {
+      const bare = signEvent(PRIV_A, 30000, [["d", "klickymart-crawlers"]], "", now);
+      const store = new CommunityStore({ dbPath: empty, trustedCrawlers: [PUB_A], trustedCrawlersList: coord });
+      store.setMeta("trusted_crawlers_list_event", JSON.stringify(bare));
+      store.close();
+      expectBaseOnly(empty);
+    }
+
+    expectBaseOnly(seed(), `30000:${PUB_A}:other-list`);
+  });
+
+  it("keeps strfry-sync --dir down only and scopes kind 30000 to #L klickymart", () => {
+    const yml = readFileSync(join(__dirname, "../docker-compose.yml"), "utf8");
+    expect(yml).toContain('profiles: ["sync"]');
+    expect(yml).toContain('{"kinds":[30000],"#L":["klickymart"]}');
+    expect(yml).not.toMatch(/--dir up\b/);
+    expect(yml).not.toMatch(/--dir both\b/);
+    const syncCmds = yml.split("\n").filter((line) => line.includes("/app/strfry") && line.includes(" sync ") && line.includes("wss://relay.klickymart.com"));
+    expect(syncCmds.length).toBe(2);
+    for (const line of syncCmds) expect(line).toContain("--dir down");
+    expect(syncCmds[1]).toContain('"#L":["klickymart"]');
   });
 });

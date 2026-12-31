@@ -3,7 +3,110 @@
 import type { NostrEvent, ParsedNip99Listing } from "@klickymart/protocol";
 import { relaysForTransport, type RelayProfile } from "./profiles.js";
 import { EOSE_TIMEOUT_MS, publishToRelays, queryWithTimeout, withRelayPool, type PoolLike, type PublishResult } from "./pool.js";
-import { followSetFromEvents, followsFromEvents, ingestEvents, type Ingested } from "./verify-ingest.js";
+import { buildCrawlRecordFilter, followSetFromEvents, followsFromEvents, ingestEvents, newestByKey, type Ingested } from "./verify-ingest.js";
+import type { ParsedCrawlRecord } from "@klickymart/protocol";
+
+export const MAX_STORE_AUTHORS = 90;
+export const MAX_STORE_EVENTS_PER_FILTER = 500;
+export const MAX_TOTAL_STORE_EVENTS = 2000;
+export const MAX_STORE_FILTERS = 10;
+export const MAX_REVIEW_FILTER_CHUNKS = 8;
+
+const HEX64 = /^[0-9a-f]{64}$/;
+const REVIEW_COORDS_PER_FILTER = 50;
+
+/** Lowercase, validate, dedupe, and cap trusted crawler authors in priority order. */
+export function normalizeStoreAuthors(authors: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of authors) {
+    if (typeof raw !== "string") continue;
+    const pk = raw.trim().toLowerCase();
+    if (!HEX64.test(pk) || seen.has(pk)) continue;
+    seen.add(pk);
+    out.push(pk);
+    if (out.length >= MAX_STORE_AUTHORS) break;
+  }
+  return out;
+}
+
+function balancedChunks<T>(list: readonly T[], parts: number): T[][] {
+  const base = Math.floor(list.length / parts);
+  const extra = list.length % parts;
+  const chunks: T[][] = [];
+  let offset = 0;
+  for (let i = 0; i < parts; i++) {
+    const size = base + (i < extra ? 1 : 0);
+    chunks.push(list.slice(offset, offset + size));
+    offset += size;
+  }
+  return chunks;
+}
+
+/** Pure, synchronous 31420 filters. Every filter limit is <= 500 and the list is <= 10 filters. */
+export function buildStoreCrawlFilters(authors: readonly string[]): ReturnType<typeof buildCrawlRecordFilter>[] {
+  const list = normalizeStoreAuthors(authors);
+  if (list.length === 0) {
+    return [buildCrawlRecordFilter({ includeLegacyNamespace: true, limit: 50 })];
+  }
+  if (list.length <= MAX_STORE_FILTERS) {
+    const limit = Math.min(MAX_STORE_EVENTS_PER_FILTER, Math.floor(MAX_TOTAL_STORE_EVENTS / list.length));
+    return list.map((pk) => buildCrawlRecordFilter({ authors: [pk], includeLegacyNamespace: true, limit }));
+  }
+  const chunks = balancedChunks(list, MAX_STORE_FILTERS);
+  const limit = Math.min(MAX_STORE_EVENTS_PER_FILTER, Math.max(50, Math.floor(MAX_TOTAL_STORE_EVENTS / chunks.length)));
+  return chunks.map((chunk) => buildCrawlRecordFilter({ authors: chunk, includeLegacyNamespace: true, limit }));
+}
+
+function byNewestFirst(a: { created_at: number; id: string }, b: { created_at: number; id: string }): number {
+  if (a.created_at !== b.created_at) return b.created_at - a.created_at;
+  const ai = a.id.toLowerCase();
+  const bi = b.id.toLowerCase();
+  if (ai < bi) return -1;
+  if (ai > bi) return 1;
+  return 0;
+}
+
+function seenAuthorOrder(stores: readonly { pubkey: string }[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const store of stores) {
+    const pk = store.pubkey.toLowerCase();
+    if (seen.has(pk)) continue;
+    seen.add(pk);
+    out.push(pk);
+  }
+  return out;
+}
+
+/** Fair cap so one prolific author cannot fill the catalog or the review budget. */
+export function capStoresRoundRobin(stores: readonly ParsedCrawlRecord[], authorOrder: readonly string[]): ParsedCrawlRecord[] {
+  const byAuthor = new Map<string, ParsedCrawlRecord[]>();
+  for (const store of stores) {
+    const pk = store.pubkey.toLowerCase();
+    const bucket = byAuthor.get(pk);
+    if (bucket) bucket.push(store);
+    else byAuthor.set(pk, [store]);
+  }
+  for (const bucket of byAuthor.values()) bucket.sort(byNewestFirst);
+  const order = authorOrder.length
+    ? authorOrder
+    : [...byAuthor.keys()];
+  const queues = order.map((pk) => byAuthor.get(pk.toLowerCase()) ?? []).filter((q) => q.length > 0);
+  const out: ParsedCrawlRecord[] = [];
+  let progressed = true;
+  while (out.length < MAX_TOTAL_STORE_EVENTS && progressed) {
+    progressed = false;
+    for (const queue of queues) {
+      const next = queue.shift();
+      if (!next) continue;
+      out.push(next);
+      progressed = true;
+      if (out.length >= MAX_TOTAL_STORE_EVENTS) break;
+    }
+  }
+  return out;
+}
 
 export async function publishEvent(
   profile: RelayProfile,
@@ -79,30 +182,38 @@ export async function loadShelf(profile: RelayProfile, factory?: () => PoolLike,
 /** Scope 422 store reviews to loaded 31420 coordinates. Empty when no stores were verified. */
 export function filtersForStoreReviews(stores: readonly { pubkey: string; domain: string }[]): Record<string, unknown>[] {
   const coords: string[] = [];
+  const seen = new Set<string>();
   for (const store of stores) {
     const coord = `31420:${store.pubkey.toLowerCase()}:${store.domain.toLowerCase()}`;
-    if (!coords.includes(coord)) coords.push(coord);
+    if (seen.has(coord)) continue;
+    seen.add(coord);
+    coords.push(coord);
+    if (coords.length >= MAX_REVIEW_FILTER_CHUNKS * REVIEW_COORDS_PER_FILTER) break;
   }
   if (coords.length === 0) return [];
   const filters: Record<string, unknown>[] = [];
-  for (let i = 0; i < coords.length; i += 50) {
-    filters.push({ kinds: [422], "#a": coords.slice(i, i + 50), limit: 200 });
+  for (let i = 0; i < coords.length; i += REVIEW_COORDS_PER_FILTER) {
+    filters.push({ kinds: [422], "#a": coords.slice(i, i + REVIEW_COORDS_PER_FILTER), limit: 200 });
+    if (filters.length >= MAX_REVIEW_FILTER_CHUNKS) break;
   }
   return filters;
 }
 
 export async function loadStores(profile: RelayProfile, authors: string[], factory?: () => PoolLike, timeoutMs = EOSE_TIMEOUT_MS): Promise<Ingested> {
-  const { buildCrawlRecordFilter } = await import("./verify-ingest.js");
-  const authorChunks: string[][] = [];
-  const list = authors.slice(0, 200);
-  if (list.length) authorChunks.push(list);
-  const filters = authorChunks.length
-    ? authorChunks.map((chunk) => buildCrawlRecordFilter({ authors: chunk, includeLegacyNamespace: true, limit: 200 }))
-    : [buildCrawlRecordFilter({ includeLegacyNamespace: true, limit: 50 })];
+  const requested = normalizeStoreAuthors(authors);
+  const filters = buildStoreCrawlFilters(requested);
   const records = await fetchFilters(profile, filters as unknown as Record<string, unknown>[], factory, timeoutMs);
   const parsed = ingestEvents(records);
-  const reviewFilters = filtersForStoreReviews(parsed.stores);
-  if (reviewFilters.length === 0) return parsed;
+  const allow = new Set(requested);
+  const scoped = requested.length
+    ? parsed.stores.filter((store) => allow.has(store.pubkey.toLowerCase()))
+    : parsed.stores;
+  const deduped = newestByKey(scoped, (store) => `${store.pubkey.toLowerCase()}:${store.domain.toLowerCase()}`);
+  const authorOrder = requested.length ? requested : seenAuthorOrder(deduped);
+  const cappedStores = capStoresRoundRobin(deduped, authorOrder);
+  const reviewFilters = filtersForStoreReviews(cappedStores);
+  if (reviewFilters.length === 0) return { ...parsed, stores: cappedStores };
   const reviews = await fetchFilters(profile, reviewFilters, factory, timeoutMs);
-  return ingestEvents([...records, ...reviews]);
+  const parsedReviews = ingestEvents(reviews);
+  return { ...parsed, stores: cappedStores, reviews: parsedReviews.reviews };
 }

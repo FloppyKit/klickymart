@@ -15,11 +15,11 @@ import { areaMatches, filterOnly, isFutureSkewed, orderFollowsFirst } from "../s
 import { activeRelays, bunkerOutsidePrivatePool, showsPublicTaskWarning, PUBLIC_TASK_WARNING, BUNKER_ISOLATION_WARNING, type RelayProfile } from "../src/profiles";
 import { createPool, publishToRelays, queryWithTimeout, withRelayPool, PUBLISH_TIMEOUT_MS, EOSE_TIMEOUT_MS, type PoolLike } from "../src/pool";
 import { paymentQrText, lightningQrDataUrl } from "../src/qr";
-import { filtersForStoreReviews, loadBoard, loadFollows, loadShelf, loadStores } from "../src/relay-client";
+import { buildStoreCrawlFilters, filtersForStoreReviews, loadBoard, loadFollows, loadShelf, loadStores, MAX_REVIEW_FILTER_CHUNKS, MAX_STORE_AUTHORS, MAX_STORE_EVENTS_PER_FILTER, MAX_STORE_FILTERS, MAX_TOTAL_STORE_EVENTS } from "../src/relay-client";
 import { validateRelayUrl } from "../src/relay-url";
-import { DEFAULT_CRAWLER_PUBKEY, filterStores, parseNip51Coord, trustedAuthorSet, type StoreFilters } from "../src/stores";
+import { DEFAULT_CRAWLER_PUBKEY, filterStores, parseNip51Coord, selectWinningStores, trustedAuthorSet, type StoreFilters } from "../src/stores";
 import { bucketTasks, claimViews, renderClaimBlocks, userFacingPayout } from "../src/tasks";
-import { followSetFromEvents, followsFromEvents, ingestEvents, newestByKey } from "../src/verify-ingest";
+import { FOLLOW_SET_MEMBER_CAP, buildCrawlRecordFilter, followSetFromEvents, followsFromEvents, ingestEvents, newestByKey } from "../src/verify-ingest";
 
 function sk() {
   return generateSecretKey();
@@ -803,5 +803,189 @@ describe("NIP-51 kind-30000 trusted crawler follow-sets", () => {
 
     const res = followSetFromEvents([forged, wrongD, future, valid], ownerPk, "klickymart-crawlers", now + 30);
     expect(res).toEqual([crawlerA, crawlerB]);
+  });
+
+  it("caps followSetFromEvents at FOLLOW_SET_MEMBER_CAP pubkeys", () => {
+    expect(FOLLOW_SET_MEMBER_CAP).toBe(90);
+    const ownerSk = new Uint8Array(32).fill(0x44);
+    const ownerPk = getPublicKey(ownerSk);
+    const now = 1_796_828_274;
+    const pubkeys = Array.from({ length: 100 }, (_, i) => (i + 1).toString(16).padStart(64, "b"));
+    const ev = finalizeEvent({
+      kind: 30000,
+      created_at: now,
+      tags: [["d", "klickymart-crawlers"], ...pubkeys.map((pk) => ["p", pk])],
+      content: "",
+    }, ownerSk);
+    const out = followSetFromEvents([ev], ownerPk, "klickymart-crawlers", now + 10);
+    expect(out).toEqual(pubkeys.slice(0, 90));
+    expect(out).toHaveLength(FOLLOW_SET_MEMBER_CAP);
+  });
+});
+
+function hexAuthor(n: number): string {
+  return n.toString(16).padStart(64, "c");
+}
+
+describe("fair multi-author store loads", () => {
+  it("builds synchronous bounded crawl filters for 0, 1, 3, 10, 11, 20, and 90 authors", () => {
+    expect(MAX_STORE_AUTHORS).toBe(90);
+    expect(MAX_STORE_EVENTS_PER_FILTER).toBe(500);
+    expect(MAX_TOTAL_STORE_EVENTS).toBe(2000);
+    expect(MAX_STORE_FILTERS).toBe(10);
+    const empty = buildStoreCrawlFilters([]);
+    expect(empty).not.toBeInstanceOf(Promise);
+    expect(empty).toEqual([buildCrawlRecordFilter({ includeLegacyNamespace: true, limit: 50 })]);
+
+    const one = buildStoreCrawlFilters([hexAuthor(1).toUpperCase()]);
+    expect(one).toHaveLength(1);
+    expect(one[0]?.authors).toEqual([hexAuthor(1)]);
+    expect(one[0]?.limit).toBe(500);
+
+    const three = buildStoreCrawlFilters([hexAuthor(1), hexAuthor(1), "nope", hexAuthor(2), hexAuthor(3)]);
+    expect(three).toHaveLength(3);
+    expect(three.map((f) => f.authors)).toEqual([[hexAuthor(1)], [hexAuthor(2)], [hexAuthor(3)]]);
+    expect(three.every((f) => f.limit === 500)).toBe(true);
+
+    const ten = buildStoreCrawlFilters(Array.from({ length: 10 }, (_, i) => hexAuthor(i + 1)));
+    expect(ten).toHaveLength(10);
+    expect(ten.every((f) => f.authors?.length === 1 && f.limit === 200 && (f.limit ?? 0) <= 500)).toBe(true);
+
+    for (const n of [11, 20, 90]) {
+      const authors = Array.from({ length: n }, (_, i) => hexAuthor(i + 1));
+      const filters = buildStoreCrawlFilters(authors);
+      expect(filters).toHaveLength(10);
+      expect(filters.every((f) => f.limit === 200 && (f.limit ?? 0) <= MAX_STORE_EVENTS_PER_FILTER)).toBe(true);
+      expect(filters.flatMap((f) => f.authors ?? [])).toEqual(authors);
+      const sizes = filters.map((f) => f.authors?.length ?? 0);
+      expect(sizes.every((size) => size === Math.floor(n / 10) || size === Math.ceil(n / 10))).toBe(true);
+      if (n === 11) expect(sizes.filter((size) => size === 1)).toHaveLength(9);
+    }
+
+    const capped = buildStoreCrawlFilters(Array.from({ length: 95 }, (_, i) => hexAuthor(i + 1)));
+    expect(capped.flatMap((f) => f.authors ?? [])).toEqual(Array.from({ length: 90 }, (_, i) => hexAuthor(i + 1)));
+    expect(capped).toHaveLength(MAX_STORE_FILTERS);
+  });
+
+  it("filters Sybil floods before the cap, dedups revisions, round-robins 2000 stores, and ingests reviews once", async () => {
+    const skA = sk();
+    const skB = sk();
+    const skSybil = sk();
+    const pkA = getPublicKey(skA);
+    const pkB = getPublicKey(skB);
+    const pkSybil = getPublicKey(skSybil);
+    const now = Math.floor(Date.now() / 1000) - 60;
+    const crawl = (secret: Uint8Array, domain: string, created_at: number, name: string) => finalizeEvent({
+      kind: 31420,
+      created_at,
+      tags: [["d", domain], ["L", "klickymart"], ["l", "status:crawled", "klickymart"]],
+      content: JSON.stringify({ d: domain, status: "crawled", name }),
+    }, secret);
+    const prolific = Array.from({ length: 2000 }, (_, i) => crawl(skA, `a${i}.example`, now - (i % 20), `A${i}`));
+    const older = crawl(skA, "a0.example", now - 500, "Old A0");
+    const sibling = crawl(skB, "sibling.example", now - 5, "Sibling");
+    const sybil = crawl(skSybil, "sybil.example", now - 1, "Sybil");
+    const review = finalizeEvent({
+      kind: 422,
+      created_at: now,
+      tags: [["a", `31420:${pkA}:a0.example`]],
+      content: "kept review",
+    }, skA);
+    const seen = { relays: [] as string[], filters: [] as Record<string, unknown>[] };
+    const factory = () => recordingPool((filter) => {
+      const kinds = filter.kinds as number[] | undefined;
+      if (kinds?.includes(422)) return [review, sybil];
+      if (kinds?.includes(31420)) return [sybil, older, ...prolific, sibling];
+      return [];
+    }, seen);
+    const loaded = await loadStores(pub({ publicRelays: ["wss://relay.klickymart.com"] }), [pkA, pkB], factory, 200);
+    expect(loaded.stores.some((s) => s.pubkey === pkSybil)).toBe(false);
+    expect(loaded.stores.some((s) => s.domain === "sibling.example" && s.pubkey === pkB)).toBe(true);
+    expect(loaded.stores.filter((s) => s.domain === "a0.example")).toHaveLength(1);
+    expect(loaded.stores.find((s) => s.domain === "a0.example")?.record.name).toBe("A0");
+    expect(loaded.stores).toHaveLength(MAX_TOTAL_STORE_EVENTS);
+    expect(loaded.reviews.map((r) => r.note)).toEqual(["kept review"]);
+    expect(loaded.stores.some((s) => s.id === sybil.id)).toBe(false);
+    const reviewFilters = seen.filters.filter((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(422));
+    expect(reviewFilters.length).toBeLessThanOrEqual(MAX_REVIEW_FILTER_CHUNKS);
+    expect(reviewFilters.length).toBeGreaterThan(0);
+    const reviewCoords = reviewFilters.flatMap((f) => f["#a"] as string[]);
+    expect(reviewCoords.some((c) => c.includes(pkSybil))).toBe(false);
+    expect(reviewCoords.some((c) => c.includes(pkB))).toBe(true);
+    expect(new Set(reviewCoords).size).toBe(reviewCoords.length);
+
+    const dupStores = [
+      { pubkey: pkA.toUpperCase(), domain: "Shop.Example" },
+      { pubkey: pkA, domain: "shop.example" },
+      ...Array.from({ length: 450 }, (_, i) => ({ pubkey: pkA, domain: `extra${i}.example` })),
+    ];
+    const chunks = filtersForStoreReviews(dupStores);
+    expect(chunks.length).toBe(MAX_REVIEW_FILTER_CHUNKS);
+    expect(chunks.reduce((n, f) => n + (f["#a"] as string[]).length, 0)).toBe(400);
+    expect(chunks[0]?.["#a"]).toContain(`31420:${pkA}:shop.example`);
+    const relaySrc = readFileSync(join(process.cwd(), "src/relay-client.ts"), "utf8");
+    expect(relaySrc).not.toContain("coords.includes");
+    expect(relaySrc).not.toContain("ingestEvents([...records, ...reviews])");
+  }, 120_000);
+});
+
+describe("selectWinningStores", () => {
+  function rec(pubkey: string, domain: string, created_at: number, id: string, name = domain): import("@klickymart/protocol").ParsedCrawlRecord {
+    return {
+      id,
+      pubkey,
+      created_at,
+      domain,
+      namespace: "klickymart",
+      status: "crawled",
+      labels: [],
+      record: { name },
+    };
+  }
+
+  it("drops untrusted Sybils, honors allowedFollows, and picks one NIP-01 winner per domain", () => {
+    const trustedA = hexAuthor(1);
+    const trustedB = hexAuthor(2);
+    const follow = hexAuthor(3);
+    const sybil = hexAuthor(4);
+    const lowId = "a".repeat(64);
+    const highId = "f".repeat(64);
+    const records = [
+      rec(sybil, "sybil-only.example", 500, "1".repeat(64), "Sybil Only"),
+      rec(sybil, "shared.example", 900, "2".repeat(64), "Sybil Shared"),
+      rec(trustedB.toUpperCase(), "shared.example", 800, "3".repeat(64), "Scout B"),
+      rec(trustedA, "shared.example", 100, "4".repeat(64), "Scout A older"),
+      rec(trustedA, "solo.example", 50, highId, "Old solo"),
+      rec(trustedA, "solo.example", 50, lowId, "New solo tie"),
+      rec(follow, "followed.example", 10, "5".repeat(64), "Follow shop"),
+      rec(follow, "shared.example", 999, "6".repeat(64), "Follow newer"),
+      rec(follow, "follow-tie.example", 40, highId, "Follow high id"),
+      rec(follow, "follow-tie.example", 40, lowId, "Follow low id"),
+      rec("not-a-key", "junk.example", 1, "7".repeat(64)),
+    ];
+    const closed = selectWinningStores(records, [trustedA, trustedB], new Set());
+    expect(closed.winners.map((w) => w.domain).sort()).toEqual(["shared.example", "solo.example"]);
+    expect(closed.winners.find((w) => w.domain === "shared.example")?.record.name).toBe("Scout A older");
+    expect(closed.winners.find((w) => w.domain === "solo.example")?.id).toBe(lowId);
+    expect(closed.scoutCountByDomain.get("shared.example")).toBe(2);
+    expect(closed.scoutCountByDomain.has("sybil-only.example")).toBe(false);
+    expect(closed.scoutCountByDomain.has("followed.example")).toBe(false);
+
+    const open = selectWinningStores(records, [trustedB, trustedA], new Set([follow.toUpperCase()]));
+    expect(open.winners.find((w) => w.domain === "shared.example")?.record.name).toBe("Scout B");
+    expect(open.winners.find((w) => w.domain === "followed.example")?.pubkey).toBe(follow);
+    expect(open.winners.find((w) => w.domain === "follow-tie.example")?.id).toBe(lowId);
+    expect(open.scoutCountByDomain.get("shared.example")).toBe(3);
+    expect(open.winners.some((w) => w.pubkey === sybil)).toBe(false);
+    const storesSrc = readFileSync(join(process.cwd(), "src/stores.ts"), "utf8");
+    const helper = storesSrc.slice(storesSrc.indexOf("function selectWinningStores"), storesSrc.indexOf("function storeBeats"));
+    expect(helper).not.toContain("localeCompare");
+    expect(helper).not.toContain("score");
+    const app = readFileSync(join(process.cwd(), "src/app.ts"), "utf8");
+    expect(app).toContain("selectWinningStores(state.stores, trustedOrder, state.includeFollows ? state.follows : new Set())");
+    expect(app).toContain('testid: "store-scout-count"');
+    expect(app).toContain("observed by ${scoutCount} trusted crawlers");
+    expect(app).toContain("orderFollowsFirst(winners, state.follows)");
+    expect(app).not.toMatch(/\.innerHTML\s*=/);
   });
 });

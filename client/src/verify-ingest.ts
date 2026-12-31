@@ -112,6 +112,9 @@ export function newestByKey<T extends { created_at: number; id: string }>(items:
 
 export { buildCrawlRecordFilter, buildNip99ListingsFilter, buildStallBoardFilters, buildTaskResponsesFilter };
 
+/** Matches Worker and community-node follow-set member cap. */
+export const FOLLOW_SET_MEMBER_CAP = 90;
+
 export function followsFromContact(ev: unknown, nowS = Math.floor(Date.now() / 1000)): string[] {
   const parsed = asEvent(ev, nowS);
   if (!parsed || parsed.kind !== 3) return [];
@@ -159,7 +162,7 @@ export function followSetFromEvents(
     if (t[0] !== "p" || typeof t[1] !== "string") continue;
     const pk = t[1].trim().toLowerCase();
     if (/^[0-9a-f]{64}$/.test(pk) && !out.includes(pk)) out.push(pk);
-    if (out.length >= 500) break;
+    if (out.length >= FOLLOW_SET_MEMBER_CAP) break;
   }
   return out;
 }

@@ -19,15 +19,14 @@ services:
     volumes:
       - strfry-db:/app/strfry-db
       - ./strfry.conf:/etc/strfry.conf:ro
+    # ghcr.io/dockur/strfry:latest is Alpine (/bin/sh). Overriding entrypoint clears the image CMD.
+    # Two sequential --dir down pulls only: catalog kinds, then scoped #L klickymart follow-sets.
     entrypoint:
-      - /app/strfry
-      - --config=/etc/strfry.conf
-      - sync
-      - wss://relay.klickymart.com
-      - --filter
-      - "{\"kinds\":[31420,30420,30421,30423,420,421,422,1420,1423]}"
-      - --dir
-      - down
+      - /bin/sh
+      - -ec
+      - |
+        /app/strfry --config=/etc/strfry.conf sync wss://relay.klickymart.com --filter '{"kinds":[31420,30420,30421,30423,420,421,422,1420,1423]}' --dir down
+        /app/strfry --config=/etc/strfry.conf sync wss://relay.klickymart.com --filter '{"kinds":[30000],"#L":["klickymart"]}' --dir down
 
   indexer:
     build:

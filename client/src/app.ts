@@ -38,6 +38,7 @@ import {
   emptyStoreFilters,
   filterStores,
   parsePubkeyList,
+  selectWinningStores,
   trustedAuthorSet,
   type StoreFilters,
 } from "./stores.js";
@@ -823,9 +824,9 @@ function paintStores(): void {
   const host = document.getElementById("store-list");
   if (!host) return;
   host.replaceChildren();
-  const authors = trustedAuthorSet(state.trusted, state.follows, state.includeFollows);
-  const mine = state.stores.filter((s) => authors.has(s.pubkey.toLowerCase()));
-  const ordered = orderFollowsFirst(newestByKey(mine, (s) => `${s.pubkey}:${s.domain}`), state.follows);
+  const trustedOrder = state.trusted;
+  const { winners, scoutCountByDomain } = selectWinningStores(state.stores, trustedOrder, state.includeFollows ? state.follows : new Set());
+  const ordered = orderFollowsFirst(winners, state.follows);
   const shown = filterStores(ordered, state.storeFilters);
   if (!shown.length) host.append(el("p", { testid: "store-empty", text: "No verified store records in this view." }));
   for (const store of shown) {
@@ -833,6 +834,10 @@ function paintStores(): void {
     card.dataset.domain = store.domain;
     const name = typeof store.record.name === "string" ? store.record.name : store.domain;
     card.append(el("h3", { text: name }), el("p", { text: store.domain }), el("p", { text: store.status }), el("p", { className: "km-muted", text: store.labels.join(" ") }));
+    const scoutCount = scoutCountByDomain.get(store.domain.toLowerCase()) ?? 0;
+    if (scoutCount > 1) {
+      card.append(el("p", { className: "km-muted", testid: "store-scout-count", text: `observed by ${scoutCount} trusted crawlers` }));
+    }
     const reviews = orderFollowsFirst(state.reviews.filter((r) => r.domain === store.domain), state.follows);
     for (const review of reviews) {
       const row = el("p", { testid: "store-review", text: review.note });

@@ -52,6 +52,11 @@ const ALLOWED_KINDS = new Set<number>([
 const REPLACEABLE_MIN = 30000;
 const REPLACEABLE_MAX = 39999;
 
+/** Matches Worker follow-sets.ts. Merged base+list sets never exceed this. */
+export const FOLLOW_SET_MEMBER_CAP = 90;
+const MAX_PERSISTED_FOLLOW_SET_CHARS = 65536;
+const FOLLOW_SET_FUTURE_SKEW_S = 600;
+
 export interface IngestResult {
   accepted: boolean;
   reason?: string;
@@ -101,9 +106,9 @@ export class CommunityStore {
     } else {
       this.trustedCrawlersList = null;
     }
-    this.baseTrustedCrawlers = opts.trustedCrawlers?.length
+    this.baseTrustedCrawlers = (opts.trustedCrawlers?.length
       ? parseTrustedCrawlers(opts.trustedCrawlers.join(","), false)
-      : [];
+      : []).slice(0, FOLLOW_SET_MEMBER_CAP);
     this.trustedCrawlers = this.baseTrustedCrawlers.length
       ? [...this.baseTrustedCrawlers]
       : [DEFAULT_CRAWLER_PUBKEY_HEX];
@@ -133,6 +138,42 @@ export class CommunityStore {
         value TEXT NOT NULL
       );
     `);
+    if (this.trustedCrawlersList) this.loadPersistedFollowSet();
+  }
+
+  /** Hydrate trusted crawlers from a re-verified sync_meta follow-set before any snapshot or ingest. */
+  private loadPersistedFollowSet(): void {
+    const persisted = this.readValidPersistedFollowSet(Math.floor(Date.now() / 1000));
+    if (!persisted) return;
+    const merged = mergeTrustedCrawlers(this.baseTrustedCrawlers, persisted.pubkeys, FOLLOW_SET_MEMBER_CAP);
+    this.trustedCrawlers = merged;
+    this.trustedSet = new Set(merged);
+  }
+
+  /**
+   * Fail closed on oversized, corrupt, unsigned, future-skewed, wrong-coordinate, or empty lists.
+   * Shared by startup hydration and anti-rollback in applyTrustedCrawlerList.
+   */
+  private readValidPersistedFollowSet(nowSec: number): { event: NostrEvent; pubkeys: string[] } | null {
+    const coord = this.trustedCrawlersList;
+    if (!coord) return null;
+    const raw = this.getMeta("trusted_crawlers_list_event");
+    if (raw === null || raw.length > MAX_PERSISTED_FOLLOW_SET_CHARS) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    const v = verifyNostrEvent(parsed, NOSTR_KIND_FOLLOW_SET);
+    if (!v.ok) return null;
+    const ev = parsed as NostrEvent;
+    if (typeof ev.created_at !== "number" || ev.created_at > nowSec + FOLLOW_SET_FUTURE_SKEW_S) return null;
+    const winner = selectBestFollowSetEvent([ev], coord.pubkey, coord.d);
+    if (!winner) return null;
+    const pubkeys = extractFollowSetPubkeys(winner, FOLLOW_SET_MEMBER_CAP);
+    if (!pubkeys.length) return null;
+    return { event: winner, pubkeys };
   }
 
   /**
@@ -154,22 +195,33 @@ export class CommunityStore {
       if (ev.created_at > nowSec + 600) continue;
       verified.push(ev);
     }
-    const winner = selectBestFollowSetEvent(verified, coord.pubkey, coord.d);
-    if (!winner) return { applied: false, count: this.trustedCrawlers.length };
-    const fromList = extractFollowSetPubkeys(winner);
+    const incomingWinner = selectBestFollowSetEvent(verified, coord.pubkey, coord.d);
+    if (!incomingWinner) return { applied: false, count: this.trustedCrawlers.length };
+    const fromList = extractFollowSetPubkeys(incomingWinner, FOLLOW_SET_MEMBER_CAP);
     if (!fromList.length) return { applied: false, count: this.trustedCrawlers.length };
-    const merged = this.baseTrustedCrawlers.length
-      ? mergeTrustedCrawlers(this.baseTrustedCrawlers, fromList)
-      : fromList;
+    const persisted = this.readValidPersistedFollowSet(nowSec);
+    if (persisted && !isNewerReplaceable(incomingWinner, persisted.event)) {
+      return { applied: false, count: this.trustedCrawlers.length, eventId: persisted.event.id };
+    }
+    const merged = mergeTrustedCrawlers(this.baseTrustedCrawlers, fromList, FOLLOW_SET_MEMBER_CAP);
+    this.db.exec("BEGIN");
+    try {
+      this.setMeta("trusted_crawlers_list_event", JSON.stringify(incomingWinner));
+      this.setMeta("trusted_crawlers_list_coord", coord.raw);
+      this.setMeta("trusted_crawlers_list_id", incomingWinner.id);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try { this.db.exec("ROLLBACK"); } catch { /* ignore */ }
+      throw err;
+    }
     const changed = merged.length !== this.trustedCrawlers.length || merged.some((pk, i) => pk !== this.trustedCrawlers[i]);
     this.trustedCrawlers = merged;
     this.trustedSet = new Set(merged);
-    this.setMeta("trusted_crawlers_list_id", winner.id);
     if (changed) {
       this.cachedSnapshot = null;
       this.snapshotVersion++;
     }
-    return { applied: true, count: merged.length, eventId: winner.id };
+    return { applied: true, count: merged.length, eventId: incomingWinner.id };
   }
 
   close(): void {
