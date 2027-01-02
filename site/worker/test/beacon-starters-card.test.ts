@@ -4,13 +4,16 @@ import { SELF } from "cloudflare:test";
 const O = "https://example.com";
 
 describe("GO-KM-BEACON-3: /.well-known/agent-card.json and compact /llms.txt", () => {
-  it("GET /.well-known/agent-card.json returns compact (< 2 KB) read-only discovery JSON", async () => {
+  it("GET /.well-known/agent-card.json returns compact (< 2 KB) discovery JSON", async () => {
     const r = await SELF.fetch(`${O}/.well-known/agent-card.json`);
     expect(r.status).toBe(200);
     const txt = await r.text();
     expect(new TextEncoder().encode(txt).length).toBeLessThan(2048);
     const j = JSON.parse(txt);
     expect(j.name).toBe("KlickyMart");
+    expect(j.description).not.toMatch(/Read-only/);
+    expect(j.description).toMatch(/Streamable HTTP/);
+    expect(j.description).toMatch(/rate-limited/);
     expect(j.authentication.schemes).toContain("none");
     expect(j.endpoints.mcp).toMatch(/\/mcp$/);
     expect(j.endpoints.llms_txt).toMatch(/\/llms\.txt$/);
