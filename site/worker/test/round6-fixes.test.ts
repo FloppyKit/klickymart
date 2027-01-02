@@ -46,9 +46,11 @@ describe("GO-KM-TIPS-ZERO-R6 B4/B5: guest=1 keeps unknown, guest=confirmed is st
     const all = q("reachable=1&limit=500");
     const g1 = q("reachable=1&guest=1&limit=500");
     const confirmed = q("reachable=1&guest=confirmed&limit=500");
+    const knownAccountRequired = snap.rows.filter((r) => r.status === "crawled" && r.guest === 0).length;
     expect(all.total).toBeGreaterThan(0);
+    expect(knownAccountRequired).toBeGreaterThan(0);
     expect(g1.total).toBeLessThan(all.total); // the account-required store(s) are dropped
-    expect(g1.total).toBeGreaterThan(all.total - 5); // but nothing else is: llms.txt line 56 semantics
+    expect(g1.total).toBe(all.total - knownAccountRequired); // drops only known account-required stores, never unknown
     // querySnapshot returns IndexRows, so guest is 1 | 0 | null here
     expect(g1.items.every((i) => (i.guest as unknown) !== 0)).toBe(true);
     expect(g1.items.some((i) => (i.guest as unknown) === null)).toBe(true); // unknown kept (the round-6 bug dropped it)
