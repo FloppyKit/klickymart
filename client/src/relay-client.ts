@@ -7,8 +7,8 @@ import { buildCrawlRecordFilter, followSetFromEvents, followsFromEvents, ingestE
 import type { ParsedCrawlRecord } from "@klickymart/protocol";
 
 export const MAX_STORE_AUTHORS = 90;
-export const MAX_STORE_EVENTS_PER_FILTER = 500;
-export const MAX_TOTAL_STORE_EVENTS = 2000;
+export const MAX_STORE_EVENTS_PER_FILTER = 2000;
+export const MAX_TOTAL_STORE_EVENTS = 5000;
 export const MAX_STORE_FILTERS = 10;
 export const MAX_REVIEW_FILTER_CHUNKS = 8;
 
@@ -43,7 +43,7 @@ function balancedChunks<T>(list: readonly T[], parts: number): T[][] {
   return chunks;
 }
 
-/** Pure, synchronous 31420 filters. Every filter limit is <= 500 and the list is <= 10 filters. */
+/** Pure, synchronous 31420 filters. Every filter limit is <= 2000 and the list is <= 10 filters. */
 export function buildStoreCrawlFilters(authors: readonly string[]): ReturnType<typeof buildCrawlRecordFilter>[] {
   const list = normalizeStoreAuthors(authors);
   if (list.length === 0) {

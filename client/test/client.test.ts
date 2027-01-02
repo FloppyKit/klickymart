@@ -15,7 +15,7 @@ import { areaMatches, filterOnly, isFutureSkewed, orderFollowsFirst } from "../s
 import { activeRelays, bunkerOutsidePrivatePool, showsPublicTaskWarning, PUBLIC_TASK_WARNING, BUNKER_ISOLATION_WARNING, type RelayProfile } from "../src/profiles";
 import { createPool, publishToRelays, queryWithTimeout, withRelayPool, PUBLISH_TIMEOUT_MS, EOSE_TIMEOUT_MS, type PoolLike } from "../src/pool";
 import { paymentQrText, lightningQrDataUrl } from "../src/qr";
-import { buildStoreCrawlFilters, filtersForStoreReviews, loadBoard, loadFollows, loadShelf, loadStores, MAX_REVIEW_FILTER_CHUNKS, MAX_STORE_AUTHORS, MAX_STORE_EVENTS_PER_FILTER, MAX_STORE_FILTERS, MAX_TOTAL_STORE_EVENTS } from "../src/relay-client";
+import { buildStoreCrawlFilters, capStoresRoundRobin, filtersForStoreReviews, loadBoard, loadFollows, loadShelf, loadStores, MAX_REVIEW_FILTER_CHUNKS, MAX_STORE_AUTHORS, MAX_STORE_EVENTS_PER_FILTER, MAX_STORE_FILTERS, MAX_TOTAL_STORE_EVENTS } from "../src/relay-client";
 import { validateRelayUrl } from "../src/relay-url";
 import { DEFAULT_CRAWLER_PUBKEY, filterStores, parseNip51Coord, selectWinningStores, trustedAuthorSet, type StoreFilters } from "../src/stores";
 import { bucketTasks, claimViews, renderClaimBlocks, userFacingPayout } from "../src/tasks";
@@ -828,10 +828,10 @@ function hexAuthor(n: number): string {
 }
 
 describe("fair multi-author store loads", () => {
-  it("builds synchronous bounded crawl filters for 0, 1, 3, 10, 11, 20, and 90 authors", () => {
+  it("builds synchronous bounded crawl filters for 0, 1, 2, 3, 10, 11, 20, and 90 authors", () => {
     expect(MAX_STORE_AUTHORS).toBe(90);
-    expect(MAX_STORE_EVENTS_PER_FILTER).toBe(500);
-    expect(MAX_TOTAL_STORE_EVENTS).toBe(2000);
+    expect(MAX_STORE_EVENTS_PER_FILTER).toBe(2000);
+    expect(MAX_TOTAL_STORE_EVENTS).toBe(5000);
     expect(MAX_STORE_FILTERS).toBe(10);
     const empty = buildStoreCrawlFilters([]);
     expect(empty).not.toBeInstanceOf(Promise);
@@ -840,22 +840,27 @@ describe("fair multi-author store loads", () => {
     const one = buildStoreCrawlFilters([hexAuthor(1).toUpperCase()]);
     expect(one).toHaveLength(1);
     expect(one[0]?.authors).toEqual([hexAuthor(1)]);
-    expect(one[0]?.limit).toBe(500);
+    expect(one[0]?.limit).toBe(2000);
+
+    const two = buildStoreCrawlFilters([hexAuthor(1), hexAuthor(2)]);
+    expect(two).toHaveLength(2);
+    expect(two.map((f) => f.authors)).toEqual([[hexAuthor(1)], [hexAuthor(2)]]);
+    expect(two.every((f) => f.limit === 2000)).toBe(true);
 
     const three = buildStoreCrawlFilters([hexAuthor(1), hexAuthor(1), "nope", hexAuthor(2), hexAuthor(3)]);
     expect(three).toHaveLength(3);
     expect(three.map((f) => f.authors)).toEqual([[hexAuthor(1)], [hexAuthor(2)], [hexAuthor(3)]]);
-    expect(three.every((f) => f.limit === 500)).toBe(true);
+    expect(three.every((f) => f.limit === 1666 && (f.limit ?? 0) <= MAX_STORE_EVENTS_PER_FILTER)).toBe(true);
 
     const ten = buildStoreCrawlFilters(Array.from({ length: 10 }, (_, i) => hexAuthor(i + 1)));
     expect(ten).toHaveLength(10);
-    expect(ten.every((f) => f.authors?.length === 1 && f.limit === 200 && (f.limit ?? 0) <= 500)).toBe(true);
+    expect(ten.every((f) => f.authors?.length === 1 && f.limit === 500 && (f.limit ?? 0) <= MAX_STORE_EVENTS_PER_FILTER)).toBe(true);
 
     for (const n of [11, 20, 90]) {
       const authors = Array.from({ length: n }, (_, i) => hexAuthor(i + 1));
       const filters = buildStoreCrawlFilters(authors);
       expect(filters).toHaveLength(10);
-      expect(filters.every((f) => f.limit === 200 && (f.limit ?? 0) <= MAX_STORE_EVENTS_PER_FILTER)).toBe(true);
+      expect(filters.every((f) => f.limit === 500 && (f.limit ?? 0) <= MAX_STORE_EVENTS_PER_FILTER)).toBe(true);
       expect(filters.flatMap((f) => f.authors ?? [])).toEqual(authors);
       const sizes = filters.map((f) => f.authors?.length ?? 0);
       expect(sizes.every((size) => size === Math.floor(n / 10) || size === Math.ceil(n / 10))).toBe(true);
@@ -867,7 +872,7 @@ describe("fair multi-author store loads", () => {
     expect(capped).toHaveLength(MAX_STORE_FILTERS);
   });
 
-  it("filters Sybil floods before the cap, dedups revisions, round-robins 2000 stores, and ingests reviews once", async () => {
+  it("loads a 1500-store prolific author without 500-event truncation, filters Sybils, round-robins 5000 stores, and ingests reviews once", async () => {
     const skA = sk();
     const skB = sk();
     const skSybil = sk();
@@ -881,7 +886,7 @@ describe("fair multi-author store loads", () => {
       tags: [["d", domain], ["L", "klickymart"], ["l", "status:crawled", "klickymart"]],
       content: JSON.stringify({ d: domain, status: "crawled", name }),
     }, secret);
-    const prolific = Array.from({ length: 2000 }, (_, i) => crawl(skA, `a${i}.example`, now - (i % 20), `A${i}`));
+    const prolific = Array.from({ length: 1500 }, (_, i) => crawl(skA, `a${i}.example`, now - (i % 20), `A${i}`));
     const older = crawl(skA, "a0.example", now - 500, "Old A0");
     const sibling = crawl(skB, "sibling.example", now - 5, "Sibling");
     const sybil = crawl(skSybil, "sybil.example", now - 1, "Sybil");
@@ -903,9 +908,28 @@ describe("fair multi-author store loads", () => {
     expect(loaded.stores.some((s) => s.domain === "sibling.example" && s.pubkey === pkB)).toBe(true);
     expect(loaded.stores.filter((s) => s.domain === "a0.example")).toHaveLength(1);
     expect(loaded.stores.find((s) => s.domain === "a0.example")?.record.name).toBe("A0");
-    expect(loaded.stores).toHaveLength(MAX_TOTAL_STORE_EVENTS);
+    expect(loaded.stores).toHaveLength(1501);
     expect(loaded.reviews.map((r) => r.note)).toEqual(["kept review"]);
     expect(loaded.stores.some((s) => s.id === sybil.id)).toBe(false);
+
+    // Prolific author with >5000 stores is capped at MAX_TOTAL_STORE_EVENTS (5000) and cannot starve sibling scout.
+    const synth = (pubkey: string, domain: string, idx: number): import("@klickymart/protocol").ParsedCrawlRecord => ({
+      id: idx.toString(16).padStart(64, "a"),
+      pubkey,
+      created_at: now - (idx % 100),
+      domain,
+      namespace: "klickymart",
+      status: "crawled",
+      labels: [],
+      record: { name: domain },
+    });
+    const hugeA = Array.from({ length: 5200 }, (_, i) => synth(pkA, `huge${i}.example`, i + 1));
+    const smallB = Array.from({ length: 25 }, (_, i) => synth(pkB, `sib${i}.example`, 6000 + i));
+    const capped = capStoresRoundRobin([...hugeA, ...smallB], [pkA, pkB]);
+    expect(capped).toHaveLength(MAX_TOTAL_STORE_EVENTS);
+    expect(capped.filter((s) => s.pubkey === pkB)).toHaveLength(25);
+    expect(capped.filter((s) => s.pubkey === pkA)).toHaveLength(MAX_TOTAL_STORE_EVENTS - 25);
+
     const reviewFilters = seen.filters.filter((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(422));
     expect(reviewFilters.length).toBeLessThanOrEqual(MAX_REVIEW_FILTER_CHUNKS);
     expect(reviewFilters.length).toBeGreaterThan(0);

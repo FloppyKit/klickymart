@@ -553,6 +553,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--allow-requesters", default=None, help="Pubkey file or csv; only these requesters can trigger a crawl")
     p_sc.add_argument("--domains-file", default=None, help="Newline-separated maintenance domains")
     p_sc.add_argument("--domains", default=None, help="Comma-separated maintenance domains")
+    p_sc.add_argument("--work-feed", default=None, help="Optional local NDJSON file or https:// URL for conflict/slack domains")
+    p_sc.add_argument("--token-file", default=None, help="Optional bearer token file path for --work-feed (never pass raw token)")
     p_sc.add_argument("--freshness-days", type=int, default=30, help="Skip maintenance domains observed more recently than this (default 30)")
     p_sc.add_argument("--agent-name", required=True, help="Honest product token, e.g. MyScout/0.1")
     p_sc.add_argument("--contact", required=True, help="https:// URL or email for the User-Agent")
@@ -560,6 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--relay", action="append", default=[], help="Relay URL (repeatable)")
     p_sc.add_argument("--publish", action="store_true", help="Publish signed events (default writes --out-dir only)")
     p_sc.add_argument("--domain-cooldown-s", type=int, default=3600, help="Minimum seconds between probes of one domain (default 3600, minimum 60)")
+    p_sc.add_argument("--egress-backoff-s", type=int, default=86400, help="Backoff seconds after an egress skip (default 86400, range 3600..604800)")
     p_sc.add_argument("--max-domains-per-cycle", type=int, default=20, help="Probe budget per cycle (default 20, maximum 100)")
     p_sc.add_argument("--out-dir", required=True, help="Directory for signed events and evidence")
     p_sc.add_argument("--state", default=None, help="Cooldown/cursor JSON (default: <out-dir>/scout-state.json)")
@@ -580,9 +583,17 @@ def _cli_error(args: argparse.Namespace | None, code: int, message: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    for tok in raw_argv:
+        if tok == "--token" or tok.startswith("--token="):
+            msg = "refusing raw --token on the command line; use --token-file"
+            print(f"error: {msg}", file=sys.stderr)
+            if "--json" in raw_argv:
+                print(json.dumps({"ok": False, "error": msg, "exit": 2}, ensure_ascii=False))
+            return 2
     ap = build_parser()
     try:
-        args = ap.parse_args(argv)
+        args = ap.parse_args(raw_argv)
     except SystemExit as exc:
         code = exc.code
         if code in (0, None):

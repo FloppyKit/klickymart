@@ -87,13 +87,16 @@ That event includes `["L", "klickymart"]`. Publish it with `klicky-crawl publish
 | `--allow-requesters FILE-or-csv` | Only these pubkeys can trigger a crawl. |
 | `--domains d1,d2` | Your own maintenance list. |
 | `--domains-file PATH` | One domain per line. |
-| `--freshness-days N` | Skip maintenance domains observed sooner than this (default 30, range 1..3650). |
+| `--work-feed PATH-or-URL` | Optional local NDJSON file or `https://` URL (e.g. `https://klickymart.com/submit/swarm-work.ndjson`) supplying `conflict` and `slack` domains (`spotcheck` ignored; capped at 100 unique domains/cycle; merged after `30425` needs and before `--domains-file`). |
+| `--token-file PATH` | Optional bearer token file for `--work-feed` (read by path only; raw `--token` on the CLI is refused and token bytes are never printed or logged). |
+| `--freshness-days N` | Skip maintenance and work-feed domains observed sooner than this (default 30, range 1..3650). |
 | `--agent-name TOKEN` | Required. Example: `MyScout/0.1`. |
 | `--contact URL-or-email` | Required. `https://` or an email. |
 | `--key-file PATH` | Secret file. Default `$KM_CRAWLER_NSEC` or `~/.config/klickymart/crawler.nsec`. |
 | `--relay URL` | Repeatable. `wss://` only, except `ws://` on localhost, `127.0.0.1`, or `[::1]`. |
 | `--publish` | Open relay write sockets. Omit it to stay local. |
 | `--domain-cooldown-s N` | Default 3600, minimum 60. |
+| `--egress-backoff-s N` | Backoff seconds after an egress skip before retrying a maintenance/work-feed domain (default 86400, range 3600..604800). Failed observations also back off for `--domain-cooldown-s`. Stored in `skip_backoff` in `--state` (expired entries pruned, capped at 5000). |
 | `--max-domains-per-cycle N` | Default 20, maximum 100. |
 | `--out-dir PATH` | Required. Signed events land in `events.ndjson`. |
 | `--state PATH` | Cooldown and need cursor. Default `<out-dir>/scout-state.json`. Written even on dry-run. |
@@ -179,3 +182,19 @@ Cron equivalent:
 ```
 
 Leave `--publish` off until you have read a dry-run file and are willing to send it.
+
+### Daily `swarm_referee.py` ops recipe
+
+Run the referee once daily after relay ingest completes. Exit code `4` means `HUMAN_REVIEW_REQUIRED` (an unsigned draft trust-list removal was written to `proposed-trust-list-update.json`; the referee never signs or publishes):
+
+```bash
+python3 /opt/klickymart/crawler/swarm_referee.py \
+  --probe --json \
+  --feed https://klickymart.com/submit/swarm-work.ndjson \
+  --token-file ~/.config/klickymart/ingest.token \
+  --trust-list-json ~/.config/klickymart/klickymart-crawlers.30000.json \
+  --lock-file ~/.local/state/klickymart/referee/referee.lock \
+  --out-dir ~/.local/state/klickymart/referee
+```
+
+Alert an operator only when the exit code is `4` (review `referee-report.json` and `proposed-trust-list-update.json` before deciding whether to sign an updated `kind 30000` list manually).

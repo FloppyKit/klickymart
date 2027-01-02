@@ -516,3 +516,320 @@ def test_request_freshness_is_dry_run_by_default(tmp_path, capsys, monkeypatch):
     assert klicky_crawl.main([
         "request-freshness", "--domain", "wacaco.com", "--key-file", str(key),
     ]) == 2
+
+
+def test_egress_skip_backoff_prevents_repeat_probes_and_prunes_on_save(tmp_path, capsys, monkeypatch):
+    key = _key(tmp_path)
+    capsys.readouterr()
+    state_path = tmp_path / "backoff-state.json"
+    out_dir = tmp_path / "backoff-out"
+    public_calls: list[str] = []
+    allow_dead = {"ok": False}
+
+    def fake_public(host, resolve=None):
+        public_calls.append(host)
+        if host == "dead.example":
+            return allow_dead["ok"]
+        return True
+
+    observed: list[str] = []
+    monkeypatch.setattr(klicky_scout.egress, "public_host", fake_public)
+    monkeypatch.setattr(klicky_scout, "observe_domain", lambda d, *_a: observed.append(d) or _record(d))
+    monkeypatch.setattr(publish_relay, "_ws_publish", lambda *a, **k: (_ for _ in ()).throw(AssertionError("write socket")))
+
+    # Invalid --egress-backoff-s bounds fail fast with exit 2.
+    assert klicky_crawl.main(_base(tmp_path, key, "--domains", "dead.example", "--egress-backoff-s", "100")) == 2
+    assert klicky_crawl.main(_base(tmp_path, key, "--domains", "dead.example", "--egress-backoff-s", "999999")) == 2
+    capsys.readouterr()
+
+    # Cycle 1: egress failure records skip_backoff.
+    rc1 = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--domains", "dead.example",
+        "--egress-backoff-s", "7200",
+        "--state", str(state_path),
+        "--out-dir", str(out_dir),
+    ))
+    assert rc1 == 0
+    s1 = json.loads(capsys.readouterr().out)
+    assert s1["skipped"] == [{"domain": "dead.example", "reason": "egress"}]
+    assert public_calls == ["dead.example"]
+    saved = json.loads(state_path.read_text())
+    assert saved["skip_backoff"]["dead.example"] > int(__import__("time").time())
+
+    # Cycle 2: maintenance domain skips via backoff WITHOUT calling egress.public_host().
+    public_calls.clear()
+    rc2 = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--domains", "dead.example",
+        "--egress-backoff-s", "7200",
+        "--state", str(state_path),
+        "--out-dir", str(out_dir),
+    ))
+    assert rc2 == 0
+    s2 = json.loads(capsys.readouterr().out)
+    assert s2["skipped"] == [{"domain": "dead.example", "reason": "backoff"}]
+    assert public_calls == []
+    assert observed == []
+
+    # Expire backoff and allow host: cycle 3 probes cleanly and prunes expired entries.
+    saved["skip_backoff"]["dead.example"] = 1
+    saved["skip_backoff"]["stale.example"] = 1
+    state_path.write_text(json.dumps(saved))
+    allow_dead["ok"] = True
+    rc3 = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--domains", "dead.example",
+        "--state", str(state_path),
+        "--out-dir", str(out_dir),
+    ))
+    assert rc3 == 0
+    s3 = json.loads(capsys.readouterr().out)
+    assert s3["observed"] == ["dead.example"]
+    assert observed == ["dead.example"]
+    saved3 = json.loads(state_path.read_text())
+    assert "dead.example" not in saved3["skip_backoff"]
+    assert "stale.example" not in saved3["skip_backoff"]
+
+    # save_state prunes expired entries and caps skip_backoff at 5000 (oldest dropped deterministically).
+    now = 1_800_000_000
+    big_backoff = {f"d{i:04d}.example": now + 1 + i for i in range(5005)}
+    big_backoff["expired.example"] = now
+    cap_path = tmp_path / "cap-state.json"
+    klicky_scout.save_state(str(cap_path), {"v": 1, "skip_backoff": big_backoff}, now=now)
+    capped = json.loads(cap_path.read_text())["skip_backoff"]
+    assert len(capped) == 5000
+    assert "expired.example" not in capped
+    assert "d0000.example" not in capped
+    assert "d0004.example" not in capped
+    assert "d0005.example" in capped
+    assert "d5004.example" in capped
+
+
+def test_observe_domain_exception_sets_cooldown_and_backoff(tmp_path, capsys, monkeypatch):
+    key = _key(tmp_path)
+    capsys.readouterr()
+    state_path = tmp_path / "obs-fail-state.json"
+    out_dir = tmp_path / "obs-fail-out"
+    obs_calls: list[str] = []
+    public_calls: list[str] = []
+
+    def fake_public(host, resolve=None):
+        public_calls.append(host)
+        return True
+
+    def failing_observe(domain, *_a):
+        obs_calls.append(domain)
+        raise RuntimeError("page timeout")
+
+    monkeypatch.setattr(klicky_scout.egress, "public_host", fake_public)
+    monkeypatch.setattr(klicky_scout, "observe_domain", failing_observe)
+
+    rc1 = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--domains", "flaky.example",
+        "--domain-cooldown-s", "3600",
+        "--state", str(state_path),
+        "--out-dir", str(out_dir),
+    ))
+    assert rc1 == 0
+    s1 = json.loads(capsys.readouterr().out)
+    assert s1["observed"] == []
+    assert s1["skipped"] == [{"domain": "flaky.example", "reason": "observation:RuntimeError"}]
+    saved = json.loads(state_path.read_text())
+    assert saved["cooldown"]["flaky.example"] > 0
+    assert saved["skip_backoff"]["flaky.example"] >= saved["cooldown"]["flaky.example"] + 3600
+
+    # Immediate next cycle skips via backoff without re-probing or calling observe_domain again.
+    obs_calls.clear()
+    public_calls.clear()
+    rc2 = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--domains", "flaky.example",
+        "--domain-cooldown-s", "3600",
+        "--state", str(state_path),
+        "--out-dir", str(out_dir),
+    ))
+    assert rc2 == 0
+    s2 = json.loads(capsys.readouterr().out)
+    assert s2["skipped"] == [{"domain": "flaky.example", "reason": "backoff"}]
+    assert obs_calls == []
+    assert public_calls == []
+
+
+def test_load_work_feed_domains_priority_cap_validation_and_token_safety(tmp_path, capsys, monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+
+    # Local NDJSON: conflict before slack, spotcheck/invalid/www ignored, deduped, capped at 100.
+    lines = [
+        json.dumps({"bucket": "slack", "domain": "slack1.example"}),
+        json.dumps({"bucket": "spotcheck", "domain": "spot.example"}),
+        json.dumps({"bucket": "conflict", "domain": "conflict1.example"}),
+        json.dumps({"bucket": "conflict", "domain": "slack1.example"}),
+        json.dumps({"bucket": "slack", "domain": "www.nope.example"}),
+        json.dumps({"bucket": "slack", "domain": "127.0.0.1"}),
+        json.dumps({"bucket": "unknown", "domain": "other.example"}),
+        "not-json",
+    ]
+    for i in range(120):
+        lines.append(json.dumps({"bucket": "slack", "domain": f"s{i:03d}.example"}))
+    feed_file = tmp_path / "work.ndjson"
+    feed_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    domains = klicky_scout.load_work_feed_domains(str(feed_file))
+    assert len(domains) == 100
+    assert domains[:2] == ["conflict1.example", "slack1.example"]
+    assert "spot.example" not in domains
+    assert "www.nope.example" not in domains
+    assert "127.0.0.1" not in domains
+    assert "other.example" not in domains
+
+    # Reject non-https remote URLs and private literal hosts.
+    for bad in (
+        "http://klickymart.com/submit/swarm-work.ndjson",
+        "ftp://klickymart.com/work.ndjson",
+        "file:///etc/passwd",
+        "https://user:pass@klickymart.com/work.ndjson",
+        "https://127.0.0.1/work.ndjson",
+        "https://localhost/work.ndjson",
+        str(tmp_path / "missing.ndjson"),
+    ):
+        with pytest.raises(ValueError):
+            klicky_scout.load_work_feed_domains(bad)
+
+    # Reject unreadable/missing token file and raw --token on CLI without echoing secret.
+    with pytest.raises(ValueError):
+        klicky_scout.load_work_feed_domains(str(feed_file), token_file=str(tmp_path / "no-such-token"))
+    key = _key(tmp_path)
+    capsys.readouterr()
+    raw_cli = "km-cli-fixture-token-999"
+    rc_raw = klicky_crawl.main(_base(tmp_path, key, "--domains", "example.com", "--token", raw_cli))
+    assert rc_raw == 2
+    cap = capsys.readouterr()
+    assert raw_cli not in cap.out and raw_cli not in cap.err
+
+    # Remote https:// feed sends Bearer token from file and never leaks token on HTTP errors.
+    fixture_bearer = "km-work-feed-fixture-xyz123"
+    tok_file = tmp_path / "ingest.token"
+    tok_file.write_text(fixture_bearer + "\n", encoding="utf-8")
+    monkeypatch.setattr(klicky_scout.egress, "public_host", lambda host, resolve=None: host == "klickymart.com")
+
+    seen_auth: list[str | None] = []
+
+    class _FakeResp:
+        def __init__(self, body: bytes):
+            self._buf = io.BytesIO(body)
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_open_ok(req, timeout_s=15.0):
+        seen_auth.append(req.get_header("Authorization"))
+        return _FakeResp(b'{"bucket":"conflict","domain":"c1.example"}\n{"bucket":"spotcheck","domain":"skip.example"}\n')
+
+    monkeypatch.setattr(klicky_scout, "_open_work_feed_url", fake_open_ok)
+    assert klicky_scout.load_work_feed_domains("https://klickymart.com/submit/swarm-work.ndjson", token_file=str(tok_file)) == ["c1.example"]
+    assert seen_auth == [f"Bearer {fixture_bearer}"]
+
+    def fake_open_err(req, timeout_s=15.0):
+        raise urllib.error.HTTPError(req.full_url, 502, f"bad gateway {fixture_bearer}", {}, io.BytesIO(fixture_bearer.encode()))
+
+    monkeypatch.setattr(klicky_scout, "_open_work_feed_url", fake_open_err)
+    with pytest.raises(RuntimeError) as exc_info:
+        klicky_scout.load_work_feed_domains("https://klickymart.com/submit/swarm-work.ndjson", token_file=str(tok_file))
+    assert fixture_bearer not in str(exc_info.value)
+
+    # Redirect handler blocks private IPs / http downgrades and strips Authorization cross-origin.
+    handler = klicky_scout._SafeHttpsRedirectHandler()
+    orig_req = urllib.request.Request("https://klickymart.com/submit/swarm-work.ndjson", headers={"Authorization": f"Bearer {fixture_bearer}"})
+    with pytest.raises(egress.EgressRefused):
+        handler.redirect_request(orig_req, None, 302, "Found", {}, "https://127.0.0.1/secret")
+    with pytest.raises(egress.EgressRefused):
+        handler.redirect_request(orig_req, None, 302, "Found", {}, "http://klickymart.com/plain")
+    monkeypatch.setattr(klicky_scout.egress, "public_host", lambda host, resolve=None: host in {"klickymart.com", "other.example"})
+    cross = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://other.example/work.ndjson")
+    assert cross is not None
+    assert cross.get_header("Authorization") is None
+
+
+def test_run_cycle_priority_needs_then_work_feed_then_domains_and_soft_fail(tmp_path, capsys, monkeypatch):
+    key = _key(tmp_path)
+    capsys.readouterr()
+    requester = bip340.generate_secret_bytes()
+    need = _sign_need(requester, "need.example", 1796605555)
+    monkeypatch.setattr(publish_relay, "fetch_events", lambda *a, **k: [need])
+    monkeypatch.setattr(publish_relay, "_ws_publish", lambda *a, **k: (_ for _ in ()).throw(AssertionError("write socket")))
+    monkeypatch.setattr(klicky_scout.egress, "public_host", lambda host, resolve=None: str(host).endswith(".example") or host == "klickymart.com")
+
+    observed: list[str] = []
+    monkeypatch.setattr(klicky_scout, "observe_domain", lambda d, *_a: observed.append(d) or _record(d))
+
+    feed_file = tmp_path / "swarm-work.ndjson"
+    feed_file.write_text(
+        "\n".join([
+            json.dumps({"bucket": "slack", "domain": "slack.example"}),
+            json.dumps({"bucket": "spotcheck", "domain": "spot.example"}),
+            json.dumps({"bucket": "conflict", "domain": "conflict.example"}),
+            json.dumps({"bucket": "slack", "domain": "fresh.example"}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    domains_file = tmp_path / "domains.txt"
+    domains_file.write_text("maint.example\n", encoding="utf-8")
+    state_path = tmp_path / "prio-state.json"
+    now = int(__import__("time").time())
+    state_path.write_text(json.dumps({
+        "v": 1,
+        "cooldown": {},
+        "last_observation": {"fresh.example": now - 60},
+        "skip_backoff": {},
+        "needs_since": 0,
+        "handled_need_ids": [],
+        "deferred_needs": [],
+    }))
+
+    rc = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--watch-needs",
+        "--relay", "ws://127.0.0.1:9",
+        "--work-feed", str(feed_file),
+        "--domains-file", str(domains_file),
+        "--max-domains-per-cycle", "3",
+        "--state", str(state_path),
+        "--out-dir", str(tmp_path / "prio-out"),
+    ))
+    assert rc == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["mode"] == "dry-run"
+    assert summary["observed"] == ["need.example", "conflict.example", "slack.example"]
+    assert observed == ["need.example", "conflict.example", "slack.example"]
+    assert "fresh.example" not in observed
+    assert "spot.example" not in observed
+
+    # Remote work-feed 5xx fails soft in run_cycle and still runs --domains-file without leaking token.
+    observed.clear()
+    fixture_soft = "km-soft-fail-fixture-999"
+    tok_file = tmp_path / "soft.token"
+    tok_file.write_text(fixture_soft + "\n", encoding="utf-8")
+    monkeypatch.setattr(klicky_scout, "_open_work_feed_url", lambda *a, **k: (_ for _ in ()).throw(RuntimeError(f"503 {fixture_soft}")))
+    rc_soft = klicky_crawl.main(_base(
+        tmp_path, key,
+        "--work-feed", "https://klickymart.com/submit/swarm-work.ndjson",
+        "--token-file", str(tok_file),
+        "--domains-file", str(domains_file),
+        "--state", str(tmp_path / "soft-state.json"),
+        "--out-dir", str(tmp_path / "soft-out"),
+    ))
+    assert rc_soft == 0
+    captured = capsys.readouterr()
+    assert fixture_soft not in captured.out and fixture_soft not in captured.err
+    assert "skip work-feed: RuntimeError" in captured.err
+    assert json.loads(captured.out)["observed"] == ["maint.example"]

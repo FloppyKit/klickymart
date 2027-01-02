@@ -7,12 +7,16 @@ Kind 30425 is the freshness need (not 420). Kind 1426 is the fulfillment (not 42
 from __future__ import annotations
 
 import fcntl
+import ipaddress
 import json
 import os
 import re
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,8 +34,12 @@ _DOMAIN_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _CTRL = re.compile(r"[\r\n\x00-\x1f]")
 _HANDLED_CAP = 5000
+_SKIP_BACKOFF_CAP = 5000
 _DEFERRED_CAP = 200
 _SINCE_OVERLAP_S = 600
+_WORK_FEED_MAX_BYTES = 2 * 1024 * 1024
+_WORK_FEED_MAX_DOMAINS = 100
+_WORK_FEED_BUCKETS = {"conflict", "slack"}
 
 
 class LockBusy(Exception):
@@ -262,17 +270,39 @@ def fulfillment_event(seckey: bytes, scout_pk: str, need: dict, record_id: str, 
 
 def load_state(path: str) -> dict:
     if not os.path.exists(path):
-        return {"v": 1, "cooldown": {}, "last_observation": {}, "needs_since": 0, "handled_need_ids": [], "deferred_needs": []}
+        return _blank_state()
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict) or data.get("v") != 1:
         raise ValueError("scout state file is not v1")
     data.setdefault("cooldown", {})
     data.setdefault("last_observation", {})
+    if not isinstance(data.get("skip_backoff"), dict):
+        data["skip_backoff"] = {}
     data.setdefault("needs_since", 0)
     data.setdefault("handled_need_ids", [])
     data.setdefault("deferred_needs", [])
     return data
+
+
+def prune_skip_backoff(backoff: dict[str, Any] | None, now: int) -> dict[str, int]:
+    """Drop expired skip_backoff entries (<= now) and cap size deterministically (oldest dropped)."""
+    cleaned: dict[str, int] = {}
+    if isinstance(backoff, dict):
+        for raw_domain, raw_exp in backoff.items():
+            if not isinstance(raw_domain, str) or isinstance(raw_exp, bool) or not isinstance(raw_exp, (int, float)):
+                continue
+            domain = raw_domain.strip().lower()
+            exp = int(raw_exp)
+            if not domain or exp <= now:
+                continue
+            prev = cleaned.get(domain)
+            if prev is None or exp > prev:
+                cleaned[domain] = exp
+    if len(cleaned) > _SKIP_BACKOFF_CAP:
+        kept = sorted(cleaned.items(), key=lambda kv: (-kv[1], kv[0]))[:_SKIP_BACKOFF_CAP]
+        cleaned = dict(kept)
+    return cleaned
 
 
 def trim_handled(ids: list[str]) -> list[str]:
@@ -299,10 +329,12 @@ def remember_handled(ids: list[str], need_id: str) -> list[str]:
     return ids
 
 
-def save_state(path: str, state: dict) -> None:
+def save_state(path: str, state: dict, now: int | None = None) -> None:
+    now_ts = int(time.time()) if now is None else int(now)
     state["handled_need_ids"] = trim_handled(list(state.get("handled_need_ids") or []))
     deferred = list(state.get("deferred_needs") or [])[-_DEFERRED_CAP:]
     state["deferred_needs"] = deferred
+    state["skip_backoff"] = prune_skip_backoff(state.get("skip_backoff"), now_ts)
     _atomic_write_text(path, json.dumps(state, sort_keys=True, indent=2) + "\n")
 
 
@@ -371,14 +403,202 @@ def scout_need_filter(since: int, authors: list[str] | None) -> dict:
     return filt
 
 
+def _strip_query_token(url: str) -> str:
+    sp = urllib.parse.urlsplit(url)
+    if not sp.query:
+        return url
+    kept = []
+    for part in sp.query.split("&"):
+        name = part.split("=", 1)[0].lower()
+        if name in {"token", "access_token", "auth"}:
+            continue
+        kept.append(part)
+    return urllib.parse.urlunsplit((sp.scheme, sp.netloc, sp.path, "&".join(kept), ""))
+
+
+def validate_work_feed_source(feed: str) -> tuple[bool, str]:
+    """Validate --work-feed as either an existing local file path or a public https:// URL."""
+    raw = (feed or "").strip()
+    if not raw:
+        raise ValueError("--work-feed must not be empty")
+    sp = urllib.parse.urlsplit(raw)
+    is_url = "://" in raw or (bool(sp.scheme) and len(sp.scheme) > 1)
+    if is_url:
+        if sp.scheme.lower() != "https":
+            raise ValueError("--work-feed remote URL must use https://")
+        if sp.username or sp.password:
+            raise ValueError("--work-feed URL must not contain credentials")
+        host = (sp.hostname or "").strip().lower().rstrip(".")
+        if not host:
+            raise ValueError("--work-feed URL must include a hostname")
+        if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")):
+            raise ValueError("--work-feed host is not public")
+        bare = host.strip("[]")
+        try:
+            ipaddress.ip_address(bare)
+        except ValueError:
+            pass
+        else:
+            if not egress._addr_public(bare):
+                raise ValueError("--work-feed host is not public")
+        return True, _strip_query_token(raw)
+    path = os.path.expanduser(raw)
+    if not os.path.isfile(path):
+        raise ValueError("--work-feed file not found")
+    try:
+        with open(path, "rb"):
+            pass
+    except OSError:
+        raise ValueError("--work-feed file is not readable") from None
+    return False, path
+
+
+def _read_token_file(token_file: str) -> str:
+    raw_path = (token_file or "").strip()
+    if not raw_path:
+        raise ValueError("--token-file must be a readable file path")
+    path = os.path.expanduser(raw_path)
+    if not os.path.isfile(path):
+        raise ValueError("--token-file must be a readable file path")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            token = f.read().strip()
+    except OSError:
+        raise ValueError("--token-file is not readable") from None
+    if not token:
+        raise ValueError("--token-file is empty")
+    return token
+
+
+class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse non-HTTPS or private-IP redirects and strip Authorization across origins."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        sp_new = urllib.parse.urlsplit(resolved)
+        if sp_new.scheme.lower() != "https" or sp_new.username or sp_new.password:
+            raise egress.EgressRefused("work-feed redirect must be https:// without credentials")
+        egress.egress_check(resolved)
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is None:
+            return None
+        sp_old = urllib.parse.urlsplit(req.full_url)
+        old_origin = (sp_old.scheme.lower(), (sp_old.hostname or "").lower(), sp_old.port or 443)
+        new_origin = (sp_new.scheme.lower(), (sp_new.hostname or "").lower(), sp_new.port or 443)
+        if old_origin != new_origin:
+            new_req.remove_header("Authorization")
+            new_req.headers.pop("Authorization", None)
+            new_req.unredirected_hdrs.pop("Authorization", None)
+        return new_req
+
+
+def _open_work_feed_url(req: urllib.request.Request, timeout_s: float):
+    opener = urllib.request.build_opener(_SafeHttpsRedirectHandler())
+    return opener.open(req, timeout=timeout_s)
+
+
+def load_work_feed_domains(
+    feed: str,
+    token_file: str | None = None,
+    timeout_s: float = 15.0,
+    max_domains: int = 100,
+) -> list[str]:
+    """Load up to max_domains (<=100) canonical domains from conflict/slack work-feed items."""
+    is_remote, target = validate_work_feed_source(feed)
+    token = _read_token_file(token_file) if token_file is not None else None
+    cap = max(0, min(int(max_domains), _WORK_FEED_MAX_DOMAINS))
+    if cap == 0:
+        return []
+    if not is_remote:
+        with open(target, "rb") as f:
+            raw_bytes = f.read(_WORK_FEED_MAX_BYTES + 1)
+        if len(raw_bytes) > _WORK_FEED_MAX_BYTES:
+            raise ValueError("work feed exceeds size cap")
+        text = raw_bytes.decode("utf-8", "replace")
+    else:
+        egress.egress_check(target)
+        req = urllib.request.Request(target, headers={"Accept": "application/x-ndjson"})
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with _open_work_feed_url(req, timeout_s=float(timeout_s)) as resp:
+                raw_bytes = resp.read(_WORK_FEED_MAX_BYTES + 1)
+        except Exception as exc:
+            raise RuntimeError(f"work feed fetch failed: {type(exc).__name__}") from None
+        finally:
+            token = None
+        if len(raw_bytes) > _WORK_FEED_MAX_BYTES:
+            raise RuntimeError("work feed exceeds size cap")
+        text = raw_bytes.decode("utf-8", "replace")
+
+    conflicts: list[str] = []
+    slacks: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        bucket = obj.get("bucket")
+        if bucket not in _WORK_FEED_BUCKETS:
+            continue
+        raw_domain = obj.get("domain")
+        if not isinstance(raw_domain, str):
+            continue
+        try:
+            domain = validate_domain(raw_domain)
+        except ValueError:
+            continue
+        if domain.startswith("www.") or not _DOMAIN_RE.fullmatch(domain):
+            continue
+        if bucket == "conflict":
+            conflicts.append(domain)
+        else:
+            slacks.append(domain)
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for domain in conflicts + slacks:
+        if domain in seen:
+            continue
+        seen.add(domain)
+        out.append(domain)
+        if len(out) >= cap:
+            break
+    return out
+
+
 def _blank_state() -> dict:
-    return {"v": 1, "cooldown": {}, "last_observation": {}, "needs_since": 0, "handled_need_ids": [], "deferred_needs": []}
+    return {
+        "v": 1,
+        "cooldown": {},
+        "last_observation": {},
+        "skip_backoff": {},
+        "needs_since": 0,
+        "handled_need_ids": [],
+        "deferred_needs": [],
+    }
+
+
+def _job_sort_key(job: dict) -> tuple:
+    if job.get("id"):
+        return (0, int(job.get("created_at") or 0), job["domain"])
+    tier = int(job.get("_tier", 2))
+    if tier == 1:
+        return (1, int(job.get("_seq", 0)), job["domain"])
+    return (2, int(job.get("created_at") or 0), job["domain"])
 
 
 def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blocklist: set[str]) -> tuple[int, dict]:
     now = int(time.time())
     state_path = args.state or os.path.join(args.out_dir, "scout-state.json")
     state = load_state(state_path)
+    skip_backoff = state.setdefault("skip_backoff", {})
+    egress_backoff_s = int(getattr(args, "egress_backoff_s", 86400))
     handled = trim_handled(list(state.get("handled_need_ids") or []))
     needs_since = int(state.get("needs_since") or 0)
     allow = load_allow(args.allow_requesters) if args.allow_requesters else None
@@ -411,22 +631,64 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
         if cur is None or int(item.get("created_at") or 0) < int(cur.get("created_at") or 0):
             jobs[item["domain"]] = item
     freshness_s = int(args.freshness_days) * 86400
+    work_feed = getattr(args, "work_feed", None)
+    if work_feed:
+        try:
+            wf_domains = load_work_feed_domains(
+                work_feed,
+                token_file=getattr(args, "token_file", None),
+                timeout_s=args.timeout,
+            )
+        except Exception as e:
+            print(f"skip work-feed: {type(e).__name__}", file=sys.stderr)
+            wf_domains = []
+        for idx, domain in enumerate(wf_domains):
+            if domain in jobs:
+                continue
+            last = int((state.get("last_observation") or {}).get(domain) or 0)
+            if last and now - last < freshness_s:
+                continue
+            jobs[domain] = {
+                "domain": domain,
+                "id": None,
+                "pubkey": None,
+                "created_at": now,
+                "scope": "checkout",
+                "_tier": 1,
+                "_seq": idx,
+            }
     for domain in load_domains(args):
         if domain in jobs:
             continue
         last = int((state.get("last_observation") or {}).get(domain) or 0)
         if last and now - last < freshness_s:
             continue
-        jobs[domain] = {"domain": domain, "id": None, "pubkey": None, "created_at": now, "scope": "checkout"}
+        jobs[domain] = {
+            "domain": domain,
+            "id": None,
+            "pubkey": None,
+            "created_at": now,
+            "scope": "checkout",
+            "_tier": 2,
+            "_seq": 0,
+        }
 
-    ordered = sorted(jobs.values(), key=lambda j: (0 if j.get("id") else 1, int(j.get("created_at") or 0), j["domain"]))
+    ordered = sorted(jobs.values(), key=_job_sort_key)
     selected: list[dict] = []
     deferred: list[dict] = []
     skipped: list[dict] = []
     for job in ordered:
         domain = job["domain"]
+        if not job.get("id"):
+            raw_exp = skip_backoff.get(domain)
+            backoff_until = int(raw_exp) if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool) else 0
+            if backoff_until > now:
+                skipped.append({"domain": domain, "reason": "backoff"})
+                continue
         reason = domain_safety(domain, blocklist)
         if reason:
+            if reason == "egress":
+                skip_backoff[domain] = now + egress_backoff_s
             skipped.append({"domain": domain, "reason": reason})
             if job.get("id"):
                 remember_handled(handled, job["id"])
@@ -454,6 +716,10 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
             content = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
             record_ev = sign_event(seckey, KIND_SITE, tags, content, args.created_at)
         except Exception as e:
+            state.setdefault("cooldown", {})[domain] = now
+            raw_prev = skip_backoff.get(domain)
+            prev_ts = int(raw_prev) if isinstance(raw_prev, (int, float)) and not isinstance(raw_prev, bool) else 0
+            skip_backoff[domain] = max(prev_ts, now + int(args.domain_cooldown_s))
             skipped.append({"domain": domain, "reason": f"observation:{type(e).__name__}"})
             if job.get("id"):
                 deferred.append(job)
@@ -471,7 +737,7 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
     if events:
         _atomic_write_text(out_events, "".join(json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n" for ev in events))
     # Cooldowns hit disk before any relay write so a crash mid-publish cannot re-crawl the same shop.
-    save_state(state_path, state)
+    save_state(state_path, state, now=now)
     published = 0
     failed = 0
     if args.publish and events:
@@ -490,7 +756,7 @@ def run_cycle(args, seckey: bytes, scout_pk: str, ua: str, ua_token: str, blockl
     state["handled_need_ids"] = handled
     state["deferred_needs"] = deferred
     state["needs_since"] = needs_since
-    save_state(state_path, state)
+    save_state(state_path, state, now=now)
     summary = {
         "mode": "publish" if args.publish else "dry-run",
         "observed": observed,
@@ -546,16 +812,23 @@ def cmd_scout(args) -> int:
         raise ValueError("pass --once or --interval-s")
     if args.interval_s is not None and int(args.interval_s) < 30:
         raise ValueError("--interval-s must be at least 30")
-    if not args.watch_needs and not args.domains and not args.domains_file:
-        raise ValueError("pass --watch-needs and/or --domains/--domains-file")
+    if not args.watch_needs and not args.domains and not args.domains_file and not getattr(args, "work_feed", None):
+        raise ValueError("pass --watch-needs, --work-feed, and/or --domains/--domains-file")
     if not args.out_dir:
         raise ValueError("--out-dir is required")
     if int(args.max_domains_per_cycle) < 1 or int(args.max_domains_per_cycle) > 100:
         raise ValueError("--max-domains-per-cycle must be 1..100")
     if int(args.domain_cooldown_s) < 60:
         raise ValueError("--domain-cooldown-s must be at least 60")
+    egress_backoff_s = int(getattr(args, "egress_backoff_s", 86400))
+    if egress_backoff_s < 3600 or egress_backoff_s > 604800:
+        raise ValueError("--egress-backoff-s must be 3600..604800")
     if int(args.freshness_days) < 1 or int(args.freshness_days) > 3650:
         raise ValueError("--freshness-days must be 1..3650")
+    if getattr(args, "work_feed", None) is not None:
+        validate_work_feed_source(args.work_feed)
+    if getattr(args, "token_file", None) is not None:
+        _read_token_file(args.token_file)
     relays = [publish_relay.validate_relay_url(r) for r in (args.relay or [])]
     args.relay = relays
     if args.watch_needs and not relays:
