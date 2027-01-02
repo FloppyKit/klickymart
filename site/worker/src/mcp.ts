@@ -559,9 +559,30 @@ export function watchTemplate(a: Record<string, unknown>) {
 /** Versions whose basic tools/list + tools/call over plain JSON responses we serve. */
 export const SUPPORTED_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18"];
 
-export type McpHandler = (method: string, params: unknown, id: unknown) => Promise<{ jsonrpc: "2.0"; id: unknown; result?: unknown; error?: { code: number; message: string } }>;
+export type McpHandler = (method: string, params: unknown, id: unknown) => Promise<{ jsonrpc: "2.0"; id: unknown; result?: unknown; error?: { code: number; message: string; data?: Record<string, unknown> } }>;
 
-export function createMcpHandler(deps: {
+/** GO-KM-BEACON-4A: salted-IP limiter context threaded into handleLocalMcpTool and live/write tools. */
+export interface McpDeps {
+  salt?: string;
+  ip?: string | null;
+  productionSaltMissing?: boolean;
+  db?: D1Database;
+  origin?: string;
+}
+
+function gateError(base: { jsonrpc: "2.0"; id: unknown }, status: number, message: string, code?: string) {
+  const limited = status === 429;
+  return {
+    ...base,
+    error: {
+      code: limited ? -32029 : status === 503 ? -32003 : -32603,
+      message,
+      data: { code: code ?? (limited ? "rate_limited" : "not_configured"), retryable: limited, ...(limited ? { retry_after_s: 3600 } : {}) },
+    },
+  };
+}
+
+export function createMcpHandler(deps: McpDeps & {
   runQuery: (sp: URLSearchParams) => Promise<{ body: unknown; filter_ms: number }>;
   getRecord: (domain: string) => Promise<{ body: unknown } | null>;
   findAlternatives?: (args: Record<string, unknown>) => { ok: true; body: unknown } | { ok: false; message: string } | Promise<{ ok: true; body: unknown } | { ok: false; message: string }>;
@@ -571,8 +592,8 @@ export function createMcpHandler(deps: {
   getReviews?: (domain: string) => Promise<unknown>;
   checkDomain?: (domain: string) => Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; message: string }>;
   checkDomainZip?: (domain: string, zip: string | null, opts?: { trust?: string | null; fallback?: string | null }) => Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; message: string }>;
-  landedPrice?: (args: Record<string, unknown>) => Promise<{ ok: true; body: unknown } | { ok: false; message: string }>;
-  findOffers?: (args: Record<string, unknown>) => Promise<{ ok: true; body: unknown } | { ok: false; message: string }>;
+  landedPrice?: (args: Record<string, unknown>) => Promise<{ ok: true; body: unknown } | { ok: false; message: string; status?: number; code?: string }>;
+  findOffers?: (args: Record<string, unknown>) => Promise<{ ok: true; body: unknown } | { ok: false; message: string; status?: number; code?: string }>;
   getCheckoutMap?: (domain: string) => Promise<unknown>;
   recheckDomain?: (domain: string) => Promise<unknown>;
   flagStaleCheckout?: (args: Record<string, unknown>) => Promise<{ status: number; body: Record<string, unknown> }>;
@@ -581,8 +602,6 @@ export function createMcpHandler(deps: {
   arbitrationEnabled?: boolean;
   verifyArbitration?: (args: Record<string, unknown>) => Promise<{ status: number; body: Record<string, unknown> }>;
   buildArbitration?: (args: Record<string, unknown>) => { status: number; body: Record<string, unknown> } | Promise<{ status: number; body: Record<string, unknown> }>;
-  db?: D1Database;
-  origin?: string;
 }): McpHandler {
   return async (method, params, id) => {
     const base = { jsonrpc: "2.0" as const, id };
@@ -679,6 +698,7 @@ export function createMcpHandler(deps: {
       }
       if (p.name === "get_landed_price" && deps.landedPrice) {
         const r = await deps.landedPrice(p.arguments ?? {});
+        if (!r.ok && (r.status === 429 || r.status === 503)) return gateError(base, r.status, r.message, r.code);
         if (!r.ok) return { ...base, error: { code: -32602, message: r.message, data: { retryable: false, hint: "zip is required; give q, gtin, mpn or url" } } };
         const items = (r.body as { items: { title?: string; name?: string; domain?: string; price?: number; currency?: string; url?: string; source?: string; landed?: { est_total?: number | null; est_tax?: number | null; shipping?: { usd?: number | null } }; store?: { indexed?: boolean; co?: number | null; guest?: boolean | null } }[] }).items;
         const hint = items.some((i) => (i as { contribute_hint?: unknown }).contribute_hint) ? "\ncontribute_hint: flag_stale_checkout or submit_store queues a crawler recheck (never public, ranking_weight 0). A signed kind 422 can carry a lud16; tips never move rank." : "";
@@ -687,6 +707,7 @@ export function createMcpHandler(deps: {
       }
       if (p.name === "find_offers" && deps.findOffers) {
         const r = await deps.findOffers(p.arguments ?? {});
+        if (!r.ok && (r.status === 429 || r.status === 503)) return gateError(base, r.status, r.message, r.code);
         if (!r.ok) return { ...base, error: { code: -32602, message: r.message } };
         const rb = r.body as { items: { domain: string; name: string; price: number; currency: string; stock: string | null; url: string }[]; empty_note?: { why: string; one_time_link_card: string; try: string }; pay_filter?: unknown };
         const items = rb.items;
@@ -703,6 +724,10 @@ export function createMcpHandler(deps: {
       }
       if (p.name === "recheck_domain" && deps.recheckDomain) {
         const b = await deps.recheckDomain(String(p.arguments?.domain ?? ""));
+        if (b && typeof b === "object" && "refused" in b && (b as { refused?: boolean }).refused) {
+          const refused = b as unknown as { status: number; error: string; reason: string };
+          return gateError(base, refused.status, refused.reason, refused.error);
+        }
         return { ...base, result: { content: [{ type: "text", text: JSON.stringify(b) }], structuredContent: b } };
       }
       if (p.name === "flag_stale_checkout" && deps.flagStaleCheckout) {
@@ -727,7 +752,7 @@ export function createMcpHandler(deps: {
         return { ...base, result: { content: [{ type: "text", text: JSON.stringify(r.body) }], structuredContent: r.body, isError: r.status >= 400 } };
       }
       if (p.name === "build_stall_event" || p.name === "build_offer_event" || p.name === "submit_stall" || p.name === "submit_offer" || p.name === "list_local_stalls") {
-        const local = await handleLocalMcpTool(p.name, p.arguments ?? {}, { db: deps.db, origin: deps.origin ?? "https://klickymart.com" });
+        const local = await handleLocalMcpTool(p.name, p.arguments ?? {}, { db: deps.db, origin: deps.origin ?? "https://klickymart.com", salt: deps.salt, ip: deps.ip, productionSaltMissing: deps.productionSaltMissing });
         if (!local) return { ...base, error: { code: -32601, message: "unknown tool" } };
         return { ...base, result: { content: [{ type: "text", text: JSON.stringify(local.body) }], structuredContent: local.body, isError: local.isError } };
       }

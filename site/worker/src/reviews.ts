@@ -1,5 +1,7 @@
 import { visibleSql } from "./takedown";
-import { takeAll } from "./ratelimit";
+import { takeAll, type Limit } from "./ratelimit";
+import { ipHash } from "./submissions";
+import type { SaltLimitCtx } from "./stall";
 /** Kind 422 merchant reviews: validation, storage (D1), and reads. Reviews are signed claims, not verified by KlickyMart
  * unless they reference a 421 and carry a payment proof (and even then only the proof is checkable, not the opinion). */
 import { NOSTR_KIND_ACCEPTANCE, NOSTR_KIND_CRAWL_RECORD } from "./nostr-kinds";
@@ -9,6 +11,12 @@ import { utcDay } from "./agent-visits";
 
 export const REVIEW_ATTEMPTS = ["browse", "cart", "checkout", "paid"] as const;
 export const REVIEW_LIMITS = { perPubkeyPerDay: 5, perPubkeyPerDomainPerDay: 1, globalPerDay: 1000, maxContent: 2000, maxFutureS: 600, maxAgeS: 7 * 86400, maxBytes: 16384 };
+/** GO-KM-BEACON-4A: salted-IP daily cap shared by the legacy review branch and the structured experience branch. */
+export const REVIEW_IP_PER_DAY = 30;
+
+export function reviewIpLimit(ip: string, salt: string, now = Date.now()): Limit {
+  return { k: `rv:ip:${ipHash(ip, salt, now) ?? "noip"}:${utcDay(now)}`, limit: REVIEW_IP_PER_DAY, ttlS: 2 * 86400 };
+}
 
 export interface ParsedReview {
   id: string; d: string; pubkey: string; created_at: number; rating: number; rating_max: number;
@@ -54,8 +62,9 @@ export function parseReviewEvent(input: unknown, knownDomain: (d: string) => boo
   return { ok: true, value: { id: ev.id!.toLowerCase(), d, pubkey: ev.pubkey!.toLowerCase(), created_at: ca, rating, rating_max: rmax, attempt: att as ParsedReview["attempt"], pay, fulfillment: ful, proof, content } };
 }
 
-/** Rate limits by pubkey and globally (no IPs). Returns null if allowed. */
-export async function rateLimitCheck(db: D1Database, rv: ParsedReview, now = Date.now()): Promise<{ code: string; message: string } | null> {
+/** Rate limits by pubkey, salted IP, and globally. Returns null if allowed. productionSaltMissing fails closed before any write. */
+export async function rateLimitCheck(db: D1Database, rv: ParsedReview, now = Date.now(), ctx?: SaltLimitCtx): Promise<{ code: string; message: string } | null> {
+  if (ctx?.productionSaltMissing) return { code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" };
   const day = utcDay(now);
   const g = await db.prepare("SELECT COUNT(*) AS n FROM reviews WHERE received_day = ?").bind(day).first<{ n: number }>();
   if ((g?.n ?? 0) >= REVIEW_LIMITS.globalPerDay) return { code: "rate_limited", message: "daily review intake is full; publish to relays and try tomorrow" };
@@ -65,14 +74,17 @@ export async function rateLimitCheck(db: D1Database, rv: ParsedReview, now = Dat
   // KM-008: the counts above are advisory; the decision is an atomic take (re-POSTing a stored review stays idempotent).
   if (await db.prepare("SELECT 1 FROM reviews WHERE id = ?").bind(rv.id).first()) return null;
   // R5-003: one take per event id first, so concurrent copies of one unstored event count once; then specific -> global.
-  const hit = await takeAll(db, [
+  // GO-KM-BEACON-4A: salted-IP sits with the specific caps so throwaway keys cannot drain the global intake.
+  const limits: Limit[] = [
     { k: `rv:ev:${rv.id}`, limit: 1, ttlS: 2 * 86400 },
     { k: `rv:pkd:${rv.pubkey}:${rv.d}:${day}`, limit: REVIEW_LIMITS.perPubkeyPerDomainPerDay, ttlS: 2 * 86400 },
     { k: `rv:pk:${rv.pubkey}:${day}`, limit: REVIEW_LIMITS.perPubkeyPerDay, ttlS: 2 * 86400 },
-    { k: `rv:g:${day}`, limit: REVIEW_LIMITS.globalPerDay, ttlS: 2 * 86400 },
-  ]);
+  ];
+  if (ctx?.ip) limits.push(reviewIpLimit(ctx.ip, ctx.salt, now));
+  limits.push({ k: `rv:g:${day}`, limit: REVIEW_LIMITS.globalPerDay, ttlS: 2 * 86400 });
+  const hit = await takeAll(db, limits);
   if (hit?.k.startsWith("rv:ev:")) return null; // a concurrent copy of this same event already holds the quota; insert is idempotent
-  if (hit) return { code: "rate_limited", message: hit.k.startsWith("rv:pkd") ? "one review per key per merchant per day" : hit.k.startsWith("rv:g") ? "daily review intake is full; publish to relays and try tomorrow" : `max ${REVIEW_LIMITS.perPubkeyPerDay} reviews per key per day` };
+  if (hit) return { code: "rate_limited", message: hit.k.startsWith("rv:pkd") ? "one review per key per merchant per day" : hit.k.startsWith("rv:ip:") ? `max ${REVIEW_IP_PER_DAY} reviews per network per day` : hit.k.startsWith("rv:g") ? "daily review intake is full; publish to relays and try tomorrow" : `max ${REVIEW_LIMITS.perPubkeyPerDay} reviews per key per day` };
   return null;
 }
 

@@ -11,9 +11,11 @@
  */
 import { NOSTR_KIND_OFFER, NOSTR_KIND_STALL } from "./nostr-kinds";
 import { verifyNostrEvent } from "./nostr-verify";
-import { fieldLink, fieldText, SLUG } from "./stall";
+import { fieldLink, fieldText, SLUG, type SaltLimitCtx } from "./stall";
 import type { StallCard } from "./stall";
 import { normalizeCategory, parseOfferTags } from "./categories";
+import { takeAll, utcDayOf, type Limit } from "./ratelimit";
+import { ipHash } from "./submissions";
 
 /** The content keys an offer may carry, in display order. `note` and `link` are the optional ones. */
 export const OFFER_FIELDS = ["name", "price", "note", "link"] as const;
@@ -253,14 +255,39 @@ export async function offersForCards(db: D1Database | undefined, cards: StallCar
 
 export interface OfferResult { status: number; body: Record<string, unknown> }
 
+/** GO-KM-BEACON-4A: closes the throwaway-key / new-stall bypass of the 20-offer card cap. */
+export const OFFER_RATE = { perIpPerDay: 60, perPubkeyPerDay: 50, globalPerDay: 2000 } as const;
+
+export function offerSubmitLimits(ipBucket: string | null, pubkey: string, nowMs = Date.now()): Limit[] {
+  const day = utcDayOf(nowMs);
+  const ttlS = 2 * 86400;
+  const out: Limit[] = [];
+  if (ipBucket) out.push({ k: `offer:ip:${ipBucket}:${day}`, limit: OFFER_RATE.perIpPerDay, ttlS });
+  out.push({ k: `offer:pk:${pubkey}:${day}`, limit: OFFER_RATE.perPubkeyPerDay, ttlS });
+  out.push({ k: `offer:g:${day}`, limit: OFFER_RATE.globalPerDay, ttlS });
+  return out;
+}
+
 const rejected = (code: string, message: string): OfferResult => ({ status: 400, body: { ok: false, status: "rejected", reason: message, error: { code, message } } });
+const notConfigured = (): OfferResult => ({ status: 503, body: { ok: false, status: "rejected", reason: "rate-limit salt not configured", error: { code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" } } });
 
 /** POST /local/offer: one signed kind 30421 on the signer's own stored stall, nothing else. The four fields (plus the
  *  category and the tags) are never accepted as an unsigned form post. */
-export async function submitOffer(db: D1Database | undefined, input: unknown): Promise<OfferResult> {
+export async function submitOffer(db: D1Database | undefined, input: unknown, ctx?: SaltLimitCtx): Promise<OfferResult> {
+  if (ctx?.productionSaltMissing) return notConfigured();
   const p = parseOfferEvent(input);
   if (!p.ok) return rejected(p.code, p.message);
   if (!db) return { status: 503, body: { ok: false, status: "rejected", reason: "storage is not configured", error: { code: "storage_unavailable", message: "storage is not configured" } } };
+  if (ctx) {
+    const nowMs = ctx.nowMs ?? Date.now();
+    const bucket = ctx.ip ? (ipHash(ctx.ip, ctx.salt, nowMs) ?? "noip") : null;
+    const hit = await takeAll(db, offerSubmitLimits(bucket, p.value.offer.pubkey, nowMs), Math.floor(nowMs / 1000));
+    if (hit) {
+      const scope = hit.k.includes(":ip:") ? "network" : hit.k.includes(":pk:") ? "key" : "day";
+      const message = scope === "network" ? `max ${hit.limit} per network per day` : scope === "key" ? `max ${hit.limit} per key per day` : `max ${hit.limit} per day`;
+      return { status: 429, body: { ok: false, status: "rejected", reason: "rate_limited", error: { code: "rate_limited", message }, retry_after_s: 86400 } };
+    }
+  }
   const r = await storeStallOffer(db, p.value);
   if (!r.ok) return rejected(r.code, r.message);
   return { status: 200, body: { ok: true, status: r.outcome, offer: offerItem(p.value.offer) } };

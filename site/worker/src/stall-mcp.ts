@@ -8,6 +8,7 @@ import { itemFilter, listLocalItems } from "./items";
 import { cardKey, OFFER_LIMITS, offersForCards, offerItem, parseOfferEvent, submitOffer } from "./offer";
 import {
   fieldLink, fieldText, HEX64, listStallCards, parseStallEvent, SLUG, stallItem, STALL_LIMITS, submitStall,
+  type SaltLimitCtx,
 } from "./stall";
 
 /** Same sentence as LOCAL_WALL. Duplicated here so this module does not import the page renderer (that file imports MCP). */
@@ -268,7 +269,7 @@ function eventGate(args: unknown, maxBytes: number): { ok: true; event: unknown;
   return { ok: true, event: a.event, dry: a.dry_run === true };
 }
 
-export async function submitStallTool(db: D1Database | undefined, args: unknown, origin: string): Promise<ToolOut> {
+export async function submitStallTool(db: D1Database | undefined, args: unknown, origin: string, ctx?: SaltLimitCtx): Promise<ToolOut> {
   const g = eventGate(args, STALL_LIMITS.maxBytes);
   if (!g.ok) return g.out;
   if (g.dry) {
@@ -276,11 +277,11 @@ export async function submitStallTool(db: D1Database | undefined, args: unknown,
     if (!p.ok) return rejected(p.code, p.message);
     return { isError: false, body: { ok: true, status: "valid_dry_run", card: stallItem(p.value.card) } };
   }
-  const r = await submitStall(db, g.event);
+  const r = await submitStall(db, g.event, ctx);
   return { isError: r.status >= 400, body: { ...r.body, url: `${origin}/local`, relay_note: RELAY_NOTE } };
 }
 
-export async function submitOfferTool(db: D1Database | undefined, args: unknown, origin: string): Promise<ToolOut> {
+export async function submitOfferTool(db: D1Database | undefined, args: unknown, origin: string, ctx?: SaltLimitCtx): Promise<ToolOut> {
   const g = eventGate(args, OFFER_LIMITS.maxBytes);
   if (!g.ok) return g.out;
   if (g.dry) {
@@ -288,7 +289,7 @@ export async function submitOfferTool(db: D1Database | undefined, args: unknown,
     if (!p.ok) return rejected(p.code, p.message);
     return { isError: false, body: { ok: true, status: "valid_dry_run", offer: offerItem(p.value.offer) } };
   }
-  const r = await submitOffer(db, g.event);
+  const r = await submitOffer(db, g.event, ctx);
   return { isError: r.status >= 400, body: { ...r.body, url: `${origin}/local/items`, relay_note: RELAY_NOTE } };
 }
 
@@ -345,11 +346,14 @@ export async function listLocalStallsTool(db: D1Database | undefined, args: unkn
   };
 }
 
-export async function handleLocalMcpTool(name: string, args: unknown, deps: { db?: D1Database; origin: string }): Promise<ToolOut | null> {
+export async function handleLocalMcpTool(name: string, args: unknown, deps: { db?: D1Database; origin: string; salt?: string; ip?: string | null; productionSaltMissing?: boolean }): Promise<ToolOut | null> {
+  const ctx: SaltLimitCtx | undefined = deps.salt !== undefined || deps.productionSaltMissing
+    ? { salt: deps.salt ?? "", ip: deps.ip ?? null, productionSaltMissing: deps.productionSaltMissing }
+    : undefined;
   if (name === "build_stall_event") return buildStallEvent(args, deps.origin);
   if (name === "build_offer_event") return buildOfferEvent(args, deps.origin);
-  if (name === "submit_stall") return submitStallTool(deps.db, args, deps.origin);
-  if (name === "submit_offer") return submitOfferTool(deps.db, args, deps.origin);
+  if (name === "submit_stall") return submitStallTool(deps.db, args, deps.origin, ctx);
+  if (name === "submit_offer") return submitOfferTool(deps.db, args, deps.origin, ctx);
   if (name === "list_local_stalls") return listLocalStallsTool(deps.db, args);
   return null;
 }

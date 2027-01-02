@@ -1,10 +1,20 @@
-import { takeAll } from "./ratelimit";
+import { takeAll, type Limit } from "./ratelimit";
+import { ipHash } from "./submissions";
+import type { SaltLimitCtx } from "./stall";
 /** GO D9: on-demand recheck of one indexed store. Re-reads robots.txt (honest UA) and the home page status only.
  * Limits: at most 1 live recheck per domain per 10 minutes (else the cached result plus next_allowed_at) and 60 per hour overall.
  * Only domains already in the index; never follows links, never submits anything. */
 export const RECHECK_UA = "FloppyKitMapBot/0.2 Agent/KlickyBot (+https://klickymart.com/bot; bot@klickymart.com)";
 export const RECHECK_TOKEN = "floppykitmapbot"; // KM-016: same token as the crawler, NIP-05 checker and docs
 export const PER_DOMAIN_S = 600, GLOBAL_PER_HOUR = 60;
+/** GO-KM-BEACON-4A: one script cannot exhaust the 60/hour outbound budget. */
+export const RECHECK_IP_PER_HOUR = 10;
+
+export function recheckIpLimit(ip: string, salt: string, nowS: number): Limit {
+  return { k: `rc:ip:${ipHash(ip, salt, nowS * 1000) ?? "noip"}:${Math.floor(nowS / 3600)}`, limit: RECHECK_IP_PER_HOUR, ttlS: 7200 };
+}
+
+export type RecheckRefusal = { refused: true; status: 429 | 503; error: "rate_limited" | "not_configured"; reason: string; domain: string; live: false; next_allowed_at?: string };
 
 /** Minimal robots.txt evaluation for one path: the group naming our token, else '*'. Longest match wins; Allow wins ties. */
 export function robotsAllows(txt: string, token: string, path = "/"): { allows: boolean; line: string | null } {
@@ -29,15 +39,22 @@ export function robotsAllows(txt: string, token: string, path = "/"): { allows: 
 }
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
-export async function recheck(db: D1Database, domain: string, now: number, fetcher: Fetcher = fetch) {
+export async function recheck(db: D1Database, domain: string, now: number, fetcher: Fetcher = fetch, ctx?: SaltLimitCtx) {
+  if (ctx?.productionSaltMissing) return { refused: true, status: 503, error: "not_configured", reason: "rate-limit salt (SUBMIT_SALT) not configured", domain, live: false } satisfies RecheckRefusal;
   const last = await db.prepare("SELECT * FROM rechecks WHERE domain = ? ORDER BY ts DESC LIMIT 1").bind(domain).first<Record<string, unknown>>();
   const cached = (why: string) => ({ domain, live: false, reason: why, result: last ?? null, next_allowed_at: new Date(((last?.ts as number) ?? now) * 1000 + PER_DOMAIN_S * 1000).toISOString() });
   if (last && now - (last.ts as number) < PER_DOMAIN_S) return cached("rate-limit: 1 recheck per domain per 10 minutes");
   const n = await db.prepare("SELECT COUNT(*) AS n FROM rechecks WHERE ts > ?").bind(now - 3600).first<{ n: number }>();
   if ((n?.n ?? 0) >= GLOBAL_PER_HOUR) return { ...cached("rate-limit: 60 rechecks per hour overall"), next_allowed_at: new Date((now + 300) * 1000).toISOString() };
   // KM-008/KIMI-011: atomic takes so parallel callers cannot all pass the read above.
+  // GO-KM-BEACON-4A: salted-IP first, so one network cannot drain the global outbound budget. IP refusal is a hard 429
+  // (no fetch). Domain and global refusals keep the cached-result shape.
   try {
-    const hit = await takeAll(db, [{ k: `rc:d:${domain}:${Math.floor(now / PER_DOMAIN_S)}`, limit: 1, ttlS: 2 * PER_DOMAIN_S }, { k: `rc:g:${Math.floor(now / 3600)}`, limit: GLOBAL_PER_HOUR, ttlS: 7200 }], now);
+    const limits: Limit[] = [];
+    if (ctx?.ip) limits.push(recheckIpLimit(ctx.ip, ctx.salt, now));
+    limits.push({ k: `rc:d:${domain}:${Math.floor(now / PER_DOMAIN_S)}`, limit: 1, ttlS: 2 * PER_DOMAIN_S }, { k: `rc:g:${Math.floor(now / 3600)}`, limit: GLOBAL_PER_HOUR, ttlS: 7200 });
+    const hit = await takeAll(db, limits, now);
+    if (hit?.k.startsWith("rc:ip:")) return { refused: true, status: 429, error: "rate_limited", reason: `max ${RECHECK_IP_PER_HOUR} rechecks per hour per network`, domain, live: false, next_allowed_at: new Date((now + 3600) * 1000).toISOString() } satisfies RecheckRefusal;
     if (hit) return cached(hit.k.startsWith("rc:d") ? "rate-limit: 1 recheck per domain per 10 minutes" : "rate-limit: 60 rechecks per hour overall");
   } catch { /* migration pending: fall back to the read check */ }
   const base = `https://${domain.split(".").length > 2 ? "" : "www."}${domain}`;

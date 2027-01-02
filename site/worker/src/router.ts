@@ -73,9 +73,9 @@ import { negotiateHome, planEdgeCache, readEdgeCache, writeEdgeCache } from "./e
 import { withRequestMemoScope } from "./request-memo";
 import { relayList, checkProof, bindProof, INGEST_NOTE, type Ev } from "./relay-ingest";
 import { storeBindings } from "./pay-binding";
-import { take, takeAll } from "./ratelimit";
+import { take, takeAll, utcDayOf, type Limit } from "./ratelimit";
 import { canonPay } from "./vocab";
-import { getReviews, parseReviewEvent, rateLimitCheck, storeReview, REVIEW_LIMITS } from "./reviews";
+import { getReviews, parseReviewEvent, rateLimitCheck, reviewIpLimit, storeReview, REVIEW_IP_PER_DAY, REVIEW_LIMITS } from "./reviews";
 import { crawlerPubkeyHexFromSnapshot } from "./crawler-pubkey";
 import { NOSTR_KIND_CRAWL_RECORD as K31420 } from "./nostr-kinds";
 import { agentStats, clientInfoName, mcpVisitPath, recordAgentVisit, visitsToday, utcDay } from "./agent-visits";
@@ -84,11 +84,11 @@ import { landscapeFromSnapshot, landscapeFormulaInputs } from "./landscape-metri
 import { NOSTR_KIND_CRAWL_RECORD, NOSTR_KIND_STORE_SUGGESTION } from "./nostr-kinds";
 import { handleDnsClaim, claimStatus, claimLine, CLAIM_FLOAT_TOKEN } from "./dns-claim";
 import { handlePageClaim } from "./page-claim";
-import { listStallCards, stallItem, submitStall, submitStallFollows, STALL_LIMITS } from "./stall";
+import { listStallCards, stallItem, submitStall, submitStallFollows, STALL_LIMITS, type SaltLimitCtx } from "./stall";
 import { areaPick, metroLabel, resolveCityOrMetro, zipToNearestMetro } from "./areas";
 import { cardKey, offersForCards, submitOffer, OFFER_LIMITS } from "./offer";
 import { itemFilter, listLocalItems } from "./items";
-import { setQueueStatus } from "./submissions";
+import { ipHash, setQueueStatus } from "./submissions";
 import { computeTrustTiers, exportQueue, getSubmission, meetsMinTrust, parseSuggestionEvent, queuedStatus, submitStore, tierBadgeHtml, tierFields, TIERS, TRUST_RULES, type SubmitInput, type TrustInfo } from "./submissions";
 import {
   renderHome,
@@ -157,6 +157,17 @@ export const payFilterBlock = (origin: string, pays: string[], total: number) =>
 };
 export const isProduction = (env: { ENVIRONMENT?: string; SITE_ORIGIN?: string }) => env.ENVIRONMENT === "production" || (env.SITE_ORIGIN ?? "").replace(/\/$/, "") === "https://klickymart.com";
 export const saltRequiredButMissing = (env: { ENVIRONMENT?: string; SITE_ORIGIN?: string; SUBMIT_SALT?: string }) => isProduction(env) && !env.SUBMIT_SALT;
+
+/** GO-KM-BEACON-4A: live Shopify Catalog lookups (find_offers / get_landed_price live=true) before any upstream call. */
+export const LIVE_CATALOG_LIMITS = { perIpPerDay: 30, globalPerDay: 400 } as const;
+export function liveCatalogLimitKeys(ipBucket: string | null, nowMs = Date.now()): Limit[] {
+  const day = utcDayOf(nowMs);
+  const ttlS = 2 * 86400;
+  const out: Limit[] = [];
+  if (ipBucket) out.push({ k: `live:ip:${ipBucket}:${day}`, limit: LIVE_CATALOG_LIMITS.perIpPerDay, ttlS });
+  out.push({ k: `live:g:${day}`, limit: LIVE_CATALOG_LIMITS.globalPerDay, ttlS });
+  return out;
+}
 export interface Env {
   /** GP-2: extra custodial zapper / LNURL nostrPubkey keys (comma-separated 64-hex); their zap receipts get no tip weight. */
   CUSTODIAL_ZAPPER_KEYS?: string;
@@ -386,7 +397,7 @@ export function homeDiscoveryCard(snap: Snapshot, origin: string): Record<string
   const ep = (p: string) => `${origin}${p}`;
   return {
     name: "KlickyMart",
-    description: "Public, signed map of which online stores software agents can reach, how far guest checkout gets, payment methods, and Bitcoin privacy. Read-only discovery; no key.",
+    description: "Public, signed map of which online stores software agents can reach, how far guest checkout gets, payment methods, and Bitcoin privacy. No key. POST /mcp is a public Streamable HTTP MCP server: read queries plus rate-limited Nostr and store submissions.",
     llms_txt: ep("/llms.txt"),
     llms_full_txt: ep("/llms-full.txt"),
     mcp: ep("/mcp"),
@@ -508,6 +519,7 @@ async function keyAgeBody(db: D1Database | undefined, pubkey: string, eligible: 
 }
 
 async function submitReview(env: Env, snap: Snapshot, body: unknown, dryRun: boolean, ip: string | null = null): Promise<{ status: number; body: Record<string, unknown> }> {
+  const limitCtx: SaltLimitCtx = { salt: env.SUBMIT_SALT ?? "", ip, productionSaltMissing: saltRequiredButMissing(env) };
   const known = new Set([...snap.rows.map((r) => r.d), SELFTEST_DOMAIN]);
   const p = parseReviewEvent(body, (d) => known.has(d));
   // #4/#28: experience notes may name a store we have not indexed yet (e.g. one a live search surfaced). They are kept,
@@ -548,15 +560,19 @@ async function submitReview(env: Env, snap: Snapshot, body: unknown, dryRun: boo
     return { status: 400, body: { ok: false, dry_run: true, error: { code: "bad_event", message: "body must be a signed kind 422 event" } } }; // unreachable: both shapes failed above
   }
   if (!p.ok && x.ok) {
-    // Structured shopping-experience 422 (or #klickymart kind 1) without the legacy review tags
+    // Structured shopping-experience 422 (or #klickymart kind 1) without the legacy review tags.
+    // GO-KM-BEACON-4A: fail closed before any experience write when the production salt is missing.
+    if (limitCtx.productionSaltMissing) return { status: 503, body: { ok: false, error: { code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" } } };
     if (!env.DB) return { status: 503, body: { ok: false, error: { code: "no_db", message: "storage unavailable" } } };
     const ka = await keyAgeBody(env.DB, x.value.pubkey, x.value.basis === "visit" && !unindexed);
     try {
       const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM experiences WHERE pubkey = ? AND received_day = ?").bind(x.value.pubkey, new Date().toISOString().slice(0, 10)).first<{ n: number }>();
       if ((n?.n ?? 0) >= REVIEW_LIMITS.perPubkeyPerDay) return { status: 429, body: { ok: false, error: { code: "rate_limited", message: `max ${REVIEW_LIMITS.perPubkeyPerDay} notes per key per day` } } };
-      if (!(await env.DB.prepare("SELECT 1 FROM experiences WHERE id = ?").bind(x.value.id).first())
-        && await exTake(env.DB, x.value.id, x.value.pubkey)) // KM-008, R5-003
-        return { status: 429, body: { ok: false, error: { code: "rate_limited", message: `max ${REVIEW_LIMITS.perPubkeyPerDay} notes per key per day` } } };
+      if (!(await env.DB.prepare("SELECT 1 FROM experiences WHERE id = ?").bind(x.value.id).first())) {
+        const hit = await exTake(env.DB, x.value.id, x.value.pubkey, limitCtx); // KM-008, R5-003 + salted-IP + global
+        if (hit === "salt") return { status: 503, body: { ok: false, error: { code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" } } };
+        if (hit) return { status: 429, body: { ok: false, error: { code: "rate_limited", message: hit.k.startsWith("rv:ip:") ? `max ${REVIEW_IP_PER_DAY} notes per network per day` : hit.k.startsWith("rv:g:") ? "daily review intake is full; publish to relays and try tomorrow" : `max ${REVIEW_LIMITS.perPubkeyPerDay} notes per key per day` } } };
+      }
       const st = await storeExperience(env.DB, x.value, body, { source: "post" });
       if (st === "stored") await refreshFlagCache(env.DB, await buildFlagStatic(snap, env));
       if (st === "stored" && queueOn) ux.pending_crawl = await enqueuePending(env, x.value.d, x.value.pubkey, ip);
@@ -564,10 +580,11 @@ async function submitReview(env: Env, snap: Snapshot, body: unknown, dryRun: boo
     } catch { return { status: 503, body: { ok: false, error: { code: "storage_error", message: "experience storage not ready" } } }; }
   }
   if (!p.ok) return { status: 400, body: { ok: false, error: { code: p.code, message: p.message } } };
+  if (limitCtx.productionSaltMissing) return { status: 503, body: { ok: false, error: { code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" } } };
   if (!env.DB) return { status: 503, body: { ok: false, error: { code: "no_db", message: "storage unavailable" } } };
   try {
-    const rl = await rateLimitCheck(env.DB, p.value);
-    if (rl) return { status: 429, body: { ok: false, error: rl } };
+    const rl = await rateLimitCheck(env.DB, p.value, Date.now(), limitCtx);
+    if (rl) return { status: rl.code === "not_configured" ? 503 : 429, body: { ok: false, error: rl } };
     const xb = x.ok ? { structured: x.value.structured, basis: x.value.basis, ...(await keyAgeBody(env.DB, x.value.pubkey, x.value.basis === "visit")), ...(x.value.basis === "visit" ? {} : { chart_note: `basis "${x.value.basis}": kept and shown with the store, but only basis=visit notes count toward the chart` }), warnings: x.value.warnings } : {};
     let proof_status: string | null = null;
     if (p.value.fulfillment || p.value.proof) {
@@ -789,6 +806,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return recordDemand(env.DB, items);
   };
   const flagCtx = () => ({ salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), inIndex: (host: string) => findRow(snap, host)?.d ?? null, productionSaltMissing: saltRequiredButMissing(env) });
+  const saltCtx = (): SaltLimitCtx => ({ salt: env.SUBMIT_SALT ?? "", ip: request.headers.get("cf-connecting-ip"), productionSaltMissing: saltRequiredButMissing(env) });
   const handleSubmit = async (body: Record<string, unknown>, via: "post" | "mcp", dryRun: boolean) => {
     const evIn = body.event ?? (typeof body.kind === "number" ? body : null);
     if (evIn) {
@@ -908,7 +926,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     try { ev = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: "body must be JSON" } }, { status: 400 }); }
     const dry = url.searchParams.get("dry_run") === "1";
     const r = await submitReview(env, snap, ev, dry, request.headers.get("cf-connecting-ip"));
-    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*" } });
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
   }
 
   // GO-KM-STALL: the in-person shelf takes signed events only. `{event: <signed kind 30420>}` for a card and
@@ -919,8 +937,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     let body: unknown;
     try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30420>}' } }, { status: 400 }); }
     if (!body || typeof body !== "object" || Array.isArray(body) || !("event" in body)) return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30420>}' } }, { status: 400 });
-    const r = await submitStall(env.DB, (body as { event: unknown }).event);
-    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+    const r = await submitStall(env.DB, (body as { event: unknown }).event, saltCtx());
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
   }
   // GO-KM-OFFER: one signed kind 30421 on the signer's own stored stall, nothing else. `{event: <signed 30421>}`, and the
   // four offer fields are never accepted as an unsigned form post.
@@ -930,8 +948,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     let body: unknown;
     try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30421>}' } }, { status: 400 }); }
     if (!body || typeof body !== "object" || Array.isArray(body) || !("event" in body)) return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 30421>}' } }, { status: 400 });
-    const r = await submitOffer(env.DB, (body as { event: unknown }).event);
-    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+    const r = await submitOffer(env.DB, (body as { event: unknown }).event, saltCtx());
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
   }
   if (path === "/local/follows" && request.method === "POST") {
     const text = await request.text();
@@ -939,8 +957,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     let body: unknown;
     try { body = JSON.parse(text); } catch { return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 3>}' } }, { status: 400 }); }
     if (!body || typeof body !== "object" || Array.isArray(body) || !("event" in body)) return Response.json({ ok: false, error: { code: "bad_json", message: 'body must be JSON: {"event": <signed kind 3>}' } }, { status: 400 });
-    const r = await submitStallFollows(env.DB, (body as { event: unknown }).event);
-    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+    const r = await submitStallFollows(env.DB, (body as { event: unknown }).event, saltCtx());
+    return Response.json(r.body, { status: r.status, headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
   }
 
   if (path === "/facilitate" && request.method === "POST" && !facilitationEnabled(env)) {
@@ -1128,6 +1146,20 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   /** N2: `pay` is the GET /offers ?pay= / MCP find_offers pay= filter. It is applied to the candidate offers BEFORE
    * findOffers ranks and pages them, so count, total and items all describe the filtered set, and both routes share this
    * one code path. Without pay= nothing about the response changes. */
+  /** GO-KM-BEACON-4A: refuse live catalog before Shopify or queueDomains. Never a bad_param. */
+  const takeLiveCatalog = async (ip: string | null): Promise<{ ok: true } | { ok: false; status: 429 | 503; code: string; message: string }> => {
+    if (saltRequiredButMissing(env)) return { ok: false, status: 503, code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" };
+    if (!env.DB) return { ok: false, status: 503, code: "no_db", message: "storage unavailable" };
+    const nowMs = Date.now();
+    const bucket = ip ? (ipHash(ip, env.SUBMIT_SALT ?? "", nowMs) ?? "noip") : null;
+    try {
+      const hit = await takeAll(env.DB, liveCatalogLimitKeys(bucket, nowMs), Math.floor(nowMs / 1000));
+      if (!hit) return { ok: true };
+      return { ok: false, status: 429, code: "rate_limited", message: hit.k.startsWith("live:ip:") ? `max ${LIVE_CATALOG_LIMITS.perIpPerDay} live catalog lookups per network per day` : `max ${LIVE_CATALOG_LIMITS.globalPerDay} live catalog lookups per day` };
+    } catch {
+      return { ok: false, status: 503, code: "not_configured", message: "rate limit store unavailable" };
+    }
+  };
   const offersFor = async (q: OfferQuery, live: boolean, pay?: unknown) => {
     const allOffers = await applyMerchantOfferOverrides(await loadCatalogOffers(env), env, { domain: q.domain });
     addKnownBrands(allOffers.map((o) => (o.b ?? "").split(/\s+/)[0] ?? "").filter((w) => w.length >= 3 && !/gift|card|the/i.test(w)));
@@ -1137,6 +1169,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const r = findOffers(pays.length ? offersMatchingPay(snap, origin, allOffers, pays) : allOffers, snap, origin, q, tiers, policies);
     if (r.ok && pays.length) Object.assign(r.body as Record<string, unknown>, payFilterBlock(origin, pays, r.body.total));
     if (r.ok && live && q.q) {
+      const liveGate = await takeLiveCatalog(request.headers.get("cf-connecting-ip"));
+      if (!liveGate.ok) return { ok: false as const, status: liveGate.status, code: liveGate.code, message: liveGate.message };
       // Page through the live catalog (bounded) until filters leave enough rows. Catalog also gets price/condition natively.
       const want = Math.min(q.limit ?? 10, 50), MAX_PAGES = 4;
       let cursor: string | undefined; let pages = 0, scanned = 0, totalCount: number | null = null;
@@ -1214,7 +1248,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const q: OfferQuery = { ...q0, zip, ...(url && !q0.q && !q0.gtin && !q0.mpn ? { domain: hostOf(url) } : {}), limit: Math.min(q0.limit ?? 20, 50) };
     const live = g("live") === "1" || g("live") === "true";
     const r = await offersFor(q, live && !!q.q);
-    if (!r.ok) return { ok: false as const, param: "q", message: r.message };
+    if (!r.ok) {
+      if ("status" in r && (r.status === 429 || r.status === 503)) return { ok: false as const, param: "live", status: r.status, code: r.code, message: r.message };
+      return { ok: false as const, param: "q", message: r.message };
+    }
     const b = r.body as { items: Record<string, any>[]; live_shopify_catalog?: { items?: Record<string, any>[]; filter_note?: string; ok?: boolean; error?: string } };
     let rows: Record<string, any>[] = [...b.items.map((i) => ({ source: "klickymart-observed", ...i })), ...(b.live_shopify_catalog?.items ?? [])];
     if (url) { const m = rows.filter((i) => String(i.url ?? "").split("?")[0] === url.split("?")[0]); if (m.length) rows = m; }
@@ -1314,6 +1351,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const isLive = url.searchParams.get("live") === "1" || url.searchParams.get("live") === "true";
     const r = await landedCall((k) => url.searchParams.get(k));
     if (!r.ok) {
+      if ("status" in r && (r.status === 429 || r.status === 503)) return Response.json({ ok: false, error: { code: r.code, message: r.message } }, { status: r.status, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
       if (!wantsHtml) return err400(r.param, r.message);
       return new Response(renderLandedGoods(origin, shell, { ok: false, param: r.param, message: r.message, q: url.searchParams.get("q") ?? "", place: url.searchParams.get("city") ?? url.searchParams.get("zip") ?? "" }, { version: snap.version, tsMin: snap.meta.ts_min, tsMax: snap.meta.ts_max }), { status: 400, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
     }
@@ -1328,7 +1366,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (typeof q === "string") return err400("zip", q);
     const live = url.searchParams.get("live") === "1";
     const r = await offersFor(q, live, url.searchParams.get("pay"));
-    if (!r.ok) return err400("q", r.message);
+    if (!r.ok) {
+      if ("status" in r && (r.status === 429 || r.status === 503)) return Response.json({ ok: false, error: { code: r.code, message: r.message } }, { status: r.status, headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", ...(r.status === 429 ? { "Retry-After": "3600" } : {}) } });
+      return err400("q", r.message);
+    }
     // GO-KM-TIPS-ZERO-R6-F1A A2 / R6 N2: GET /offers takes pay= (the same filter MCP find_offers has always applied), so the
     // documented param and the MCP tool ("same as GET /offers") really do the same thing: store.pay only, unobserved left out,
     // applied before the page limit inside offersFor.
@@ -1349,7 +1390,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const d = (url.searchParams.get("domain") ?? "").trim().toLowerCase().replace(/^www\./, "");
     const row = snap.rows.find((x) => x.d === d || x.d === `www.${d}`);
     if (!row) return err400("domain", "recheck only works for domains already in the index");
-    return Response.json(await recheck(env.DB, row.d, Math.floor(Date.now() / 1000)), { headers: { ...apiHeaders(snap.version, 0), "Cache-Control": "no-store" } });
+    const out = await recheck(env.DB, row.d, Math.floor(Date.now() / 1000), fetch, saltCtx());
+    if (out && typeof out === "object" && "refused" in out && out.refused) {
+      return Response.json({ ok: false, error: { code: out.error, message: out.reason } }, { status: out.status, headers: { ...apiHeaders(snap.version, 0), "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", ...(out.status === 429 ? { "Retry-After": "3600" } : {}) } });
+    }
+    return Response.json(out, { headers: { ...apiHeaders(snap.version, 0), "Cache-Control": "no-store" } });
   }
 
   if (path === "/alternatives" && request.method === "GET") {
@@ -1715,7 +1760,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   if (path === "/.well-known/agent-card.json" || path === "/.well-known/agent.json") {
     return Response.json({
       name: "KlickyMart",
-      description: "Public, signed map of which online stores software agents can reach, checkout depth, payment methods, and landed cost. Read-only, no key, CC0 data.",
+      description: "Public signed map of stores agents can reach: checkout depth, payment methods, landed cost. No key; data CC0. POST /mcp is public Streamable HTTP: read queries plus rate-limited Nostr and store submissions.",
       url: `${origin}/`,
       version: snap.version,
       documentationUrl: `${origin}/llms.txt`,
@@ -1743,7 +1788,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return Response.json({
       $schema: "https://static.modelcontextprotocol.io/schemas/mcp-server-card/v1.json",
       name: "com.klickymart/klickymart", title: "KlickyMart", version: snap.version,
-      description: "Which online stores AI shopping agents can actually buy from: guest checkout, payment methods (incl. Lightning/L402/x402), agent rules, landed cost. Read-only, no key; data CC0.",
+      description: "Which online stores AI shopping agents can buy from: guest checkout, payment methods (incl. Lightning/L402/x402), agent rules, landed cost. Public no-key Streamable HTTP MCP at /mcp: read queries plus rate-limited Nostr and store submissions. Data CC0.",
       websiteUrl: `${origin}/`, repository: { url: "https://github.com/FloppyKit/klickymart", source: "github" },
       remotes: [{ type: "streamable-http", url: `${origin}/mcp` }],
       capabilities: { tools: { listChanged: false } }, authentication: { required: false },
@@ -1826,6 +1871,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const handler = createMcpHandler({
       db: env.DB,
       origin,
+      salt: env.SUBMIT_SALT ?? "",
+      ip: request.headers.get("cf-connecting-ip"),
+      productionSaltMissing: saltRequiredButMissing(env),
       runQuery: async (sp0) => {
         const minTrust = sp0.get("min_trust"); const sp = new URLSearchParams(sp0); sp.delete("min_trust");
         if (minTrust && !(TIERS as readonly string[]).includes(minTrust)) throw new InputError("min_trust: must be flagged | unverified | seen | verified");
@@ -1848,7 +1896,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       buildExperienceNote: (args) => { const d = String(args.domain ?? "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0]; return experienceTemplate(args, aTagFor(d)); },
       landedPrice: async (args) => {
         const r = await landedCall((k) => (args[k] === undefined || args[k] === null ? null : k === "live" ? (args[k] === true || args[k] === "1" ? "1" : null) : String(args[k])));
-        if (!r.ok) return { ok: false as const, message: `${r.param}: ${r.message}` };
+        if (!r.ok) {
+          if ("status" in r && (r.status === 429 || r.status === 503)) return { ok: false as const, status: r.status, code: r.code, message: r.message };
+          return { ok: false as const, message: `${r.param}: ${r.message}` };
+        }
         const items = (r.body as { items?: Record<string, unknown>[] }).items ?? [];
         for (const item of items) {
           const d = String((item.store as { d?: string } | undefined)?.d ?? item.domain ?? item.d ?? "");
@@ -1862,7 +1913,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         const q = offerQuery((k) => (args[k] === undefined || args[k] === null ? null : String(args[k])));
         if (typeof q === "string") return { ok: false as const, message: q };
         // N2: pay= runs before the limit inside offersFor, so find_offers and GET /offers share one code path.
-        return offersFor(q, args.live === true, args.pay);
+        const found = await offersFor(q, args.live === true, args.pay);
+        if (!found.ok && "status" in found && (found.status === 429 || found.status === 503)) return { ok: false as const, status: found.status, code: found.code, message: found.message };
+        return found;
       },
       getCheckoutMap: async (domain) => {
         const row = snap.rows.find((r) => r.d === domain.toLowerCase() || r.d === `www.${domain.toLowerCase()}`);
@@ -1878,7 +1931,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         const d = domain.toLowerCase().replace(/^www\./, "");
         const row = snap.rows.find((x) => x.d === d || x.d === `www.${d}`);
         if (!row) return { error: "recheck only works for domains already in the index" };
-        return recheck(env.DB, row.d, Math.floor(Date.now() / 1000));
+        return recheck(env.DB, row.d, Math.floor(Date.now() / 1000), fetch, saltCtx());
       },
       checkDomainZip: async (domain, zip, opts) => {
         const trust = opts?.trust ?? null;
@@ -2113,9 +2166,15 @@ export async function bootstrapFixtures(env: Env, ndjson: string): Promise<void>
 
 /** R5-003: per-event take first (concurrent copies of one note count once), then the per-key day cap.
  * Returns true when the request must be refused. */
-async function exTake(db: D1Database, id: string, pubkey: string): Promise<boolean> {
-  const hit = await takeAll(db, [{ k: `ex:ev:${id}`, limit: 1, ttlS: 2 * 86400 }, { k: `ex:pk:${pubkey}:${new Date().toISOString().slice(0, 10)}`, limit: REVIEW_LIMITS.perPubkeyPerDay, ttlS: 2 * 86400 }]);
-  return !!hit && !hit.k.startsWith("ex:ev:");
+async function exTake(db: D1Database, id: string, pubkey: string, ctx: SaltLimitCtx): Promise<Limit | "salt" | null> {
+  if (ctx.productionSaltMissing) return "salt";
+  const day = new Date().toISOString().slice(0, 10);
+  const limits: Limit[] = [{ k: `ex:ev:${id}`, limit: 1, ttlS: 2 * 86400 }, { k: `ex:pk:${pubkey}:${day}`, limit: REVIEW_LIMITS.perPubkeyPerDay, ttlS: 2 * 86400 }];
+  if (ctx.ip) limits.push(reviewIpLimit(ctx.ip, ctx.salt));
+  limits.push({ k: `rv:g:${day}`, limit: REVIEW_LIMITS.globalPerDay, ttlS: 2 * 86400 });
+  const hit = await takeAll(db, limits);
+  if (!hit || hit.k.startsWith("ex:ev:")) return null;
+  return hit;
 }
 
 /** KM-R1-001: the badge carries merchant-controlled text, so it must never be a String.replace replacement *string*

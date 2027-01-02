@@ -8,6 +8,8 @@
 import { NOSTR_KIND_STALL } from "./nostr-kinds";
 import { verifyNostrEvent } from "./nostr-verify";
 import { areaPick, normalizeCountry, normalizeMetro, type AreaPick } from "./areas";
+import { takeAll, utcDayOf, type Limit } from "./ratelimit";
+import { ipHash } from "./submissions";
 
 /** The six card fields, in display order. `link` is the only optional one. */
 export const STALL_FIELDS = ["name", "offer", "place", "when", "pay", "link"] as const;
@@ -326,22 +328,78 @@ export async function listStallCards(db: D1Database | undefined, viewerRaw: stri
 
 export interface StallResult { status: number; body: Record<string, unknown> }
 
+/** Salted-IP limiter context. Production fails closed when productionSaltMissing (SUBMIT_SALT unset). */
+export interface SaltLimitCtx {
+  salt: string;
+  ip: string | null;
+  productionSaltMissing?: boolean;
+  nowMs?: number;
+}
+
+/** GO-KM-BEACON-4A: one operator with throwaway keys cannot mint unbounded stall cards. */
+export const STALL_RATE = { perIpPerDay: 20, perPubkeyPerDay: 20, globalPerDay: 2000 } as const;
+/** Kind 3 follow lists are a separate budget from cards, still salted-IP + pubkey + global. */
+export const FOLLOWS_RATE = { perIpPerDay: 20, perPubkeyPerDay: 20, globalPerDay: 1000 } as const;
+
+const dayLimits = (prefix: string, caps: { perIpPerDay: number; perPubkeyPerDay: number; globalPerDay: number }, ipBucket: string | null, pubkey: string, nowMs: number): Limit[] => {
+  const day = utcDayOf(nowMs);
+  const ttlS = 2 * 86400;
+  const out: Limit[] = [];
+  if (ipBucket) out.push({ k: `${prefix}:ip:${ipBucket}:${day}`, limit: caps.perIpPerDay, ttlS });
+  out.push({ k: `${prefix}:pk:${pubkey}:${day}`, limit: caps.perPubkeyPerDay, ttlS });
+  out.push({ k: `${prefix}:g:${day}`, limit: caps.globalPerDay, ttlS });
+  return out;
+};
+
+export function stallSubmitLimits(ipBucket: string | null, pubkey: string, nowMs = Date.now()): Limit[] {
+  return dayLimits("stall", STALL_RATE, ipBucket, pubkey, nowMs);
+}
+export function followsSubmitLimits(ipBucket: string | null, pubkey: string, nowMs = Date.now()): Limit[] {
+  return dayLimits("stallf", FOLLOWS_RATE, ipBucket, pubkey, nowMs);
+}
+
 const rejected = (code: string, message: string): StallResult => ({ status: 400, body: { ok: false, status: "rejected", reason: message, error: { code, message } } });
+const notConfigured = (): StallResult => ({ status: 503, body: { ok: false, status: "rejected", reason: "rate-limit salt not configured", error: { code: "not_configured", message: "rate-limit salt (SUBMIT_SALT) not configured" } } });
+const rateLimited = (message: string): StallResult => ({ status: 429, body: { ok: false, status: "rejected", reason: "rate_limited", error: { code: "rate_limited", message }, retry_after_s: 86400 } });
+
+function saltedBucket(ctx: SaltLimitCtx, nowMs: number): string | null {
+  if (!ctx.ip) return null;
+  return ipHash(ctx.ip, ctx.salt, nowMs) ?? "noip";
+}
+
+/** Returns a refusal, or null when the write may proceed. No stall/follow row is written on refusal. */
+async function gateWrite(db: D1Database, ctx: SaltLimitCtx | undefined, limits: Limit[]): Promise<StallResult | null> {
+  if (!ctx) return null;
+  if (ctx.productionSaltMissing) return notConfigured();
+  const nowMs = ctx.nowMs ?? Date.now();
+  const hit = await takeAll(db, limits, Math.floor(nowMs / 1000));
+  if (!hit) return null;
+  const scope = hit.k.includes(":ip:") ? "network" : hit.k.includes(":pk:") ? "key" : "day";
+  return rateLimited(scope === "network" ? `max ${hit.limit} per network per day` : scope === "key" ? `max ${hit.limit} per key per day` : `max ${hit.limit} per day`);
+}
 
 /** POST /local: one signed kind 30420, nothing else. An unsigned form post of the six fields is refused. */
-export async function submitStall(db: D1Database | undefined, input: unknown): Promise<StallResult> {
+export async function submitStall(db: D1Database | undefined, input: unknown, ctx?: SaltLimitCtx): Promise<StallResult> {
+  if (ctx?.productionSaltMissing) return notConfigured();
   const p = parseStallEvent(input);
   if (!p.ok) return rejected(p.code, p.message);
   if (!db) return { status: 503, body: { ok: false, status: "rejected", reason: "storage is not configured", error: { code: "storage_unavailable", message: "storage is not configured" } } };
+  const nowMs = ctx?.nowMs ?? Date.now();
+  const gated = await gateWrite(db, ctx, stallSubmitLimits(ctx ? saltedBucket(ctx, nowMs) : null, p.value.card.pubkey, nowMs));
+  if (gated) return gated;
   const outcome = await storeStallCard(db, p.value);
   return { status: 200, body: { ok: true, status: outcome, card: stallItem(p.value.card) } };
 }
 
 /** POST /local/follows: one signed kind 3. A bare list of pubkeys is refused. */
-export async function submitStallFollows(db: D1Database | undefined, input: unknown): Promise<StallResult> {
+export async function submitStallFollows(db: D1Database | undefined, input: unknown, ctx?: SaltLimitCtx): Promise<StallResult> {
+  if (ctx?.productionSaltMissing) return notConfigured();
   const p = parseFollowsEvent(input);
   if (!p.ok) return rejected(p.code, p.message);
   if (!db) return { status: 503, body: { ok: false, status: "rejected", reason: "storage is not configured", error: { code: "storage_unavailable", message: "storage is not configured" } } };
+  const nowMs = ctx?.nowMs ?? Date.now();
+  const gated = await gateWrite(db, ctx, followsSubmitLimits(ctx ? saltedBucket(ctx, nowMs) : null, p.value.pubkey, nowMs));
+  if (gated) return gated;
   const outcome = await storeStallFollows(db, p.value);
   return { status: 200, body: { ok: true, status: outcome, follows: { pubkey: p.value.pubkey, created_at: p.value.created_at, count: p.value.followed.length } } };
 }
